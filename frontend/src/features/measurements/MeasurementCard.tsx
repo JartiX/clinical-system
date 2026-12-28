@@ -44,6 +44,19 @@ export function MeasurementCard({ m, code }: { m: Measurement; code: string }) {
           </Group>
         )}
 
+        {v.demo_domains && Object.keys(v.demo_domains).length > 0 && (
+          <details>
+            <summary style={{ cursor: "pointer" }}>Демонстрационный расчёт по областям</summary>
+            <Text size="sm" c="dimmed" my="xs">
+              Разбиение из примера коллег. Ключ для клинической оценки ещё не утверждён.
+            </Text>
+            {Object.entries(v.demo_domains).map(([domain, score]) => (
+              <Group key={domain} justify="space-between" gap="xs">
+                <Text size="sm">{domain}</Text><Text size="sm" fw={600}>{score}</Text>
+              </Group>
+            ))}
+          </details>
+        )}
         {/* пункты: на узком экране ответ уходит под формулировку, ничего не сжимается */}
         <Box className={classes.items}>
           {items.map((it) => (

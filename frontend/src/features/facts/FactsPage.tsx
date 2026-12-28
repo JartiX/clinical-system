@@ -1,0 +1,274 @@
+import {
+  Alert, Anchor, Badge, Button, Checkbox, Group, Loader, Modal, Pagination, Paper, Select,
+  SimpleGrid, Stack, Tabs, Text, TextInput, Title, UnstyledButton,
+} from "@mantine/core";
+import { IconChevronRight, IconSearch, IconTextScan2 } from "@tabler/icons-react";
+import { useRef, useState } from "react";
+import { useParams } from "react-router-dom";
+import { nameKey, plural } from "../../lib/format";
+import { useIsMobile } from "../../lib/useIsMobile";
+import { useUpload } from "../upload/UploadContext";
+import { colors, periodLabel, runSummary, factDate, methods, statuses, summary, types, useFacts, type Fact, type Overview } from "./facts";
+import { Review, Flags } from "./Review";
+import styles from "./FactsPage.module.css";
+
+export function FactsPage() {
+  const { code = "" } = useParams();
+  return <Workspace key={code} code={code} />;
+}
+
+function Workspace({ code }: { code: string }) {
+  const { overview, extract, review } = useFacts(code);
+  const mobile = useIsMobile();
+  const upload = useUpload();
+  const [model, setModel] = useState(false);
+  const [selected, setSelected] = useState<string>();
+  const [tab, setTab] = useState<string | null>("facts");
+  const [queue, setQueue] = useState<string[]>([]);
+  const data = overview.data;
+  if (overview.isLoading) return <Loader />;
+  if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
+  const { facts, documents, pending, failed, last_run, conflicts, courses } = data;
+  const byId = new Map(facts.map((f) => [f.id, f]));
+  const fact = selected ? byId.get(selected) : undefined;
+  const busy = extract.isPending || data.queued;
+  const unverified = (ids: string[]) => ids.some((id) => byId.get(id)?.status === "unconfirmed");
+  const show = (id: string, ids: string[]) => {
+    setQueue(ids);
+    setSelected(id);
+    review.reset();
+  };
+  const links = (ids: string[]) => ids.map((id) => {
+    const item = byId.get(id);
+    return item && (
+      <Anchor key={id} disabled={busy} component="button" ta="left" size="sm" onClick={() => show(id, ids)}>
+        {item.label} · {factDate(item)}{item.dose && " · " + item.dose} · {statuses[item.status]}
+      </Anchor>
+    );
+  });
+  const visibleQueue = queue.filter((id) => byId.has(id));
+  const position = fact ? visibleQueue.indexOf(fact.id) : -1;
+  return (
+    <Stack gap="sm" className={styles.workspace}>
+      <Group justify="space-between">
+        <Stack gap={2}>
+          <Title order={3}>Проверка фактов</Title>
+          <Text size="sm" c="dimmed">
+            {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
+            {pending > 0 && " · Ждут обработки: " + pending}
+            {failed > 0 && " · Ошибок: " + failed}
+            {!busy && last_run?.status === "done" && " · " + runSummary(last_run.status, last_run.report)}
+          </Text>
+        </Stack>
+        {documents > 0 && (
+          <Group gap="sm">
+            {data.model_available && <Checkbox label="Использовать модель" checked={model}
+              disabled={busy} onChange={(e) => setModel(e.currentTarget.checked)} />}
+            <Button leftSection={<IconTextScan2 size={18} />} loading={extract.isPending} disabled={busy}
+              onClick={() => extract.mutate({ use_model: model && data.model_available })}>
+              {last_run ? "Повторить извлечение" : "Извлечь факты"}
+            </Button>
+          </Group>
+        )}
+      </Group>
+      {extract.error && <Alert color="red">{extract.error.message}</Alert>}
+      {busy ? (
+        <Group role="status" gap="xs">
+          <Loader size="sm" />
+          <Text size="sm">Идёт обработка документов. Список обновится автоматически.</Text>
+        </Group>
+      ) : last_run && (last_run.status !== "done" || failed > 0) && (
+        <Group gap="xs">
+          <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
+            {runSummary(last_run.status, last_run.report)}
+          </Text>
+          {data.model_failed > 0 && data.model_available && (
+            <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true })}>
+              Повторить неудачные запросы
+            </Button>
+          )}
+        </Group>
+      )}
+      {!facts.length ? busy ? null : (
+        <Paper withBorder p="xl">
+          <Stack align="center" gap="xs" ta="center">
+            <Title order={4}>{!documents ? "Нет текстовых документов" :
+              last_run ? "Факты не найдены" : "Факты ещё не извлечены"}</Title>
+            <Text size="sm" c="dimmed" maw={480}>
+              {!documents ? "Загрузите текст осмотра, выписки или беседы." :
+                "После извлечения здесь можно сверить каждый факт с цитатой из документа и сохранить решение врача."}
+            </Text>
+            {!documents && <Button onClick={() => upload.open(code)}>Загрузить файлы</Button>}
+          </Stack>
+        </Paper>
+      ) : (
+        <Tabs value={tab} onChange={setTab}>
+          <Tabs.List mb="sm">
+            {[
+              ["facts", "Факты", facts.length], ["courses", "Курсы", courses.length],
+              ["conflicts", "Противоречия", conflicts.length],
+            ].map(([value, label, count]) => (
+              <Tabs.Tab key={value} value={String(value)} px={{ base: 6, sm: "md" }}
+                fz={{ base: "xs", sm: "sm" }}>{label}{!!count && " · " + count}</Tabs.Tab>
+            ))}
+          </Tabs.List>
+          <Tabs.Panel value="facts">
+            <Queue facts={facts} show={show} disabled={busy} />
+          </Tabs.Panel>
+          <Tabs.Panel value="courses">
+            <Stack gap="xs">
+              {!courses.length && <Text c="dimmed">Курсов препаратов пока нет.</Text>}
+              {courses.map((course, i) => (
+                <Paper withBorder p="sm" key={i}>
+                  <Stack gap={6}>
+                    <Group gap="xs">
+                      <Badge variant="light" color={course.basis === "actual" ? "teal" : "indigo"}>
+                        {course.basis === "actual" ? "Фактический приём" : "Назначение"}
+                      </Badge>
+                      <Text fw={600}>{course.label}</Text>
+                    </Group>
+                    <Text size="sm">{periodLabel(course, byId)}{course.dates_estimated && " · Окончание рассчитано по длительности"}</Text>
+                    {unverified(course.fact_ids) && <Text size="sm" c="dimmed">Есть непроверенные сведения</Text>}
+                    {course.periods.map((period, index) => (
+                      <div className={styles.period} key={index}>
+                        <Text size="sm" fw={600}>
+                          {period.dose || "Доза неизвестна"}{period.frequency && " · " + period.frequency}
+                        </Text>
+                        {(course.periods.length > 1 || period.start !== course.start || period.end !== course.end) &&
+                          <Text size="sm">{periodLabel(period, byId)}</Text>}
+                      </div>
+                    ))}
+                    {course.reason && <Text size="sm">Причина: {course.reason}</Text>}
+                    {links(course.fact_ids)}
+                  </Stack>
+                </Paper>
+              ))}
+            </Stack>
+          </Tabs.Panel>
+          <Tabs.Panel value="conflicts">
+            <Stack gap="xs">
+              {!conflicts.length && <Text c="dimmed">Противоречий не найдено.</Text>}
+              {conflicts.map((conflict, i) => (
+                <Paper withBorder p="sm" key={i}>
+                  <Stack gap={6}>
+                    <Text fw={600}>{conflict.message}</Text>
+                    {links(conflict.fact_ids)}
+                  </Stack>
+                </Paper>
+              ))}
+            </Stack>
+          </Tabs.Panel>
+        </Tabs>
+      )}
+      <Modal opened={!!fact} onClose={() => !review.isPending && setSelected(undefined)}
+        fullScreen={mobile} size="lg" title="Проверка факта" closeButtonProps={{ "aria-label": "Закрыть" }}>
+        {fact && (
+          <Stack gap="sm">
+            {visibleQueue.length > 1 && (
+              <Group justify="space-between" gap={4}>
+                <Button size="xs" variant="default" disabled={review.isPending || position < 1}
+                  onClick={() => show(visibleQueue[position - 1], visibleQueue)}>Назад</Button>
+                <Text size="sm">{position + 1} из {visibleQueue.length}</Text>
+                <Button size="xs" variant="default" disabled={review.isPending || position + 1 >= visibleQueue.length}
+                  onClick={() => show(visibleQueue[position + 1], visibleQueue)}>Далее</Button>
+              </Group>
+            )}
+            <Review key={fact.id + ":" + fact.version} fact={fact} code={code} review={review}
+              saved={(id) => {
+                setQueue(queue.map((item) => item === fact.id ? id : item));
+                setSelected(id);
+              }} />
+          </Stack>
+        )}
+      </Modal>
+    </Stack>
+  );
+}
+
+const initial = { q: "", status: "", type: "", method: "" };
+const pageSize = 20;
+function Queue({ facts, show, disabled }: {
+  facts: Overview["facts"]; show: (id: string, ids: string[]) => void; disabled: boolean;
+}) {
+  const [filters, setFilters] = useState(initial);
+  const [page, setPage] = useState(1);
+  const list = useRef<HTMLDivElement>(null);
+  const change = (patch: Partial<typeof filters>) => {
+    setPage(1);
+    setFilters({ ...filters, ...patch });
+  };
+  const q = nameKey(filters.q);
+  const rows = facts.filter((f: Fact) =>
+    (!filters.status || (filters.status === "context"
+      ? f.status === "unconfirmed" && f.review_reason
+      : filters.status === f.status)) &&
+    (!filters.type || filters.type === f.fact_type) &&
+    (!filters.method || filters.method === f.source_method) &&
+    (!q || nameKey([f.label, f.code, summary(f), f.reason, f.reviewer, ...f.sources.flatMap((s) => [s.title, s.quote])].join(" ")).includes(q)),
+  );
+  const counts = new Map<string, number>();
+  for (const f of facts) {
+    counts.set(f.status, (counts.get(f.status) ?? 0) + 1);
+    if (f.review_reason && f.status === "unconfirmed") counts.set("context", (counts.get("context") ?? 0) + 1);
+  }
+  const pages = Math.ceil(rows.length / pageSize);
+  const current = Math.max(1, Math.min(page, pages));
+  return (
+    <Stack gap="sm">
+      {(counts.size > 1 || filters.status) && <Group gap={6}>
+        <Button size="xs" variant={!filters.status ? "filled" : "default"}
+          onClick={() => change({ status: "" })}>Все · {facts.length}</Button>
+        {Object.entries({ ...statuses, context: "Сверить контекст" }).filter(([s]) => counts.has(s) || s === filters.status).map(([status, title]) => (
+          <Button size="xs" key={status} variant={filters.status === status ? "filled" : "default"}
+            onClick={() => change({ status })}>{title} · {counts.get(status) ?? 0}</Button>
+        ))}
+      </Group>}
+      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
+        <TextInput leftSection={<IconSearch size={16} />} placeholder="Поиск факта" aria-label="Поиск факта"
+          value={filters.q} onChange={(e) => change({ q: e.currentTarget.value })} />
+        <Select placeholder="Все типы" aria-label="Тип факта" clearable value={filters.type || null}
+          data={Array.from(new Set(facts.map((f) => f.fact_type)), (value) => ({ value, label: types[value] ?? value }))}
+          onChange={(value) => change({ type: value ?? "" })} />
+        <Select placeholder="Все методы" aria-label="Способ извлечения" clearable value={filters.method || null}
+          data={Object.entries(methods).map(([value, label]) => ({ value, label }))}
+          onChange={(value) => change({ method: value ?? "" })} />
+      </SimpleGrid>
+      {Object.values(filters).some(Boolean) && (
+        <Group justify="space-between">
+          <Text size="sm">Найдено: {rows.length}</Text>
+          <Anchor component="button" size="sm" onClick={() => change(initial)}>Сбросить фильтры</Anchor>
+        </Group>
+      )}
+      {!rows.length && <Text c="dimmed" ta="center" py="xl">По этим условиям фактов не найдено</Text>}
+      {!!rows.length && (
+        <Paper withBorder ref={list} style={{ scrollMarginTop: 72 }}>
+          {rows.slice((current - 1) * pageSize, current * pageSize).map((f) => (
+            <UnstyledButton key={f.id} className={styles.row} disabled={disabled}
+              onClick={() => show(f.id, rows.map((item) => item.id))}>
+              <span className={styles.info}>
+                <Text size="xs" c="dimmed" component="span">
+                  {factDate(f)} · {types[f.fact_type] ?? f.fact_type}
+                </Text>
+                <Text fw={600} component="span">{f.label}</Text>
+                {summary(f) && <Text size="sm" component="span">{summary(f)}</Text>}
+                <Flags fact={f} />
+              </span>
+              <span className={styles.quote}>
+                {f.sources[0]?.quote ? "«" + f.sources[0].quote + "»" : "Без цитаты"}
+                {f.sources.length > 1 && <Text size="xs" c="dimmed" component="span" display="block">
+                  Ещё {plural(f.sources.length - 1, "цитата", "цитаты", "цитат")}
+                </Text>}
+              </span>
+              <Badge color={colors[f.status]} variant="light" tt="none" size="md">{statuses[f.status]}</Badge>
+              <IconChevronRight size={16} />
+            </UnstyledButton>
+          ))}
+        </Paper>
+      )}
+      {pages > 1 && <Pagination size="sm" siblings={0} total={pages} value={current} onChange={(next) => {
+        setPage(next);
+        list.current?.scrollIntoView({ block: "start" });
+      }} />}
+    </Stack>
+  );
+}

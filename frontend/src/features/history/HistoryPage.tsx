@@ -1,19 +1,23 @@
 import { Badge, Card, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import { useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { useHistory, useVocabulary } from "../../api/queries";
 import type { Activity, ActivityKind, VocabularyEntry } from "../../api/types";
 import { formatDate, formatDateTime } from "../../lib/format";
 import { useIsCompact } from "../../lib/useIsMobile";
+import { statuses, runSummary } from "../facts/facts";
 
 const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   ingest: { label: "приём файлов", color: "indigo" },
+  extraction: { label: "извлечение фактов", color: "blue" },
+  fact_review: { label: "проверка факта", color: "teal" },
   manual_edit: { label: "правка", color: "grape" },
   retract: { label: "отзыв файла", color: "orange" },
   restore: { label: "возврат файла", color: "teal" },
   delete: { label: "удаление файла", color: "red" },
 };
 
-const AGENTS: Record<string, string> = { web: "интерфейс", api: "интерфейс", cli: "командная строка" };
+const AGENTS: Record<string, string> = { web: "интерфейс", api: "интерфейс", cli: "командная строка", local: "автоматически" };
 
 const FIELD_LABELS: Record<string, string> = { doc_date: "дата", doc_type: "вид", specialty: "специальность" };
 
@@ -22,6 +26,13 @@ const FIELD_KINDS: Record<string, string> = { doc_type: "document_type", special
 
 function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
   switch (a.kind) {
+    case "extraction":
+      return runSummary(a.status, a.report);
+    case "fact_review": {
+      const report = a.report ?? {};
+      const decision = statuses[report.status as keyof typeof statuses] ?? "Проверено";
+      return `${decision} · версия ${report.version ?? "—"}`;
+    }
     case "manual_edit": {
       const show = (field: string, value: string | null) => {
         if (value === null) return "—";
@@ -48,10 +59,16 @@ function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
   }
 }
 
-/** Все действия над данными пациента: приёмы файлов, правки, отзыв и удаление файлов. */
+/** Действия над файлами, документами и фактами пациента. */
 export function HistoryPage() {
   const { code = "" } = useParams();
-  const { data, isLoading, error } = useHistory(code);
+  const { data, isLoading, error, refetch } = useHistory(code);
+  const queued = data?.some((a) => a.kind === "extraction" && a.status === "queued");
+  useEffect(() => {
+    if (!queued) return;
+    const timer = window.setInterval(() => void refetch({ cancelRefetch: false }), 1500);
+    return () => window.clearInterval(timer);
+  }, [queued, refetch]);
   const { data: vocabulary = [] } = useVocabulary();
   const compact = useIsCompact();
 
@@ -68,11 +85,11 @@ export function HistoryPage() {
               <Badge variant="light" color={KINDS[a.kind].color}>
                 {KINDS[a.kind].label}
               </Badge>
-              <Text size="xs" c="dimmed">
-                {formatDateTime(a.started_at)} · {AGENTS[a.agent] ?? a.agent}
+              <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+                {formatDateTime(a.started_at)} · {a.kind === "fact_review" ? a.agent : AGENTS[a.agent] ?? a.agent}
               </Text>
             </Group>
-            <Text size="sm">{describe(a, vocabulary)}</Text>
+            <Text size="sm" style={{ overflowWrap: "anywhere" }}>{describe(a, vocabulary)}</Text>
           </Card>
         ))}
       </Stack>
@@ -86,7 +103,7 @@ export function HistoryPage() {
           <Table.Tr>
             <Table.Th style={{ whiteSpace: "nowrap" }}>Когда</Table.Th>
             <Table.Th>Действие</Table.Th>
-            <Table.Th>Откуда</Table.Th>
+            <Table.Th>Автор</Table.Th>
             <Table.Th>Что изменилось</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -99,9 +116,11 @@ export function HistoryPage() {
                   {KINDS[a.kind].label}
                 </Badge>
               </Table.Td>
-              <Table.Td>{AGENTS[a.agent] ?? a.agent}</Table.Td>
+              <Table.Td><Text size="sm" maw={180} style={{ overflowWrap: "break-word" }}>
+                {a.kind === "fact_review" ? a.agent : AGENTS[a.agent] ?? a.agent}
+              </Text></Table.Td>
               <Table.Td>
-                <Text size="sm">{describe(a, vocabulary)}</Text>
+                <Text size="sm" style={{ overflowWrap: "anywhere" }}>{describe(a, vocabulary)}</Text>
               </Table.Td>
             </Table.Tr>
           ))}

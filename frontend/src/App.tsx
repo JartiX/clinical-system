@@ -1,7 +1,11 @@
-import { Badge, MantineProvider, createTheme } from "@mantine/core";
+import { Alert, Badge, Button, Center, Loader, MantineProvider, createTheme } from "@mantine/core";
 import { DatesProvider } from "@mantine/dates";
 import { Notifications } from "@mantine/notifications";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { ApiError, bindSession } from "./api/client";
+import { Login } from "./features/access/Login";
+import { getUser, resetPage, useSessionWatch, UserContext } from "./features/access/session";
+import { AdminPage } from "./features/access/AdminPage";
 import { RouterProvider } from "react-router-dom";
 import { useIsMobile } from "./lib/useIsMobile";
 import { router } from "./router";
@@ -27,11 +31,45 @@ export function App() {
     <MantineProvider theme={theme} defaultColorScheme="auto">
       <DatesProvider settings={{ locale: "ru", firstDayOfWeek: 1 }}>
         <QueryClientProvider client={queryClient}>
-          <AdaptiveNotifications />
-          <RouterProvider router={router} />
+          <Session />
         </QueryClientProvider>
       </DatesProvider>
     </MantineProvider>
+  );
+}
+
+function Session() {
+  const { data: user, error, refetch } = useQuery({
+    queryKey: ["session"],
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async () => {
+      try {
+        const current = await getUser();
+        bindSession(current.id, resetPage);
+        return current;
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return null;
+        throw e;
+      }
+    },
+  });
+  useSessionWatch(user);
+  if (error) return (
+    <Center mih="100dvh" p="md">
+      <Alert color="red" title="Не удалось проверить сеанс">
+        {error.message}
+        <Button display="block" mt="md" onClick={() => void refetch()}>Повторить</Button>
+      </Alert>
+    </Center>
+  );
+  if (user === undefined) return <Center mih="100dvh"><Loader /></Center>;
+  if (!user) return <Login />;
+  return (
+    <UserContext.Provider value={user}>
+      <AdaptiveNotifications />
+      {user.role === "admin" ? <AdminPage /> : <RouterProvider router={router} />}
+    </UserContext.Provider>
   );
 }
 

@@ -82,6 +82,7 @@ export interface Measurement {
     instrument_name: string;
     total: number | null;
     complete: boolean;
+    demo_domains?: Record<string, number>;
     issues: string[];
     items: MeasurementItem[];
   };
@@ -134,7 +135,7 @@ export interface IngestReport {
 }
 
 export interface UploadResult {
-  run_id: string;
+  run_id: string | null;
   report: IngestReport;
 }
 
@@ -157,9 +158,10 @@ export interface SourceFileRow {
   facts_current: number;
 }
 
-export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete";
+export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review";
 
 export interface Activity {
+  report: Record<string, unknown> | null;
   id: string;
   kind: ActivityKind;
   agent: string;

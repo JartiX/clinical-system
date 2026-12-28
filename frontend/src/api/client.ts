@@ -10,6 +10,7 @@ export class ApiError extends Error {
 }
 
 async function parse<T>(response: Response): Promise<T> {
+  if (response.status === 204) return undefined as T;
   if (response.ok) return response.json();
   let message = `${response.status} ${response.statusText}`;
   try {
@@ -22,17 +23,30 @@ async function parse<T>(response: Response): Promise<T> {
   throw new ApiError(response.status, message);
 }
 
+// После входа вкладка работает с одним пользователем до полной перезагрузки.
+let session: { id: string; expired: () => void } | undefined;
+
+export function bindSession(id: string, expired: () => void) {
+  session = { id, expired };
+}
+
+async function request<T>(url: string, method: string, data?: unknown): Promise<T> {
+  const headers = new Headers({ "X-Requested-With": "XMLHttpRequest" });
+  if (session) headers.set("X-User-Id", session.id);
+  if (data !== undefined && !(data instanceof FormData)) headers.set("Content-Type", "application/json");
+  const body = data instanceof FormData ? data : JSON.stringify(data);
+  const response = await fetch(url, { method, headers, body, cache: "no-store" }).catch(() => {
+    throw new Error("Сервер недоступен. Проверьте соединение и повторите попытку.");
+  });
+  if (response.status === 401) session?.expired();
+  return parse<T>(response);
+}
+
 export const http = {
-  get: <T>(url: string) => fetch(url).then(parse<T>),
-  post: <T>(url: string, body: unknown) =>
-    fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(
-      parse<T>,
-    ),
-  patch: <T>(url: string, body: unknown) =>
-    fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(
-      parse<T>,
-    ),
-  postForm: <T>(url: string, form: FormData) => fetch(url, { method: "POST", body: form }).then(parse<T>),
+  get: <T>(url: string) => request<T>(url, "GET"),
+  post: <T>(url: string, body?: unknown) => request<T>(url, "POST", body),
+  patch: <T>(url: string, body: unknown) => request<T>(url, "PATCH", body),
+  postForm: <T>(url: string, form: FormData) => request<T>(url, "POST", form),
 };
 
 export const enc = encodeURIComponent;

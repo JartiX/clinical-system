@@ -61,7 +61,7 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
     if (t.error) {
       warnings.push(`«${t.file}»: ${t.error}`);
     } else if (!t.has_name_column) {
-      warnings.push(`В «${t.file}» нет колонки с именем — будут взяты все строки (${t.unnamed_rows}).`);
+      warnings.push(`В «${t.file}» нет колонки с именем. Убедитесь, что все строки (${t.unnamed_rows}) относятся к этому пациенту.`);
     } else if (active.size > 0) {
       if (t.names.length > 0 && !t.names.some((n) => active.has(nameKey(n.name)))) {
         warnings.push(`В «${t.file}» нет строк выбранных людей — из этой таблицы ничего не загрузится.`);
@@ -70,8 +70,8 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
       }
     }
   }
-  if (active.size === 0 && found.length > 1) {
-    warnings.push(`Никто не выбран — в карту попадут ответы всех людей из таблиц (${found.length}).`);
+  if (active.size === 0 && found.length > 0) {
+    warnings.push("Выберите имена, под которыми этот пациент заполнял опросники.");
   }
 
   return (

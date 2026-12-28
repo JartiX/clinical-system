@@ -2,6 +2,7 @@ import { Navigate, createBrowserRouter } from "react-router-dom";
 import { AppLayout } from "./components/AppLayout";
 import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { FilesPage } from "./features/files/FilesPage";
+import { FactsPage } from "./features/facts/FactsPage";
 import { HistoryPage } from "./features/history/HistoryPage";
 import { MeasurementsPage } from "./features/measurements/MeasurementsPage";
 import { HomePage } from "./pages/HomePage";
@@ -21,6 +22,7 @@ export const router = createBrowserRouter([
           { path: "documents", element: <DocumentsPage /> },
           { path: "documents/:docId", element: <DocumentsPage /> },
           { path: "measurements", element: <MeasurementsPage /> },
+          { path: "facts", element: <FactsPage /> },
           { path: "files", element: <FilesPage /> },
           { path: "history", element: <HistoryPage /> },
         ],

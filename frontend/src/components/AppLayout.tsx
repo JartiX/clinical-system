@@ -5,12 +5,10 @@ import {
   Button,
   Group,
   Title,
-  Tooltip,
-  useComputedColorScheme,
-  useMantineColorScheme,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconMoon, IconSun, IconUpload } from "@tabler/icons-react";
+import { IconUpload } from "@tabler/icons-react";
+import { Account } from "../features/access/Account";
 import { Link, Outlet } from "react-router-dom";
 import { UploadProvider, useUpload } from "../features/upload/UploadContext";
 import { useCurrentPatientCode } from "../lib/useCurrentPatient";
@@ -27,9 +25,6 @@ export function AppLayout() {
 
 function Shell() {
   const [opened, { toggle, close }] = useDisclosure();
-  const { setColorScheme } = useMantineColorScheme();
-  // при теме «как в системе» colorScheme равен "auto"; реальная тема — computed
-  const scheme = useComputedColorScheme("light");
   const upload = useUpload();
   const code = useCurrentPatientCode();
   const mobile = useIsMobile();
@@ -60,16 +55,7 @@ function Shell() {
                 Загрузить файлы
               </Button>
             )}
-            <Tooltip label={scheme === "dark" ? "Светлая тема" : "Тёмная тема"}>
-              <ActionIcon
-                variant="default"
-                size="lg"
-                onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")}
-                aria-label="Сменить тему"
-              >
-                {scheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
-              </ActionIcon>
-            </Tooltip>
+            <Account />
           </Group>
         </Group>
       </AppShell.Header>

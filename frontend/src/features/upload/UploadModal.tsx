@@ -19,6 +19,7 @@ import { checkFiles, previewTableNames, usePatients, useUploadFiles } from "../.
 import type { NameConflict, TableNames, UploadResult } from "../../api/types";
 import { DATA_CLASS_OPTIONS, formatDateTime, nameKey, sha256 } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
+import { useUser } from "../access/session";
 import { AliasPicker, mergeNames } from "./AliasPicker";
 import { IngestReportView } from "./IngestReportView";
 
@@ -39,27 +40,34 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const mobile = useIsMobile();
   const { data: patients } = usePatients();
   const [code, setCode] = useState(initialCode);
-  const [dataClass, setDataClass] = useState("synthetic");
+  const expert = useUser().role === "expert";
+  const [dataClass, setDataClass] = useState<string | null>(null);
   const [aliases, setAliases] = useState<string[]>([]);
   // у существующего пациента класс данных и имена берутся из хранилища
   const existing = patients?.find((p) => p.code === code.trim());
-  const effectiveClass = existing?.data_class ?? dataClass;
+  const effectiveClass = patients ? (expert ? "synthetic" : existing?.data_class ?? dataClass) : null;
+  const synthetic = effectiveClass === "synthetic";
+  const prepared = effectiveClass === "deidentified";
   const knownAliases = existing?.aliases ?? [];
   const [files, setFiles] = useState<File[]>([]);
   const [tables, setTables] = useState<TableNames[] | null>(null);
   const [readingNames, setReadingNames] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
 
   // имена из таблиц опросников читаются сразу после выбора файлов
-  const tableFiles = files.filter(looksLikeTable);
+  const tableFiles = synthetic ? files.filter(looksLikeTable) : [];
   const tablesKey = tableFiles.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join("|");
   useEffect(() => {
+    setPreviewError(false);
+    setTables(null);
     if (!tablesKey) {
       setTables(null);
+      setReadingNames(false);
       return;
     }
     let cancelled = false;
     setReadingNames(true);
-    previewTableNames(tableFiles)
+    previewTableNames(tableFiles, "synthetic")
       .then(({ tables: found }) => {
         if (cancelled) return;
         setTables(found);
@@ -72,7 +80,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
           return all.length === 1 ? [all[0].name] : [];
         });
       })
-      .catch(() => !cancelled && setTables(null))
+      .catch(() => !cancelled && setPreviewError(true))
       .finally(() => !cancelled && setReadingNames(false));
     return () => {
       cancelled = true;
@@ -85,12 +93,28 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<UploadResult | null>(null);
 
+  const resetSelection = () => {
+    setFiles([]);
+    setAliases([]);
+    setTables(null);
+    setConflicts(null);
+    setChoices({});
+    setError(null);
+  };
+
   const addFiles = (added: File[]) => {
+    if (prepared) {
+      setFiles(added);
+      setError(null);
+      return;
+    }
+    if (!synthetic) return;
     setFiles((prev) => [...prev.filter((p) => !added.some((a) => a.name === p.name)), ...added]);
     setConflicts(null);
   };
 
   const send = async (separate: string[]) => {
+    if (!effectiveClass) return;
     setError(null);
     try {
       setResult(await upload.mutateAsync({ code: code.trim(), files, dataClass: effectiveClass, aliases, separate }));
@@ -100,6 +124,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
   };
 
   const submit = async () => {
+    if (prepared) return send([]);
+    if (!synthetic) return;
     // если совпадения уже показаны, отправляем с выбранными ответами
     if (conflicts) {
       return send(conflicts.filter((c) => choices[c.file] === "separate").map((c) => c.file));
@@ -122,6 +148,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
   };
 
   const unresolved = conflicts?.some((c) => !choices[c.file]) ?? false;
+  const needsName = synthetic && !knownAliases.length && !aliases.length && tables?.some(t => t.names.length);
 
   if (result) {
     return (
@@ -131,14 +158,14 @@ export function UploadModal({ initialCode, onClose }: Props) {
           <Button variant="default" onClick={onClose}>
             Закрыть
           </Button>
-          <Button
+          {result.run_id && <Button
             onClick={() => {
               onClose();
               navigate(`/patients/${encodeURIComponent(result.report.patient)}/documents`);
             }}
           >
             Открыть пациента
-          </Button>
+          </Button>}
         </Group>
       </Modal>
     );
@@ -151,22 +178,44 @@ export function UploadModal({ initialCode, onClose }: Props) {
           label="Код пациента"
           description="Под этим кодом пациент появится в списке. Если код уже есть, файлы добавятся к нему."
           value={code}
-          onChange={(e) => setCode(e.currentTarget.value)}
+          onChange={(e) => {
+            resetSelection();
+            setCode(e.currentTarget.value);
+          }}
+          disabled={checking || upload.isPending}
           required
         />
-        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
+        {expert ? (
+          <Text size="sm" fw={500}>Психиатр-эксперт может загружать только синтетические данные.</Text>
+        ) : <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
           <Select
             label="Класс данных"
             description={existing ? "задан при первой загрузке пациента" : undefined}
             data={DATA_CLASS_OPTIONS}
             value={effectiveClass}
-            onChange={(v) => v && setDataClass(v)}
+            placeholder="Выберите класс"
+            onChange={(v) => {
+              resetSelection();
+              setDataClass(v);
+            }}
             allowDeselect={false}
-            disabled={!!existing}
+            disabled={!!existing || !patients || checking || upload.isPending}
           />
-        </SimpleGrid>
+        </SimpleGrid>}
 
-        <Dropzone onDrop={addFiles} multiple>
+        {effectiveClass === "personal" && (
+          <Alert color="orange" title="Персональные данные остаются на вашем компьютере">
+            Перед загрузкой подготовьте обезличенную копию на своём компьютере и проверьте отчёт.
+            Затем выберите класс «Обезличенные» и укажите отдельный код пациента.
+          </Alert>
+        )}
+        {prepared && (
+          <Alert title="Проверка до отправки">
+            Выберите файл approved.deidentified.json, созданный после проверки отчёта на вашем компьютере.
+            Перед отправкой браузер проверит код пациента и целостность пакета.
+          </Alert>
+        )}
+        {(synthetic || prepared) && <Dropzone onDrop={addFiles} multiple={synthetic} disabled={checking || upload.isPending}>
           <Group justify="center" gap="md" mih={110} wrap={mobile ? "wrap" : "nowrap"} style={{ pointerEvents: "none" }}>
             <Dropzone.Accept>
               <IconUpload size={40} stroke={1.5} />
@@ -179,16 +228,17 @@ export function UploadModal({ initialCode, onClose }: Props) {
             </Dropzone.Idle>
             <div>
               <Text size="lg" ta={mobile ? "center" : undefined}>
-                {mobile ? "Нажмите, чтобы выбрать файлы" : "Перетащите файлы сюда или нажмите, чтобы выбрать"}
+                {prepared ? "Выберите подтверждённый пакет" : mobile ? "Нажмите, чтобы выбрать файлы" : "Перетащите файлы сюда или нажмите, чтобы выбрать"}
               </Text>
-              <Text size="sm" c="dimmed">
+              {synthetic && <Text size="sm" c="dimmed">
+                Только вымышленные данные. Таблицы отправляются для предпросмотра сразу после выбора.
                 Медкарты и выписки (TXT, DOCX), транскрипты бесед (TXT), опросники (XLSX, CSV). Дата берётся из имени
                 файла, например <span style={{ whiteSpace: "nowrap" }}>«беседа 2025-10-20.txt»</span>; если её нет,
                 укажете после загрузки.
-              </Text>
+              </Text>}
             </div>
           </Group>
-        </Dropzone>
+        </Dropzone>}
 
         {files.length > 0 && (
           <Stack gap={4}>
@@ -215,13 +265,16 @@ export function UploadModal({ initialCode, onClose }: Props) {
           </Stack>
         )}
 
-        <AliasPicker
+        {synthetic && previewError && (
+          <Alert color="red">Не удалось проверить имена. Выберите таблицу заново.</Alert>
+        )}
+        {synthetic && <AliasPicker
           tables={tables}
           loading={readingNames}
           known={knownAliases}
           selected={aliases}
           onChange={setAliases}
-        />
+        />}
 
         {conflicts && (
           <Alert color="yellow" icon={<IconAlertTriangle />} title="Файлы с такими именами уже загружены">
@@ -265,7 +318,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
           <Button
             onClick={submit}
             loading={checking || upload.isPending}
-            disabled={!code.trim() || files.length === 0 || unresolved || readingNames}
+            disabled={(!synthetic && !prepared) || !code.trim() || files.length === 0 || unresolved || readingNames ||
+              !!needsName || (!!tablesKey && !tables)}
           >
             Загрузить
           </Button>

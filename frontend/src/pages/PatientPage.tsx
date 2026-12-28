@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Button, Group, Menu, Stack, Tabs, Text, Title } from
 import { notifications } from "@mantine/notifications";
 import {
   IconClipboardList,
+  IconChecklist,
   IconDotsVertical,
   IconDownload,
   IconFiles,
@@ -17,6 +18,7 @@ import { useIsMobile } from "../lib/useIsMobile";
 
 const TABS = [
   { value: "documents", label: "Документы", icon: IconFileText },
+  { value: "facts", label: "Факты", icon: IconChecklist },
   { value: "measurements", label: "Опросники", icon: IconClipboardList },
   { value: "files", label: "Файлы", icon: IconFiles },
   { value: "history", label: "История", icon: IconHistory },
@@ -104,16 +106,15 @@ export function PatientPage() {
         )}
       </Group>
 
-      {/* на телефоне вкладки делят ширину поровну и идут без значков, чтобы все четыре были видны */}
       <Tabs value={tab} onChange={(v) => v && navigate(`${base}/${v}`)}>
-        <Tabs.List grow={mobile}>
+        <Tabs.List grow>
           {TABS.map((t) => (
             <Tabs.Tab
               key={t.value}
               value={t.value}
               leftSection={mobile ? undefined : <t.icon size={16} />}
-              px={mobile ? 4 : undefined}
-              fz={mobile ? "sm" : undefined}
+              px={{ base: 2, sm: 5, md: "sm" }}
+              fz={{ base: "xs", sm: "sm" }}
             >
               {t.label}
             </Tabs.Tab>

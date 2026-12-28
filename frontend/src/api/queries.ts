@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { enc, http } from "./client";
+import { readPrivatePackage } from "../features/upload/privatePackage";
 import type {
   Activity,
   DocumentDetail,
@@ -36,10 +37,10 @@ export const useDocuments = (code: string) =>
     queryFn: () => http.get<DocumentSummary[]>(`/api/patients/${enc(code)}/documents`),
   });
 
-export const useDocument = (id: string | undefined) =>
+export const useDocument = (id: string | undefined, code: string) =>
   useQuery({
-    queryKey: keys.document(id ?? ""),
-    queryFn: () => http.get<DocumentDetail>(`/api/documents/${id}`),
+    queryKey: [...keys.document(id ?? ""), code],
+    queryFn: () => http.get<DocumentDetail>(`/api/documents/${id}?patient_code=${enc(code)}`),
     enabled: !!id,
   });
 
@@ -73,8 +74,8 @@ export function useUpdateDocument() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: DocumentPatch }) =>
       http.patch<DocumentDetail>(`/api/documents/${id}`, patch),
-    onSuccess: (doc) => {
-      qc.setQueryData(keys.document(doc.id), doc);
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["document"] });
       qc.invalidateQueries({ queryKey: ["patient"] });
       qc.invalidateQueries({ queryKey: keys.patients });
     },
@@ -82,8 +83,10 @@ export function useUpdateDocument() {
 }
 
 /** Имена из колонки имени в таблицах опросников — до загрузки, чтобы выбрать пациента. */
-export const previewTableNames = (files: File[]) => {
+export const previewTableNames = (files: File[], dataClass: string) => {
+  if (dataClass !== "synthetic") throw new Error("Предпросмотр доступен только для синтетических данных.");
   const form = new FormData();
+  form.append("data_class", dataClass);
   files.forEach((f) => form.append("files", f));
   return http.postForm<{ tables: TableNames[] }>("/api/tables/names", form);
 };
@@ -94,17 +97,26 @@ export const checkFiles = (code: string, files: { name: string; sha256: string }
 export function useUploadFiles() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (args: { code: string; files: File[]; dataClass: string; aliases: string[]; separate: string[] }) => {
+    mutationFn: async (args: { code: string; files: File[]; dataClass: string; aliases: string[]; separate: string[] }) => {
       const form = new FormData();
-      args.files.forEach((f) => form.append("files", f));
-      args.separate.forEach((name) => form.append("separate", name));
+      if (args.dataClass === "deidentified") {
+        const packet = await readPrivatePackage(args.code, args.files);
+        packet.files.forEach((f) => form.append("files", f));
+        form.append("privacy_approval", packet.approval);
+      } else if (args.dataClass === "synthetic") {
+        args.files.forEach((f) => form.append("files", f));
+        args.separate.forEach((name) => form.append("separate", name));
+        args.aliases.forEach((name) => form.append("aliases", name));
+      } else {
+        throw new Error("Персональные данные обрабатываются только локально.");
+      }
       form.append("data_class", args.dataClass);
-      args.aliases.forEach((name) => form.append("aliases", name));
       return http.postForm<UploadResult>(`/api/patients/${enc(args.code)}/files`, form);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.patients });
       qc.invalidateQueries({ queryKey: ["patient"] });
+      qc.invalidateQueries({ queryKey: ["document"] });
     },
   });
 }
@@ -125,6 +137,7 @@ function useFileAction<A>(fn: (args: A) => Promise<unknown>) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["patient"] });
       qc.invalidateQueries({ queryKey: ["document"] });
+      qc.removeQueries({ queryKey: ["factVersions"] });
       qc.invalidateQueries({ queryKey: keys.patients });
     },
   });

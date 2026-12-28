@@ -1,7 +1,7 @@
 import { Alert, Anchor, Badge, Box, Group, Loader, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconFileOff, IconHistory } from "@tabler/icons-react";
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useDocument } from "../../api/queries";
 import type { DocumentDetail } from "../../api/types";
 import { ReviewNotes } from "../../components/ReviewNotes";
@@ -10,7 +10,7 @@ import { DocumentMetaForm } from "./DocumentMetaForm";
 import classes from "./DocumentView.module.css";
 
 export function DocumentView({ id, code }: { id: string; code: string }) {
-  const { data: doc, isLoading, error } = useDocument(id);
+  const { data: doc, isLoading, error } = useDocument(id, code);
   const base = `/patients/${encodeURIComponent(code)}`;
 
   if (isLoading) return <Loader />;
@@ -81,9 +81,23 @@ function Versions({ doc, base }: { doc: DocumentDetail; base: string }) {
 /** Текст документа по фрагментам; при наведении подсвечивается фрагмент и видны его границы. */
 function DocumentText({ doc }: { doc: DocumentDetail }) {
   const [hover, setHover] = useState<string | null>(null);
+  const [params] = useSearchParams();
+  const start = Number(params.get("start"));
+  const end = Number(params.get("end"));
+  // Координаты в API заданы в символах Python, а не в кодовых единицах UTF-16.
+  const chars = useMemo(() => Array.from(doc.text), [doc.text]);
+  const highlight = params.has("start") && Number.isInteger(start) && Number.isInteger(end)
+    && start >= 0 && end > start && end <= chars.length;
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (highlight) container.current?.querySelector("mark")?.scrollIntoView({ block: "center" });
+  }, [start, end, highlight, doc.id]);
   return (
-    <Box className={classes.text}>
-      {doc.fragments.map((f) => (
+    <Box className={classes.text} ref={container}>
+      {doc.fragments.map((f) => {
+        const from = Math.max(start, f.start);
+        const to = Math.min(end, f.end);
+        return (
         <div
           key={f.id}
           className={classes.fragment}
@@ -93,9 +107,12 @@ function DocumentText({ doc }: { doc: DocumentDetail }) {
           onMouseLeave={() => setHover(null)}
           title={`Фрагмент ${f.ordinal} · символы ${f.start}–${f.end}`}
         >
-          {doc.text.slice(f.start, f.end)}
+          {highlight && from < to ? (
+            <>{chars.slice(f.start, from).join("")}<mark>{chars.slice(from, to).join("")}</mark>{chars.slice(to, f.end).join("")}</>
+          ) : chars.slice(f.start, f.end).join("")}
         </div>
-      ))}
+        );
+      })}
     </Box>
   );
 }

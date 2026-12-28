@@ -1,0 +1,45 @@
+.workspace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) auto auto;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-md);
+}
+.row + .row {
+  border-top: 1px solid var(--mantine-color-default-border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.row:hover {
+  background: var(--mantine-primary-color-light);
+}
+.info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.quote, .period {
+  border-left: 3px solid var(--mantine-primary-color-light);
+  padding-left: var(--mantine-spacing-sm);
+}
+.quote {
+  white-space: pre-wrap;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.55;
+}
+@media (max-width: 62em) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .row > svg {
+    grid-column: 2;
+    grid-row: 1 / 4;
+  }
+}

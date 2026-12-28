@@ -1,0 +1,26 @@
+# Подключается дополнительно к docker-compose.yml только для работы с синтетикой.
+services:
+  api:
+    environment:
+      LITELLM_URL: http://127.0.0.1:4000/v1
+      LITELLM_MODEL: clinical-synthetic
+      LITELLM_KEY: ${LITELLM_KEY:?Укажите отдельный ключ локального шлюза}
+      MODEL_TIMEOUT: ${MODEL_TIMEOUT:-70}
+  synthetic-gateway:
+    image: ghcr.io/berriai/litellm:v1.115.1
+    restart: unless-stopped
+    network_mode: service:api
+    depends_on:
+      api:
+        condition: service_started
+        restart: true
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_KEY:?Укажите отдельный ключ локального шлюза}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Нужен ключ поставщика}
+      SYNTHETIC_MODEL: ${SYNTHETIC_MODEL:?Укажите имя модели с префиксом openrouter/}
+      LITELLM_TELEMETRY: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      LITELLM_LOG: ERROR
+    volumes:
+      - ./deploy/synthetic-gateway.yaml:/etc/clinical/gateway.yaml:ro
+    command: ["--config", "/etc/clinical/gateway.yaml", "--host", "127.0.0.1", "--port", "4000"]

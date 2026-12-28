@@ -6,38 +6,62 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from ..config import settings
+from ..auth.access import access, clinical_report
+from ..auth.routes import router as auth_router
 from ..content import ContentError, get_content
 from ..db import get_session
+from ..deidentification.masking import verify_package
 from ..documents import EditError, edit_document
+from ..extraction.jobs import worker_lifespan
 from ..files import FileActionError, delete_file, list_files, restore_file, retract_file
-from ..ingest.pipeline import IncomingFile, IngestError, find_name_conflicts, ingest_files
+from ..ingest.pipeline import (
+    IncomingFile,
+    IngestError,
+    find_name_conflicts,
+    ingest_files,
+)
 from ..ingest.questionnaires import table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
+from .facts import router as facts_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
 app = FastAPI(
+    dependencies=[Depends(access, scope="function")],
+    lifespan=worker_lifespan,
     title="Система поддержки клинического рассуждения",
     version="0.1.0",
     docs_url="/api/docs",
     redoc_url=None,
     openapi_url="/api/openapi.json",
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
+
+@app.middleware("http")
+async def private_response(request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Стандартный ответ проверки содержит исходные поля, в том числе пароли.
+    if request.url.path.startswith(("/api/auth/", "/api/admin/")):
+        return JSONResponse(status_code=422, content={"detail": "Проверьте поля и роль пользователя"})
+    return await request_validation_exception_handler(request, exc)
+
+
+app.include_router(auth_router)
 SessionDep = Annotated[Session, Depends(get_session)]
+app.include_router(facts_router)
 
 
 def _patient(session: Session, code: str) -> Patient:
@@ -92,6 +116,9 @@ def vocabulary(session: SessionDep, kind: str | None = None) -> list[dict]:
 
 @app.get("/api/patients")
 def patients(session: SessionDep) -> list[dict]:
+    cards = select(Patient).order_by(Patient.code)
+    if session.info["account"].role == "expert":
+        cards = cards.where(Patient.data_class == "synthetic")
     counts = dict(
         session.execute(
             select(Document.patient_id, func.count())
@@ -114,7 +141,7 @@ def patients(session: SessionDep) -> list[dict]:
             "documents": counts.get(p.id, 0),
             "needs_review": review.get(p.id, 0),
         }
-        for p in session.scalars(select(Patient).order_by(Patient.code))
+        for p in session.scalars(cards)
     ]
 
 
@@ -140,13 +167,13 @@ def patient_documents(code: str, session: SessionDep) -> list[dict]:
 
 
 @app.get("/api/documents/{doc_id}")
-def document(doc_id: uuid.UUID, session: SessionDep) -> dict:
+def document(doc_id: uuid.UUID, session: SessionDep, patient_code: str | None = None) -> dict:
     doc = session.scalar(
         select(Document)
         .where(Document.id == doc_id)
         .options(selectinload(Document.fragments), selectinload(Document.source_file))
     )
-    if doc is None:
+    if doc is None or (patient_code is not None and doc.patient.code != patient_code):
         raise HTTPException(404, "документ не найден")
     labels = _labels(session)
     versions = session.execute(
@@ -186,6 +213,7 @@ def patient_measurements(code: str, session: SessionDep) -> list[dict]:
             Fact.patient_id == patient.id,
             Fact.is_current.is_(True),
             Fact.fact_type == "measurement",
+            Fact.value.has_key("instrument"),
         )
         .options(selectinload(Fact.sources))
         .order_by(Fact.occurred_start)
@@ -235,10 +263,13 @@ def check_files(code: str, body: FilesCheck, session: SessionDep) -> dict:
 
 
 @app.post("/api/tables/names")
-async def table_names_preview(
+def table_names_preview(
     files: Annotated[list[UploadFile], File(description="файлы для загрузки; учитываются только таблицы опросников")],
+    data_class: Annotated[str, Form()],
 ) -> dict:
     """Перед загрузкой: имена из колонки имени в таблицах, чтобы выбрать пациента, не открывая таблицу."""
+    if data_class != "synthetic":
+        raise HTTPException(422, "Предпросмотр имён разрешён только для синтетических таблиц")
     content = get_content()
     result = []
     for f in files:
@@ -248,7 +279,7 @@ async def table_names_preview(
             continue
         entry = {"file": name, "has_name_column": False, "names": [], "unnamed_rows": 0, "error": None}
         try:
-            found = table_names(name, await f.read(), content)
+            found = table_names(name, f.file.read(), content)
         except (ValueError, OSError, KeyError, zipfile.BadZipFile) as e:  # битая таблица — только предупреждение
             entry["error"] = f"не удалось прочитать таблицу: {e}"
         else:
@@ -262,31 +293,49 @@ async def table_names_preview(
 
 
 @app.post("/api/patients/{code}/files")
-async def upload_files(
+def upload_files(
     code: str,
     session: SessionDep,
     files: Annotated[list[UploadFile], File(description="файлы пациента")],
-    data_class: Annotated[str, Form()] = settings.default_data_class,
-    aliases: Annotated[list[str], Form(description="имена пациента в опросниках, по одному в поле")] = [],
-    separate: Annotated[list[str], Form(description="файлы, которые сохранить отдельно при совпадении имени")] = [],
+    data_class: Annotated[str, Form()],
+    privacy_approval: Annotated[str | None, Form()] = None,
+    aliases: Annotated[list[str] | None, Form(description="имена пациента в опросниках, по одному в поле")] = None,
+    separate: Annotated[list[str] | None, Form(description="файлы, которые сохранить отдельно при совпадении имени")] = None,
 ) -> dict:
-    incoming = [IncomingFile(f.filename or "без_имени", await f.read()) for f in files]
+    if data_class not in {"synthetic", "deidentified"}:
+        raise HTTPException(422, "Обработайте персональные данные локально до загрузки")
+    if session.info["account"].role == "expert" and data_class != "synthetic":
+        raise HTTPException(403, "Эксперту доступны только синтетические данные")
+    incoming = [IncomingFile(f.filename or "без_имени", f.file.read()) for f in files]
+    if data_class == "deidentified":
+        if not privacy_approval or aliases or separate:
+            raise HTTPException(422, "Нужен подтверждённый пакет без дополнительных имён")
+        try:
+            verify_package(code, [(f.name, f.data) for f in incoming], privacy_approval)
+        except ValueError as exc:
+            raise HTTPException(422, "Пакет не прошёл проверку. Подготовьте его заново.") from exc
     try:
         run = ingest_files(
             session,
             code,
             incoming,
             data_class=data_class,
-            aliases=[a.strip() for a in aliases if a.strip()],
-            agent="api",
+            aliases=[a.strip() for a in (aliases or []) if a.strip()],
+            agent=session.info["actor"],
             content=get_content(),
-            separate=set(separate),
+            separate=set(separate or ()),
+            background=True,
         )
     except (IngestError, ContentError) as e:
         session.rollback()
         raise HTTPException(422, str(e)) from e
-    session.commit()
-    return {"run_id": str(run.id), "report": run.report}
+    if run.id is None:
+        return {"run_id": None, "report": clinical_report(run.report)}
+    session.info["object_id"] = run.patient_id
+    if privacy_approval and data_class == "deidentified":
+        run.report = {**run.report, "privacy_approved": True}
+    session.flush()
+    return {"run_id": str(run.id), "report": clinical_report(run.report)}
 
 
 def _count(value) -> int | None:
@@ -303,6 +352,7 @@ def patient_runs(code: str, session: SessionDep) -> list[dict]:
         {
             "id": str(r.id),
             "kind": r.kind,
+            "report": clinical_report(r.report) if r.kind in {"fact_review", "extraction"} else None,
             "agent": r.agent,
             "title": r.report.get("title"),
             "file": r.report.get("file"),
@@ -322,7 +372,7 @@ def run_report(run_id: uuid.UUID, session: SessionDep) -> dict:
     run = session.get(IngestionRun, run_id)
     if run is None:
         raise HTTPException(404, "приём не найден")
-    return {"id": str(run.id), "status": run.status, "started_at": run.started_at.isoformat(), "report": run.report}
+    return {"id": str(run.id), "status": run.status, "started_at": run.started_at.isoformat(), "report": clinical_report(run.report)}
 
 
 @app.get("/api/patients/{code}/export.ttl")
@@ -353,13 +403,13 @@ def patch_document(doc_id: uuid.UUID, patch: DocumentPatch, session: SessionDep)
     if "doc_type" in changes and changes["doc_type"] is None:
         raise HTTPException(422, "вид документа не может быть пустым")
     try:
-        doc = edit_document(session, doc_id, changes, agent="web", content=get_content())
+        doc = edit_document(session, doc_id, changes, agent=session.info["actor"], content=get_content())
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
     except EditError as e:
         session.rollback()
         raise HTTPException(422, str(e)) from e
-    session.commit()
+    session.flush()
     return document(doc.id, session)
 
 
@@ -388,22 +438,22 @@ def _file_action(session: Session, action):
     except FileActionError as e:
         session.rollback()
         raise HTTPException(422, str(e)) from e
-    session.commit()
+    session.flush()
     return result
 
 
 @app.post("/api/files/{file_id}/retract")
 def retract(file_id: uuid.UUID, body: RetractBody, session: SessionDep) -> dict:
-    sf = _file_action(session, lambda: retract_file(session, file_id, body.reason, agent="web"))
+    sf = _file_action(session, lambda: retract_file(session, file_id, body.reason, agent=session.info["actor"]))
     return {"id": str(sf.id), "status": sf.status}
 
 
 @app.post("/api/files/{file_id}/restore")
 def restore(file_id: uuid.UUID, session: SessionDep) -> dict:
-    sf = _file_action(session, lambda: restore_file(session, file_id, agent="web"))
+    sf = _file_action(session, lambda: restore_file(session, file_id, agent=session.info["actor"]))
     return {"id": str(sf.id), "status": sf.status}
 
 
 @app.post("/api/files/{file_id}/delete")
 def remove(file_id: uuid.UUID, body: DeleteBody, session: SessionDep) -> dict:
-    return _file_action(session, lambda: delete_file(session, file_id, body.reason, body.confirm_name, agent="web"))
+    return _file_action(session, lambda: delete_file(session, file_id, body.reason, body.confirm_name, agent=session.info["actor"]))
