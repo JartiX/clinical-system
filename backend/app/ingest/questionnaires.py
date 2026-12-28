@@ -17,12 +17,35 @@ from xml.etree.ElementTree import ParseError
 
 import pandas as pd
 
-from ..content import Content, normalize
+from ..content import Content, get_content, normalize
 from .delimited import DelimiterError, read_rows
 from .readers import ReadError, decode_text
 
 _EXCEL_EPOCH = datetime(1899, 12, 30)
 _TS_FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
+
+
+def can_confirm(value: dict) -> bool:
+    """Сверить сохранённую сумму и ответы с действующим ключом, не меняя результат."""
+    content = get_content()
+    inst = content.instruments.get(value.get("instrument"))
+    if not inst or inst.scoring != "sum" or not inst.answer_scale:
+        return False
+    scale = content.answer_scales.get(inst.answer_scale, {})
+    if not scale or any(score is None for _, score in scale.values()):
+        return False
+    if not value.get("complete") or value.get("issues") or value.get("demo_domains"):
+        return False
+    items = value.get("items") or []
+    if len(items) != inst.item_count or {item.get("no") for item in items} != set(inst.items):
+        return False
+    for item in items:
+        answer = item.get("answer")
+        key = scale.get(normalize(answer)) if answer else None
+        if not key or type(item.get("score")) is not int or item["score"] != key[1]:
+            return False
+    total = value.get("total")
+    return type(total) is int and total == sum(item["score"] for item in items)
 
 
 @dataclass
