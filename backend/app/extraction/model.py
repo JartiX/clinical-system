@@ -11,8 +11,13 @@ from ..config import settings
 from ..facts.schema import Fields
 from ..model_gateway import Gateway, GatewayError
 from .dates import find_time_mentions
+from .measurements import excluded_studies, invalid_observation
+from .model_context import Assertion, resolve_assertion
 from .rules import (
     _BOUNDARY,
+    _DOSE_RE,
+    _FREQUENCY,
+    _dose,
     _fold,
     _language,
     _matches,
@@ -84,13 +89,18 @@ def _annotate(text, when, doc_type, gateway: Gateway):
             "Если больна мать, subject=other. Если мать рассказывает о симптомах пациента, "
             "subject=patient, author=informant. Включай в цитату указание на человека, если оно есть. "
             "При смене говорящего проверь заново, к кому относится «я». Не отвечай за пациента на вопросы врача. "
+            "Если смысл раскрывается только в следующей реплике, цитируй обе фразы подряд, включая роли. "
+            "В assertion дословно повтори вторую фразу без роли и конечного знака. Это поле обязательно "
+            "для ответа на вопрос и отсылки к препарату из предыдущей фразы. Бери автора, действие, "
+            "отрицание, причину, дозу и режим из второй фразы. При нескольких возможных отсылках пропусти факт. "
+            "Если отдельно названы назначение и фактический приём, передай их разными фактами. "
             "Запрещено достраивать диагноз по симптомам, додумывать код, лечение, причину или даты. "
             "При недостаточных основаниях пропусти факт. Возможное и условное помечай uncertain=true. "
             "«Не принимает» означает action=not_taking, intent=actual, negated=true. "
             "Для назначений используй prescribed и prescription, для фактического приёма taking и actual. "
             "Уточни author (patient, clinician, informant, unknown), negated, uncertain, при наличии date "
             "(ГГГГ-ММ-ДД), precision (day, month, year), dose, action, intent, amount, unit и reason. "
-            "Дату указывай только при наличии в цитате. Причину и дозу приводи дословно. "
+            "Дату указывай только при наличии в цитате. Причину, дозу и режим (frequency) приводи дословно. "
             "Неизвестные свойства опускай. Отделяй назначения от приёма. Возвращай label из списка. "
             f"Вид документа {doc_type}, дата {when or 'неизвестна'}.\n{catalog}"
         ),
@@ -107,8 +117,11 @@ def _check_context(text: str, start: int, end: int, fields: Fields):
         if boundary.end() <= start - left and rules["new_subject"].match(phrase[boundary.end() :]):
             target = phrase[boundary.end() :]
     subject = subject_of(target, fields.author)
-    right = text[end:].lstrip()
-    if right.startswith("?") or phrase.endswith("?"):
+    boundary = re.compile(r"[\n.!?;]").search(text, end - 1)
+    if boundary and boundary[0] == "?":
+        raise ValueError()
+    tail = _fold(text[end : boundary.start() if boundary else None])
+    if not fields.uncertain and rules["uncertainty"].search(target + tail):
         raise ValueError()
     speaker = next(
         (name for name, pattern in rules["speakers"].items() if pattern.match(phrase)),
@@ -152,7 +165,15 @@ def _check_measurement(fields, terms, text, dates):
     raise ValueError()
 
 
-def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, context: list[dict]) -> dict:
+def _validate_attributes(
+    fields: Fields,
+    quote: str,
+    precision: str,
+    anchor,
+    context: list[dict],
+    assertion: Assertion | None = None,
+    frequency: str | None = None,
+) -> dict:
     """Проверить опорные значения и явные противоречия без требования распознать каждую фразу правилами."""
     kind = fields.fact_type
     code, label = normalize_candidate(kind, fields.label)
@@ -164,7 +185,10 @@ def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, con
         t.term.fact_type == kind and t.term.code == code for t in terms
     ):
         raise ValueError()
-    if kind != "medication" and (fields.dose is not None or fields.action is not None):
+    if assertion:
+        text = assertion.text
+        context = [item for item in context if item["end"] > assertion.start]
+    if kind != "medication" and (fields.dose is not None or fields.action is not None or frequency is not None):
         raise ValueError()
     if kind not in {"medication", "event"} and fields.intent is not None:
         raise ValueError()
@@ -176,6 +200,7 @@ def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, con
         raise ValueError()
 
     related = [item for item in context if item["fact_type"] == kind and item.get("code") == code]
+    details = {}
     if kind == "medication":
         fields.action = fields.action or "mention"
         intent = {
@@ -194,7 +219,7 @@ def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, con
             fields.negated = True
         if fields.action == "taking" and fields.negated:
             raise ValueError()
-        if fields.action != "mention":
+        if fields.action != "mention" and not assertion:
             # Перечень препаратов и доз сам по себе не доказывает назначения или приёма.
             remainder = text
             for term in reversed(terms):
@@ -202,34 +227,70 @@ def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, con
             for item in related:
                 if dose_text := item.get("dose_text"):
                     remainder = remainder.replace(_fold(dose_text), " ")
+            for pattern in _language()["speakers"].values():
+                remainder = pattern.sub(" ", remainder)
+            remainder = _FREQUENCY.sub(" ", remainder)
             if not re.search(r"[а-яa-z]{3,}", remainder):
                 raise ValueError()
-        if fields.dose is not None and (not fields.dose or _fold(fields.dose) not in text):
+        if frequency is not None:
+            if not isinstance(frequency, str) or not _FREQUENCY.fullmatch(_fold(frequency)):
+                raise ValueError()
+            if [m[0] for m in _FREQUENCY.finditer(text)] != [_fold(frequency)]:
+                raise ValueError()
+            if sum(t.term.fact_type == kind for t in terms) != 1:
+                raise ValueError()
+            details["frequency"] = _fold(frequency)
+    dates = find_time_mentions(
+        text,
+        anchor,
+        prefer_future=fields.intent == "prescription",
+        narrative_anchor=assertion.narrative_anchor if assertion else None,
+    )
+    if fields.dose is not None:
+        dosage = _dose(text, 0, len(text), dates)
+        if _fold(fields.dose) != dosage.get("dose_text"):
             raise ValueError()
-    dates = find_time_mentions(text, anchor, prefer_future=fields.intent == "prescription")
+        if assertion and len(list(_DOSE_RE.finditer(text))) != 1:
+            raise ValueError()
+        fields.dose = dosage["dose"]
+        details.update(dosage)
     if kind == "measurement":
         fields.code = code
         _check_measurement(fields, terms, text, dates)
-    if terms and not related and (kind != "measurement" or fields.negated):
+    if not assertion and terms and not related and (kind != "measurement" or fields.negated):
         raise ValueError()
     # Число может относиться к другому анализу, дате или предыдущей дозе.
     # Сопоставляем весь набор свойств с одним упоминанием, включая окружающее отрицание.
-    if related and not any(
-        fields.negated == item.get("negated", False)
+    compatible = [
+        item
+        for item in related
+        if fields.negated == item.get("negated", False)
         and (fields.uncertain or not item.get("uncertain"))
-        and (fields.dose is None or _fold(fields.dose) in {_fold(item.get(k, "")) for k in ("dose", "dose_text")})
+        and (
+            fields.dose is None
+            or fields.dose == item.get("dose")
+            or (
+                not item.get("dose")
+                and sum(t.term.fact_type == kind for t in terms) == 1
+                and len(list(_DOSE_RE.finditer(text))) == 1
+            )
+        )
+        and (frequency is None or not item.get("frequency") or details["frequency"] == item["frequency"])
         and (fields.amount is None or fields.amount == item.get("amount"))
         and (fields.unit is None or fields.unit == item.get("unit"))
         and (fields.date is None or item.get("date_origin") != "text" or fields.date.isoformat() == item["date"])
         and (item.get("action") in {None, "mention"} or fields.action == item["action"])
         and (item.get("intent") in {None, "mention"} or fields.intent == item["intent"])
         and not item.get("comparator")
-        for item in related
-    ):
+    ]
+    if related and not compatible:
         raise ValueError()
 
     result = fields.model_dump(mode="json", exclude_none=True)
-    if not related:
+    result.update(details)
+    if assertion:
+        result["_assertion_start"] = assertion.start
+    if not related or assertion:
         # Пересказ с точной цитатой всё ещё может ошибочно интерпретировать слова пациента.
         result["review_reason"] = "meaning"
     result.update(code=code, label=label, precision=precision)
@@ -241,6 +302,14 @@ def _validate_attributes(fields: Fields, quote: str, precision: str, anchor, con
             result["date_approximate"] = True
     elif precision != "unknown":
         raise ValueError()
+    if len(compatible) == 1:
+        item = compatible[0]
+        if any(result.get(key) and not item.get(key) for key in ("dose", "frequency", "reason", "date")):
+            result["review_reason"] = "meaning"
+            if fields.action == item.get("action") and fields.author == item.get("author"):
+                result["_enrich_start"] = item["start"]
+        if item.get("action") == "mention" and fields.action != "mention":
+            result["review_reason"] = "meaning"
     return result
 
 
@@ -271,6 +340,14 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
         for logger in loggers:
             logger.removeFilter(other_thread)
     items, discarded = [], 0
+    lines = _fold(doc.text).splitlines(keepends=True)
+    blocked = excluded_studies(lines)
+    blocked_spans = []
+    offset = 0
+    for index, line in enumerate(lines):
+        if index in blocked:
+            blocked_spans.append((offset, offset + blocked[index]))
+        offset += len(line)
     if local_candidates is None:
         local_candidates = extract(doc.text, doc.doc_date, doc.doc_type) if result.extractions else []
     for hit in result.extractions or []:
@@ -283,6 +360,7 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
             or not 0 <= pos.start_pos < pos.end_pos <= len(doc.text)
             or doc.text[pos.start_pos : pos.end_pos] != hit.extraction_text
             or doc.text.find(hit.extraction_text) != doc.text.rfind(hit.extraction_text)
+            or any(a < pos.end_pos and b > pos.start_pos for a, b in blocked_spans)
             or (pos.start_pos and doc.text[pos.start_pos - 1].isalnum() and hit.extraction_text[0].isalnum())
             or (doc.text[pos.end_pos : pos.end_pos + 1].isalnum() and hit.extraction_text[-1].isalnum())
         ):
@@ -291,15 +369,23 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
         try:
             attrs = dict(hit.attributes or {})
             subject = attrs.pop("subject", None)
+            assertion = attrs.pop("assertion", None)
+            frequency = attrs.pop("frequency", None)
             if subject not in ("patient", "other", "unclear"):
                 raise ValueError()
             precision = attrs.pop("precision", "day" if attrs.get("date") else "unknown")
             if isinstance(attrs.get("amount"), bool) or "fact_type" in attrs:
                 raise ValueError()
             fields = Fields.model_validate({**attrs, "fact_type": hit.extraction_class})
+            if fields.fact_type == "measurement":
+                left = doc.text.rfind("\n", 0, pos.start_pos) + 1
+                right = doc.text.find("\n", pos.end_pos)
+                if invalid_observation(_fold(doc.text[left : right if right >= 0 else None])):
+                    raise ValueError()
             if doc.doc_type in {"informant_interview", "informant_record"} and fields.author == "patient":
                 raise ValueError()
-            local_subject = _check_context(doc.text, pos.start_pos, pos.end_pos, fields)
+            link = resolve_assertion(doc, pos.start_pos, pos.end_pos, assertion, fields)
+            local_subject = "patient" if link else _check_context(doc.text, pos.start_pos, pos.end_pos, fields)
             if local_subject == "other":
                 raise ValueError()
             context = [
@@ -307,7 +393,15 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
                 for item in local_candidates
                 if item["start"] < pos.end_pos and pos.start_pos < item["end"] and not item.get("derived")
             ]
-            value = _validate_attributes(fields, hit.extraction_text, precision, doc.doc_date, context)
+            value = _validate_attributes(
+                fields,
+                hit.extraction_text,
+                precision,
+                doc.doc_date,
+                context,
+                link,
+                frequency,
+            )
             if subject != "patient" or local_subject == "unclear":
                 value.update(subject=subject, review_reason="subject")
         except (ValueError, TypeError):

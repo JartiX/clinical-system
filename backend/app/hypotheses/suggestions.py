@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..content import get_content
+from ..extraction.measurements import reference_status
 from ..extraction.rules import _code_term
 from ..ingest.questionnaires import can_confirm
 from ..models import Fact, Patient
@@ -23,6 +24,9 @@ pro — непустой список поддерживающих фактов,
 Не считай отрицание, предположение или пропущенное измерение подтверждением признака.
 Не смешивай назначения с фактическим приёмом. day — дни от первой точной даты в этом наборе.
 Баллы опросников описывают текущее состояние, не выводи из них диагноз или ответ на лечение.
+Повторные упоминания не доказывают независимость наблюдений. Ниже или выше интервала означает
+только сравнение с границами на самом бланке. Не устанавливай собственных нормативов.
+Учитывай только явно переданные дозы. Расчётные показатели не являются новым измерением.
 В citations укажи только непосредственно относящиеся к гипотезе пункты КР.
 Для каждого дословно скопируй всё поле text без комментария. Нельзя сокращать или исправлять текст.
 kind выбери из applicability (применимость пункта), alternative (альтернативное объяснение симптома),
@@ -122,15 +126,20 @@ def _measurement(fact: Fact, term) -> dict:
         or type(amount) not in (int, float)
         or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,4})?", str(amount))
         or not isinstance(unit, str)
-        or not term.unit_pattern
-        or not term.unit_pattern.fullmatch(unit)
-        or unit not in ("мг/л", "ммоль/моль", "%", "см", "м", "кг", "г", "кг/м²", "балл")
+        or not (unit == term.unit or (term.unit_pattern and term.unit_pattern.fullmatch(unit.casefold())))
+        or len(unit) > 24
     ):
         raise invalid
     comparator = value.get("comparator")
     if instrument and (comparator or amount % 1 or amount > instrument.item_count * 3):
         raise invalid
     result = {"amount": amount, "unit": unit}
+    if value.get("derived"):
+        result["derived"] = True
+    if value.get("unit_inferred"):
+        result["unit_inferred"] = True
+    if value.get("reference_status") and reference_status(value) != "unknown":
+        result["reference_status"] = reference_status(value)
     if comparator is not None:
         if comparator not in (">", "<", "≥", "≤"):
             raise invalid
@@ -151,8 +160,14 @@ def _safe_fact(fact: Fact, first) -> dict:
         "uncertain": bool(fact.value.get("uncertain")),
         "missing": bool(fact.value.get("missing")),
     }
-    if fact.fact_type == "measurement":
+    if fact.fact_type == "measurement" and not (term.calculation == "ecg" and fact.value.get("qualitative")):
         item.update(_measurement(fact, term))
+    if fact.fact_type == "medication":
+        dose = fact.value.get("dose")
+        if isinstance(dose, str) and re.fullmatch(
+            r"[0-9]{1,5}(?:[.,][0-9]{1,4})? (?:мг|мкг|г|мл|таб[.]|капс[.])(?:/сут)?", dose
+        ):
+            item["dose"] = dose
     if when := _day(fact):
         item["day"] = (when - first).days
     for field, permitted in (
