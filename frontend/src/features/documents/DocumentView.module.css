@@ -22,3 +22,15 @@
   background: var(--mantine-primary-color-light);
   border-left-color: var(--mantine-primary-color-filled);
 }
+.fact {
+  white-space: normal;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  border-left: 3px solid var(--mantine-color-indigo-6);
+  padding: 2px 6px;
+  background: var(--mantine-color-default);
+}
+.fact[data-kind="diagnosis"] { border-color: var(--mantine-color-grape-6); }
+.fact[data-kind="medication"] { border-color: var(--mantine-color-teal-6); }
+.fact[data-kind="measurement"] { border-color: var(--mantine-color-blue-6); }
+.fact[data-kind="event"] { border-color: var(--mantine-color-orange-6); }

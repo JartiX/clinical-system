@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Box, Group, Loader, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Checkbox, Group, Loader, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconFileOff, IconHistory } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -7,6 +7,7 @@ import type { DocumentDetail } from "../../api/types";
 import { ReviewNotes } from "../../components/ReviewNotes";
 import { dataClassLabel, formatDateTime } from "../../lib/format";
 import { DocumentMetaForm } from "./DocumentMetaForm";
+import { types, useFacts } from "../facts/facts";
 import classes from "./DocumentView.module.css";
 
 export function DocumentView({ id, code }: { id: string; code: string }) {
@@ -48,7 +49,7 @@ export function DocumentView({ id, code }: { id: string; code: string }) {
 
         <ReviewNotes notes={doc.review_notes} />
         <DocumentMetaForm doc={doc} code={code} />
-        <DocumentText doc={doc} />
+        <DocumentText doc={doc} code={code} />
       </Stack>
     </Paper>
   );
@@ -79,8 +80,25 @@ function Versions({ doc, base }: { doc: DocumentDetail; base: string }) {
 }
 
 /** Текст документа по фрагментам; при наведении подсвечивается фрагмент и видны его границы. */
-function DocumentText({ doc }: { doc: DocumentDetail }) {
+function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
   const [hover, setHover] = useState<string | null>(null);
+  const [show, setShow] = useState(true);
+  const { overview } = useFacts(code);
+  const matches = useMemo(() => {
+    const groups = new Map<string, { id:string; label:string; kind:string; warning:boolean }[]>();
+    for (const fact of overview.data?.facts ?? []) {
+      if (fact.status === "rejected") continue;
+      for (const s of fact.sources) {
+        if (s.doc_id !== doc.id) continue;
+        const bucket = groups.get(s.fragment_id) ?? [];
+        if (!bucket.some(row=>row.id === fact.id)) {
+          bucket.push({id:fact.id, label:fact.label, kind:fact.fact_type, warning:!!fact.review_reason});
+        }
+        groups.set(s.fragment_id,bucket);
+      }
+    }
+    return groups;
+  }, [overview.data,doc.id]);
   const [params] = useSearchParams();
   const start = Number(params.get("start"));
   const end = Number(params.get("end"));
@@ -94,6 +112,8 @@ function DocumentText({ doc }: { doc: DocumentDetail }) {
   }, [start, end, highlight, doc.id]);
   return (
     <Box className={classes.text} ref={container}>
+      {!!matches.size && <Checkbox mb="sm" label="Показать факты у фрагментов" checked={show}
+        onChange={e=>setShow(e.currentTarget.checked)} />}
       {doc.fragments.map((f) => {
         const from = Math.max(start, f.start);
         const to = Math.min(end, f.end);
@@ -110,9 +130,19 @@ function DocumentText({ doc }: { doc: DocumentDetail }) {
           {highlight && from < to ? (
             <>{chars.slice(f.start, from).join("")}<mark>{chars.slice(from, to).join("")}</mark>{chars.slice(to, f.end).join("")}</>
           ) : chars.slice(f.start, f.end).join("")}
+          {show && matches.has(f.id) && <Group gap={5} my={6}>
+            {matches.get(f.id)?.map(row=><Anchor key={row.id} component={Link}
+              className={classes.fact} size="xs" data-kind={row.kind}
+              to={baseForFact(code, row.id)}>
+              {types[row.kind]} · {row.label}{row.warning && " · сверить контекст"}
+            </Anchor>)}
+          </Group>}
         </div>
         );
       })}
     </Box>
   );
 }
+
+const baseForFact = (code: string, id: string) =>
+  "/patients/" + encodeURIComponent(code) + "/facts?fact=" + encodeURIComponent(id);
