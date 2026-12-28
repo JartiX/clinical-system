@@ -258,7 +258,7 @@ def find_name_conflicts(session: Session, patient_code: str, files: list[tuple[s
     conflicts = []
     for name, sha in files:
         same_name = by_name.get(name, [])
-        if same_name and all(r.sha256 != sha for r in same_name) and not any(r.sha256 == sha for r in rows):
+        if same_name and all(r.sha256 != sha for r in same_name):
             latest = max(r.received_at for r in same_name)
             conflicts.append({"file": name, "existing_received_at": latest.isoformat()})
     return conflicts
@@ -304,19 +304,45 @@ def ingest_files(
     reports = []
     for f in sorted(files, key=lambda x: x.name):
         sha = hashlib.sha256(f.data).hexdigest()
-        known = session.scalar(
+        matches = session.scalars(
             select(SourceFile).where(SourceFile.patient_id == patient.id, SourceFile.sha256 == sha)
-        )
+            .order_by(SourceFile.received_at.desc())
+        ).all()
+        known = next((x for x in matches if x.file_name == f.name), None)
+        name = _unique_name(session, patient, f.name) if f.name in separate else f.name
+        draft = None
+        if not known and matches:
+            draft = build_file_draft(name, f.data, content, patient.aliases)
+            # Переименование само по себе не даёт нового визита. Различаем только
+            # явно датированные по имени файлы и явный выбор «сохранить отдельно».
+            file_dates = {d.doc_date for d in draft.documents if d.date_source == "filename" and d.doc_date}
+            if file_dates:
+                matching_dates = set(session.scalars(select(Document.source_file_id).where(
+                    Document.source_file_id.in_([x.id for x in matches]),
+                    Document.doc_date.in_(file_dates),
+                )))
+                if f.name not in separate:
+                    known = next((x for x in matches if x.id in matching_dates), None)
+            elif f.name not in separate:
+                known = matches[0]
+            if all(x.status == "retracted" for x in matches):
+                known = matches[0]
         if known is not None:
             issues = []
             if known.status == "retracted":
                 issues.append(f"этот файл был отозван («{known.file_name}»): верните его во вкладке «Файлы»")
+            elif known.file_name != f.name:
+                issues.append(f"Содержимое уже есть в «{known.file_name}». Для другого визита уточните дату в имени файла.")
             reports.append({"file": f.name, "status": "unchanged", "documents": [], "issues": issues})
             continue
 
-        name = _unique_name(session, patient, f.name) if f.name in separate else f.name
-        draft = build_file_draft(name, f.data, content, patient.aliases)
+        if draft is None:
+            draft = build_file_draft(name, f.data, content, patient.aliases)
         report = _file_report(draft)
+        if matches:
+            report["issues"].append(
+                f"Содержимое совпадает с файлом «{matches[0].file_name}». Имя отличается, проверьте дату и источник."
+            )
         if not draft.documents:
             report["status"] = "skipped"
             reports.append(report)

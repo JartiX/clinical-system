@@ -88,7 +88,7 @@ class SourceFile(Base):
     """prov:Entity — файл в том виде, в каком получен. Позиции цитат считаются по `text`."""
 
     __tablename__ = "source_file"
-    __table_args__ = (UniqueConstraint("patient_id", "sha256"),)
+    __table_args__ = (UniqueConstraint("patient_id", "sha256", "file_name", name="uq_source_file_identity"),)
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patient.id"))
