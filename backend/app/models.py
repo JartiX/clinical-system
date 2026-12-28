@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -260,3 +261,32 @@ class AuditEvent(Base):
     action: Mapped[str] = mapped_column(String(256))
     object_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     status: Mapped[int] = mapped_column(Integer)
+
+
+class GuidelineEdition(Base):
+    """Неизменяемый набор пунктов одной редакции КР."""
+
+    __tablename__ = "guideline_edition"
+    __table_args__ = (
+        Index("ix_guideline_current", "guideline_id", unique=True, postgresql_where=text("is_current")),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    guideline_id: Mapped[str] = mapped_column(String(16))
+    is_current: Mapped[bool] = mapped_column(Boolean)
+    items: Mapped[list] = mapped_column(JSONB)
+
+
+class HypothesisRevision(Base):
+    """Решение врача с точными ссылками на версии фактов и пункты КР."""
+
+    __tablename__ = "hypothesis_revision"
+
+    hypothesis_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patient.id"), index=True)
+    author: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = _created_at()
+    decision: Mapped[dict] = mapped_column(JSONB)
+    # При физическом удалении файла не блокируем удаление факта и не дублируем цитату.
+    source_ids: Mapped[dict] = mapped_column(JSONB)

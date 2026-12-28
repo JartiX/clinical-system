@@ -76,7 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     with SessionLocal() as session:
         if args.cmd == "load-content":
             result = sync_vocabulary(session, content)
+            from .hypotheses.import_guidelines import seed_guidelines
+
+            imported = seed_guidelines(session, settings.content_dir / "guidelines")
             session.commit()
+            print("Загружено новых пунктов рекомендаций:", imported)
             print("Справочник:", json.dumps(result, ensure_ascii=False))
             print(f"Опросников: {len(content.instruments)}, правил файлов: {len(content.file_rules)}, "
                   f"правил заголовков: {len(content.header_rules)}")

@@ -31,6 +31,8 @@ from ..ingest.questionnaires import can_confirm, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
 from .facts import router as facts_router
+from .guidelines import router as guideline_router
+from .hypotheses import router as hypotheses_router
 from .measurements import router as measurement_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
@@ -63,6 +65,8 @@ async def validation_error(request, exc):
 app.include_router(auth_router)
 SessionDep = Annotated[Session, Depends(get_session)]
 app.include_router(facts_router)
+app.include_router(guideline_router)
+app.include_router(hypotheses_router)
 app.include_router(measurement_router)
 
 
@@ -357,7 +361,7 @@ def patient_runs(code: str, session: SessionDep) -> list[dict]:
             "id": str(r.id),
             "kind": r.kind,
             "report": clinical_report(r.report) if r.kind in {
-                "fact_review", "extraction", "measurement_review"
+                "fact_review", "extraction", "hypothesis", "measurement_review"
             } else None,
             "agent": r.agent,
             "title": r.report.get("title"),
