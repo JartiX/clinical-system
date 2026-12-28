@@ -3,7 +3,13 @@
 import pytest
 from sqlalchemy import func, select
 
-from app.files import FileActionError, delete_file, list_files, restore_file, retract_file
+from app.files import (
+    FileActionError,
+    delete_file,
+    list_files,
+    restore_file,
+    retract_file,
+)
 from app.ingest.pipeline import IncomingFile, ingest_files
 from app.models import Document, Fact, Fragment, IngestionRun, SourceFile
 
@@ -96,6 +102,7 @@ def test_delete_removes_everything_but_keeps_activity(session, content):
 
 def test_delete_file_with_edited_document_versions(session, content):
     from datetime import date
+
     from app.documents import edit_document
 
     _load(session, content)

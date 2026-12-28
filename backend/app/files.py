@@ -7,12 +7,22 @@
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from .models import Document, Fact, FactSource, Fragment, IngestionRun, Patient, SourceFile
+from .extraction.pipeline import refresh
+from .facts.repository import lock_patient
+from .models import (
+    Document,
+    Fact,
+    FactSource,
+    Fragment,
+    IngestionRun,
+    Patient,
+    SourceFile,
+)
 
 
 class FileActionError(ValueError):
@@ -20,11 +30,14 @@ class FileActionError(ValueError):
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _get(session: Session, file_id: uuid.UUID) -> SourceFile:
-    sf = session.get(SourceFile, file_id)
+    owner = session.scalar(select(SourceFile.patient_id).where(SourceFile.id == file_id))
+    if owner:
+        lock_patient(session, owner)
+    sf = session.get(SourceFile, file_id, populate_existing=True)
     if sf is None:
         raise LookupError("файл не найден")
     return sf
@@ -106,17 +119,18 @@ def retract_file(session: Session, file_id: uuid.UUID, reason: str, agent: str) 
             select(Document.id).where(Document.source_file_id == sf.id, Document.is_current.is_(True))
         )
     )
-    fact_ids = list(
-        session.scalars(
-            select(Fact.id)
+    fact_ids, text_ids = [], []
+    if doc_ids:
+        affected = session.execute(
+            select(Fact.id, Fact.value.has_key("instrument"))
             .join(FactSource, FactSource.fact_id == Fact.id)
             .join(Fragment, Fragment.id == FactSource.fragment_id)
             .where(Fragment.document_id.in_(doc_ids), Fact.is_current.is_(True))
             .distinct()
         )
-    ) if doc_ids else []
+        for fact_id, instrument in affected:
+            (fact_ids if instrument else text_ids).append(fact_id)
 
-    if doc_ids:
         session.execute(update(Document).where(Document.id.in_(doc_ids)).values(is_current=False))
     if fact_ids:
         session.execute(update(Fact).where(Fact.id.in_(fact_ids)).values(is_current=False))
@@ -126,9 +140,15 @@ def retract_file(session: Session, file_id: uuid.UUID, reason: str, agent: str) 
         sf,
         "retract",
         agent,
-        {"reason": reason.strip(), "documents": [str(i) for i in doc_ids], "facts": [str(i) for i in fact_ids]},
+        {
+            "reason": reason.strip(),
+            "documents": [str(i) for i in doc_ids],
+            "facts": [str(i) for i in fact_ids],
+            "text_facts": [str(i) for i in text_ids],
+        },
     )
     session.flush()
+    refresh(session, sf.patient_id)
     return sf
 
 
@@ -139,7 +159,7 @@ def restore_file(session: Session, file_id: uuid.UUID, agent: str) -> SourceFile
     last = session.scalars(
         select(IngestionRun)
         .where(IngestionRun.kind == "retract", IngestionRun.report["file_id"].astext == str(sf.id))
-        .order_by(IngestionRun.started_at.desc())
+        .order_by(IngestionRun.started_at.desc(), IngestionRun.finished_at.desc())
     ).first()
     report = last.report if last else {"documents": [], "facts": []}
 
@@ -166,12 +186,17 @@ def restore_file(session: Session, file_id: uuid.UUID, agent: str) -> SourceFile
                 Fact.is_current.is_(True),
             )
         )
-        if not taken:
+        source_restored = session.scalar(select(Fragment.id).join(FactSource, FactSource.fragment_id == Fragment.id)
+                                         .where(FactSource.fact_id == fact.id, Fragment.document_id.in_(restored_docs)))
+        if not taken and source_restored:
             fact.is_current = True
 
     sf.status, sf.status_reason, sf.status_changed_at = "active", None, _now()
     _activity(session, sf, "restore", agent, {"documents": len(restored_docs), "skipped": skipped})
     session.flush()
+    restored_sources = set(session.scalars(select(Fragment.id).where(Fragment.document_id.in_(restored_docs))))
+    restored_fact_ids = [uuid.UUID(i) for i in report["text_facts"]] if "text_facts" in report else None
+    refresh(session, sf.patient_id, restored_sources=restored_sources, restored_fact_ids=restored_fact_ids)
     return sf
 
 
@@ -193,11 +218,12 @@ def delete_file(session: Session, file_id: uuid.UUID, reason: str, confirm_name:
     if frag_ids:
         session.execute(delete(FactSource).where(FactSource.fragment_id.in_(frag_ids)))
     # факт удаляется, только если у него не осталось других источников
-    orphan_facts = [
-        fid
-        for fid in touched_facts
-        if not session.scalar(select(func.count()).where(FactSource.fact_id == fid))
-    ]
+    orphan_facts = list(session.scalars(select(Fact.id).where(Fact.id.in_(touched_facts), ~Fact.sources.any())))
+    # Массовое удаление не обновляет уже прочитанные коллекции цитат.
+    for fid in touched_facts.difference(orphan_facts):
+        fact = session.identity_map.get(session.identity_key(Fact, fid))
+        if fact is not None:
+            session.expire(fact, ["sources"])
     if orphan_facts:
         session.execute(update(Fact).where(Fact.supersedes_id.in_(orphan_facts)).values(supersedes_id=None))
         session.execute(delete(Fact).where(Fact.id.in_(orphan_facts)))
@@ -210,4 +236,5 @@ def delete_file(session: Session, file_id: uuid.UUID, reason: str, confirm_name:
     _activity(session, sf, "delete", agent, result)
     session.delete(sf)
     session.flush()
+    refresh(session, sf.patient_id)
     return {"file": sf.file_name, **result}

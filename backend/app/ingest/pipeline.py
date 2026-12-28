@@ -1,4 +1,4 @@
-"""Приём файлов пациента в хранилище (М2).
+"""Приём файлов пациента в хранилище.
 
 Повторная загрузка того же файла ничего не меняет. Изменённый файл даёт новые
 версии только тех документов, текст или сведения которых поменялись; прежние
@@ -8,14 +8,25 @@
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select, true
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..content import Content, get_content
-from ..models import Document, Fact, FactSource, Fragment, IngestionRun, Patient, SourceFile
+from ..extraction.jobs import enqueue
+from ..extraction.pipeline import refresh
+from ..models import (
+    Document,
+    Fact,
+    FactSource,
+    Fragment,
+    IngestionRun,
+    Patient,
+    SourceFile,
+)
 from . import readers
 from .drafts import DocumentDraft, FileDraft, MeasurementDraft, build_file_draft
 
@@ -31,7 +42,7 @@ class IncomingFile:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def get_or_create_patient(
@@ -39,12 +50,17 @@ def get_or_create_patient(
 ) -> Patient:
     if data_class not in content.codes("data_class"):
         raise IngestError(f"класс данных '{data_class}' нет в справочнике")
-    patient = session.scalar(select(Patient).where(Patient.code == code))
-    if patient is None:
-        patient = Patient(code=code, data_class=data_class, aliases=sorted(set(aliases)))
-        session.add(patient)
-        session.flush()
-        return patient
+    if not code.strip() or code != code.strip() or len(code) > 128 or code in {".", ".."} or any(
+        char in "/\\" or ord(char) < 32 for char in code
+    ):
+        raise IngestError("укажите код пациента до 128 символов без разделителей пути")
+    # Две первые загрузки одной карты могут прийти одновременно.
+    session.execute(
+        insert(Patient).values(code=code, data_class=data_class, aliases=sorted(set(aliases)))
+        .on_conflict_do_nothing(index_elements=[Patient.code])
+    )
+    patient = session.scalars(select(Patient).where(Patient.code == code).with_for_update()
+                              .execution_options(populate_existing=True)).one()
     if patient.data_class != data_class:
         raise IngestError(
             f"пациент {code} уже хранится с классом данных '{patient.data_class}', "
@@ -73,10 +89,9 @@ def _save_document(
         select(Document).where(
             Document.patient_id == patient.id,
             Document.logical_key == draft.logical_key,
-            Document.is_current.is_(True),
-        )
+        ).order_by(Document.version.desc()).limit(1)
     )
-    if prev is not None and _same_document(prev, draft):
+    if prev is not None and prev.is_current and _same_document(prev, draft):
         return prev, "unchanged"
 
     doc = Document(
@@ -134,6 +149,7 @@ def _measurement_value(m: MeasurementDraft, content: Content) -> dict:
         "total": m.result.total,
         "stated_total": m.result.stated_total,
         "complete": m.result.complete,
+        "demo_domains": m.result.demo_domains,
         "issues": m.result.issues,
         "timestamp": m.timestamp.isoformat() if m.timestamp else None,
     }
@@ -150,8 +166,7 @@ def _save_measurements(
             select(Fact).where(
                 Fact.patient_id == patient.id,
                 Fact.logical_key == m.logical_key,
-                Fact.is_current.is_(True),
-            )
+            ).order_by(Fact.version.desc()).limit(1)
         )
         inst = content.instruments[m.result.code]
         day = m.timestamp.date() if m.timestamp else None
@@ -272,12 +287,14 @@ def ingest_files(
     agent: str = "ingest",
     content: Content | None = None,
     separate: set[str] | None = None,
+    background: bool = False,
 ) -> IngestionRun:
     """separate — имена файлов, которые при совпадении имени сохраняются отдельным
     документом, а не новой версией прежнего."""
     content = content or get_content()
     separate = separate or set()
     aliases = aliases or []
+    batch = session.begin_nested()
     patient = get_or_create_patient(session, patient_code, data_class, aliases, content)
 
     run = IngestionRun(id=uuid.uuid4(), patient_id=patient.id, agent=agent, status="running")
@@ -362,7 +379,31 @@ def ingest_files(
     }
     run.status = "done"
     run.finished_at = _now()
+    if not reports or all(r["status"] == "skipped" for r in reports):
+        # Отчёт вернём пользователю, но пустую карту и ошибочные псевдонимы не сохраняем.
+        report = run.report
+        batch.rollback()
+        return IngestionRun(status="done", report=report)
+    batch.commit()
     session.flush()
+    if any(action != "unchanged" for action in actions) or any(r.get("retired") for r in reports):
+        # Заменённый документ не должен оставаться видимым источником, пока очередь занята.
+        stale = select(Fragment.id).join(Document).where(
+            Document.patient_id == patient.id, Document.is_current.is_(False)
+        )
+        outdated = session.scalars(select(Fact).where(
+            Fact.patient_id == patient.id, Fact.is_current.is_(True),
+            Fact.sources.any(FactSource.fragment_id.in_(stale))
+        )).all()
+        for fact in outdated:
+            # Составные факты с оставшимися источниками согласуем сразу.
+            if len(fact.sources) == 1:
+                fact.is_current = False
+        session.flush()
+        if background and not any(len(f.sources) > 1 for f in outdated):
+            enqueue(session, patient)
+        else:
+            refresh(session, patient.id)
     return run
 
 

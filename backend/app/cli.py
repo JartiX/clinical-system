@@ -14,7 +14,9 @@ from pathlib import Path
 from .config import settings
 from .content import ContentError, load_content
 from .db import SessionLocal
+from .extraction.pipeline import extract_patient
 from .ingest.pipeline import IngestError, ingest_folder
+from .models import Patient
 from .rdf.export import export_patient, validate_graph
 from .vocabulary import sync_vocabulary
 
@@ -59,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     p_val = sub.add_parser("validate", help="проверить граф случая по SHACL")
     p_val.add_argument("patient_code")
 
+    p_extract = sub.add_parser("extract", help="извлечь факты из актуальных текстов пациента")
+    p_extract.add_argument("patient_code")
+    p_extract.add_argument("--model", action="store_true", help="использовать настроенный шлюз LiteLLM")
+    p_extract.add_argument("--retry-failed", action="store_true", help="повторить только неудачные запросы к модели")
+
     args = parser.parse_args(argv)
     try:
         content = load_content()
@@ -93,6 +100,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Приём {run.id}")
             _print_report(run.report)
             return 0
+
+        if args.cmd == "extract":
+            from sqlalchemy import select
+
+            patient = session.scalar(select(Patient).where(Patient.code == args.patient_code))
+            if not patient:
+                print("Пациент не найден", file=sys.stderr)
+                return 1
+            try:
+                report = extract_patient(session, patient, use_model=args.model or args.retry_failed,
+                                 retry_only=args.retry_failed, agent="cli")
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 2
+            session.commit()
+            print(json.dumps(report, ensure_ascii=False))
+            return 1 if report["failed_documents"] else 0
 
         graph = export_patient(session, args.patient_code)
         if args.cmd == "export-rdf":

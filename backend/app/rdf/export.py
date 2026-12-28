@@ -6,6 +6,7 @@
 
 import json
 from importlib import resources
+from urllib.parse import quote
 
 from pyshacl import validate
 from rdflib import RDF, RDFS, XSD, Graph, Literal, Namespace, URIRef
@@ -105,6 +106,8 @@ def export_patient(session: Session, patient_code: str) -> Graph:
         .options(selectinload(Fact.sources))
     ).all()
     for fact in facts:
+        if fact.value.get("review_reason"):
+            continue
         fu = _iri(fact)
         g.add((fu, RDF.type, CS.Fact))
         _add(g, fu, CS.patient, pu)
@@ -141,8 +144,8 @@ def export_patient(session: Session, patient_code: str) -> Graph:
         _add(g, ru, PROV.startedAtTime, Literal(run.started_at, datatype=XSD.dateTime))
         if run.finished_at:
             _add(g, ru, PROV.endedAtTime, Literal(run.finished_at, datatype=XSD.dateTime))
-        agent = ID[f"agent/{run.agent}"]
-        g.add((agent, RDF.type, PROV.SoftwareAgent))
+        agent = ID[f"agent/{quote(run.agent, safe='')}"]
+        g.add((agent, RDF.type, PROV.Person if run.kind == "fact_review" else PROV.SoftwareAgent))
         _add(g, ru, PROV.wasAssociatedWith, agent)
     return g
 

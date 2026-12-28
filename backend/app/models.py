@@ -1,8 +1,4 @@
-"""Модель данных М1.
-
-По ТЗ три слоя; здесь слой данных: пациенты, файлы, документы, фрагменты,
-факты с происхождением. Слои знаний и рассуждения (правила, гипотезы)
-добавляются в М4 и М5.
+"""Пациенты, файлы, документы, фрагменты и факты с происхождением.
 
 Клинические понятия в код не зашиты: колонки *_type, *_status и specialty
 хранят коды из таблицы `vocabulary`, которая загружается из content/vocabulary.csv.
@@ -144,7 +140,7 @@ class Document(Base):
     source_end: Mapped[int] = mapped_column(Integer, default=0)
 
     data_class: Mapped[str] = mapped_column(String(32))
-    # pending | done | failed — состояние извлечения для М3
+    # pending | done | failed | model_failed — локальные ошибки отделяем от ошибок шлюза
     extraction_status: Mapped[str] = mapped_column(String(32), default="pending")
     created_at: Mapped[datetime] = _created_at()
 

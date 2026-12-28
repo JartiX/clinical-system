@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +14,18 @@ class Settings(BaseSettings):
     # Необязательный сервер Apache Tika для DOCX/PDF, например http://localhost:9998
     tika_url: str | None = None
     default_data_class: str = "synthetic"
+    # Адреса доверенных шлюзов задаёт администратор, клиент их не передаёт.
+    litellm_url: str | None = None
+    litellm_model: str | None = None
+    litellm_key: SecretStr | None = None
+    local_litellm_url: str | None = None
+    local_litellm_model: str | None = None
+    local_litellm_key: SecretStr | None = None
+    model_timeout: float = Field(30, gt=0, le=180)
+    model_max_calls: int = Field(20, ge=1, le=500)
+    course_gap_days: int = Field(0, ge=0, le=365)
+    auth_cookie_secure: bool = False
+    extraction_worker: bool = True
     # Базовый IRI для постоянных идентификаторов при выгрузке в RDF
     base_iri: str = "https://clinical-system.local/"
 

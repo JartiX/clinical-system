@@ -1,0 +1,128 @@
+[
+  {
+    "id": "verification-01",
+    "documents": [
+      {
+        "date": "2025-03-10",
+        "doc_type": "specialist_consultation",
+        "text": "Диагноз на момент осмотра — генерализованное тревожное расстройство. Пациента беспокоят бессонница и сердцебиение.",
+        "expected": [
+          {"fact_type": "diagnosis", "evidence": "генерализованное тревожное расстройство", "negated": false, "date": "2025-03-10", "label": "Генерализованное тревожное расстройство"},
+          {"fact_type": "symptom", "evidence": "бессонница", "negated": false, "date": "2025-03-10", "label": "Бессонница"},
+          {"fact_type": "symptom", "evidence": "сердцебиение", "negated": false, "date": "2025-03-10", "label": "Сердцебиение"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-02",
+    "documents": [
+      {
+        "date": "2025-04-21",
+        "doc_type": "interview_transcript",
+        "text": "У меня сейчас повышенный аппетит, всё время хочется перекусить. И ещё эта тяжесть в теле, особенно по утрам.",
+        "expected": [
+          {"fact_type": "symptom", "evidence": "повышенный аппетит", "negated": false, "date": "2025-04-21", "label": "Повышенный аппетит"},
+          {"fact_type": "symptom", "evidence": "тяжесть в теле", "negated": false, "date": "2025-04-21", "label": "Тяжесть в теле"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-03",
+    "documents": [
+      {
+        "date": "2025-05-06",
+        "doc_type": "specialist_consultation",
+        "text": "Результаты анализов за 06.05.2025. С-реактивный белок — 3,6 мг/л, гликированный гемоглобин — 5,4 %.",
+        "expected": [
+          {"fact_type": "measurement", "evidence": "С-реактивный белок — 3,6 мг/л", "negated": false, "amount": 3.6, "date": "2025-05-06", "label": "С-реактивный белок"},
+          {"fact_type": "measurement", "evidence": "гликированный гемоглобин — 5,4 %", "negated": false, "amount": 5.4, "date": "2025-05-06", "label": "Гликированный гемоглобин"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-04",
+    "conflict": true,
+    "documents": [
+      {
+        "date": "2025-06-17",
+        "doc_type": "specialist_consultation",
+        "text": "На 17.06.2025 назначен сертралин в дозе 100 мг в сутки.",
+        "expected": [
+          {"fact_type": "medication", "evidence": "сертралин в дозе 100 мг", "negated": false, "dose": "100 мг", "date": "2025-06-17", "label": "Сертралин"}
+        ]
+      },
+      {
+        "date": "2025-06-17",
+        "doc_type": "interview_transcript",
+        "text": "На самом деле я принимаю сертралин по 50 мг в сутки.",
+        "expected": [
+          {"fact_type": "medication", "evidence": "сертралин по 50 мг", "negated": false, "dose": "50 мг", "date": "2025-06-17", "label": "Сертралин"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-05",
+    "documents": [
+      {
+        "date": "2025-07-14",
+        "doc_type": "specialist_consultation",
+        "text": "Ни тремора, ни сердцебиения пациент не отмечает, но жалуется на выраженную утомляемость. Бессонница сохраняется.",
+        "expected": [
+          {"fact_type": "symptom", "evidence": "тремора", "negated": true, "date": "2025-07-14", "label": "Тремор"},
+          {"fact_type": "symptom", "evidence": "сердцебиения", "negated": true, "date": "2025-07-14", "label": "Сердцебиение"},
+          {"fact_type": "symptom", "evidence": "утомляемость", "negated": false, "date": "2025-07-14", "label": "Утомляемость"},
+          {"fact_type": "symptom", "evidence": "Бессонница", "negated": false, "date": "2025-07-14", "label": "Бессонница"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-06",
+    "documents": [
+      {
+        "date": "2025-08-03",
+        "doc_type": "interview_transcript",
+        "text": "Тревога есть, а вот бессонницы у меня нет. Сердцебиения тоже нет, зато появился тремор рук.",
+        "expected": [
+          {"fact_type": "symptom", "evidence": "Тревога", "negated": false, "date": "2025-08-03", "label": "Тревога"},
+          {"fact_type": "symptom", "evidence": "бессонницы", "negated": true, "date": "2025-08-03", "label": "Бессонница"},
+          {"fact_type": "symptom", "evidence": "Сердцебиения", "negated": true, "date": "2025-08-03", "label": "Сердцебиение"},
+          {"fact_type": "symptom", "evidence": "тремор рук", "negated": false, "date": "2025-08-03", "label": "Тремор"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-07",
+    "documents": [
+      {
+        "date": "2025-09-11",
+        "doc_type": "interview_transcript",
+        "text": "Вчера я начал принимать эсциталопрам по 10 мг утром. Сегодня заметил усиление тревоги.",
+        "expected": [
+          {"fact_type": "medication", "evidence": "эсциталопрам по 10 мг", "negated": false, "dose": "10 мг", "date": "2025-09-10", "label": "Эсциталопрам"},
+          {"fact_type": "event", "evidence": "усиление тревоги", "negated": false, "date": "2025-09-11", "label": "Усиление тревоги"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "verification-08",
+    "documents": [
+      {
+        "date": "2025-10-28",
+        "doc_type": "specialist_consultation",
+        "text": "При осмотре вес 74 кг. Среди жалоб на первый план выходят гиперсомния и утомляемость.",
+        "expected": [
+          {"fact_type": "measurement", "evidence": "вес 74 кг", "negated": false, "amount": 74, "date": "2025-10-28", "label": "Вес"},
+          {"fact_type": "symptom", "evidence": "гиперсомния", "negated": false, "date": "2025-10-28", "label": "Гиперсомния"},
+          {"fact_type": "symptom", "evidence": "утомляемость", "negated": false, "date": "2025-10-28", "label": "Утомляемость"}
+        ]
+      }
+    ]
+  }
+]

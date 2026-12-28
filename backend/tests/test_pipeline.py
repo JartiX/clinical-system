@@ -5,7 +5,7 @@ from datetime import date
 from sqlalchemy import select
 
 from app.ingest.pipeline import IncomingFile, ingest_files
-from app.models import Document, Fact, SourceFile
+from app.models import Document, Fact, Patient, SourceFile
 from app.rdf.export import export_patient, validate_graph
 
 from .conftest import make_form_xlsx, scale_labels
@@ -108,6 +108,23 @@ def test_unknown_file_is_skipped_with_reason(session, content):
     run = _ingest(session, content, [IncomingFile("что-то.bin", b"\x00\x01")])
     report = run.report["files"][0]
     assert report["status"] == "skipped" and report["issues"]
+    assert run.id is None and session.scalar(select(Patient)) is None
+
+
+def test_same_timestamp_does_not_merge_two_forms(session, content):
+    code = "PHQ9"
+    labels = scale_labels(content, code)
+    rows = [
+        {"ts": 46100.25, "name": "Синт", "answers": {(code, n): labels[index] for n in content.instruments[code].items}}
+        for index in (0, 1)
+    ]
+    form = IncomingFile(FORM, make_form_xlsx(content, rows, [code]))
+    run = _ingest(session, content, [form])
+    assert run.report["totals"]["measurements"] == 2
+    _ingest(session, content, [form])
+    active = session.scalars(select(Fact).where(Fact.is_current)).all()
+    assert sorted(f.value["total"] for f in active) == [0, 9]
+    assert len({f.logical_key for f in active}) == 2
 
 
 def test_missing_date_marks_document_for_review(session, content):
@@ -118,8 +135,9 @@ def test_missing_date_marks_document_for_review(session, content):
 
 
 def test_same_name_other_content_can_be_kept_separately(session, content):
-    from app.ingest.pipeline import find_name_conflicts
     import hashlib
+
+    from app.ingest.pipeline import find_name_conflicts
 
     first = TALK.encode()
     second = "Врач. Что нового?\nПациент. Всё так же.\n".encode()

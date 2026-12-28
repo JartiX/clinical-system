@@ -5,12 +5,14 @@
 """
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from .content import Content
+from .extraction.pipeline import refresh
+from .facts.repository import is_text_fact, lock_patient
 from .models import Document, Fact, FactSource, Fragment, IngestionRun
 
 # какие замечания снимает правка какого поля
@@ -31,9 +33,11 @@ def edit_document(
     content: Content,
 ) -> Document:
     """changes: любые из ключей doc_date, doc_type, specialty."""
-    doc = session.scalar(
-        select(Document).where(Document.id == doc_id).options(selectinload(Document.fragments))
-    )
+    owner = session.scalar(select(Document.patient_id).where(Document.id == doc_id))
+    if owner:
+        lock_patient(session, owner)
+    doc = session.scalar(select(Document).where(Document.id == doc_id)
+                         .execution_options(populate_existing=True).options(selectinload(Document.fragments)))
     if doc is None:
         raise LookupError("документ не найден")
     if not doc.is_current:
@@ -72,7 +76,7 @@ def edit_document(
     if new_date is None and not any(n.get("code") == "missing_date" for n in notes):
         notes.append({"code": "missing_date", "text": "дата документа не указана"})
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     activity = IngestionRun(
         id=uuid.uuid4(),
         patient_id=doc.patient_id,
@@ -106,7 +110,7 @@ def edit_document(
         source_start=doc.source_start,
         source_end=doc.source_end,
         data_class=doc.data_class,
-        extraction_status=doc.extraction_status,
+        extraction_status=doc.extraction_status if set(diff) == {"specialty"} else "pending",
     )
     fragment_map = {}
     for f in doc.fragments:
@@ -129,11 +133,14 @@ def edit_document(
 
     # источники текущих фактов переводятся на фрагменты новой версии, чтобы цитата
     # открывалась в актуальном документе; старая связь остаётся в старой версии факта
-    _repoint_facts(session, fragment_map, activity)
+    same_context = set(diff) == {"specialty"}
+    _repoint_facts(session, fragment_map, activity, same_context=same_context)
+    if new.date_source != "table" and not same_context:
+        refresh(session, new.patient_id)
     return new
 
 
-def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun) -> None:
+def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun, *, same_context: bool) -> None:
     facts = session.scalars(
         select(Fact)
         .join(FactSource, FactSource.fact_id == Fact.id)
@@ -142,6 +149,8 @@ def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun)
         .distinct()
     ).all()
     for fact in facts:
+        if is_text_fact(fact) and not same_context:
+            continue
         copy = Fact(
             id=uuid.uuid4(),
             patient_id=fact.patient_id,
