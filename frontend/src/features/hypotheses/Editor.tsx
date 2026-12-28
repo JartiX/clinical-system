@@ -34,9 +34,11 @@ type Props = {
   saved: (item: Hypothesis) => void;
 };
 
-export function Editor({ code, evidence, items, draft, current, close, update, saved }: Props) {
+export function Editor({ code, evidence, items, draft: initial, current, close, update, saved }: Props) {
   const mobile = useIsMobile();
   const client = useQueryClient();
+  // Поля формы должны меняться синхронно с вводом. Уведомления кэша приходят позже.
+  const [draft, setDraft] = useState(initial);
   const { base, value } = draft;
   const [discard, setDiscard] = useState(false);
   const [showFacts, setShowFacts] = useState(false);
@@ -60,7 +62,9 @@ export function Editor({ code, evidence, items, draft, current, close, update, s
   const patch = (change: Partial<Decision>) => {
     if (save.isPending) return;
     save.reset();
-    update({ ...draft, value: { ...value, ...change } });
+    const next = { ...draft, value: { ...value, ...change } };
+    setDraft(next);
+    update(next);
   };
   const duplicate = !!base && base.version !== current?.version;
   const stale =
@@ -210,7 +214,12 @@ export function Editor({ code, evidence, items, draft, current, close, update, s
                 h="auto"
                 styles={{ label: { whiteSpace: "normal", paddingBlock: 6 } }}
                 onClick={() => {
-                  if (current) update({ base: current, value: values(current) });
+                  if (current) {
+                    const next = { base: current, value: values(current) };
+                    setDraft(next);
+                    update(next);
+                    save.reset();
+                  }
                 }}
               >
                 Открыть новую версию без моих правок
