@@ -5,7 +5,7 @@ import { useHistory, useVocabulary } from "../../api/queries";
 import type { Activity, ActivityKind, VocabularyEntry } from "../../api/types";
 import { formatDate, formatDateTime } from "../../lib/format";
 import { useIsCompact } from "../../lib/useIsMobile";
-import { statuses, runSummary } from "../facts/facts";
+import { comparisonLabels, statuses, runSummary, type ComparisonDecision } from "../facts/facts";
 import { statusLabels, type Status } from "../hypotheses/board";
 
 const KINDS: Record<ActivityKind, { label: string; color: string }> = {
@@ -15,6 +15,8 @@ const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   measurement_review: { label: "проверка опросника", color: "teal" },
   hypothesis: { label: "гипотеза", color: "indigo" },
   suggestion: { label: "поиск гипотез", color: "grape" },
+  comparison_review: { label: "сверка записей", color: "blue" },
+  comparison_assist: { label: "анализ контекста", color: "blue" },
   manual_edit: { label: "правка", color: "grape" },
   retract: { label: "отзыв файла", color: "orange" },
   restore: { label: "возврат файла", color: "teal" },
@@ -30,6 +32,10 @@ const FIELD_KINDS: Record<string, string> = { doc_type: "document_type", special
 
 function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
   switch (a.kind) {
+    case "comparison_review":
+      return (comparisonLabels[a.report?.decision as ComparisonDecision] ?? "Сверено") + " · записей " + a.report?.count;
+    case "comparison_assist":
+      return a.status === "failed" ? "Не удалось сверить контекст" : "Сопоставлены две цитаты";
     case "hypothesis":
       return (statusLabels[a.report?.status as Status] ?? "Сохранено") + " · версия " + a.report?.version;
     case "suggestion":

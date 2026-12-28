@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import type { Measurement } from "../../api/types";
 import { formatDate } from "../../lib/format";
-import { factDate, summary, type Fact } from "../facts/facts";
+import { comparisonLabels, factDate, summary, type Fact } from "../facts/facts";
 import { term, type Decision, type Hypothesis } from "./board";
 import styles from "./Workspace.module.css";
 
@@ -24,7 +24,9 @@ export function observations(facts: Fact[], measurements: Measurement[]): Observ
         id: f.id,
         fact: f,
         label: [f.label, f.negated && "отрицание", f.uncertain && "под вопросом"].filter(Boolean).join(" · "),
-        detail: [factDate(f), summary(f)].filter(Boolean).join(" · "),
+        detail: [factDate(f), summary(f), f.comparisons?.length &&
+          (f.comparisons[0].decision ? comparisonLabels[f.comparisons[0].decision] : "Сверить похожие записи")]
+          .filter(Boolean).join(" · "),
       })),
     ...measurements
       .filter((m) => m.confirmation_status === "confirmed" && m.can_confirm)

@@ -4,23 +4,40 @@ import { enc, http } from "../../api/client";
 import { formatDate, plural } from "../../lib/format";
 
 export const statuses = {
-  unconfirmed: "На проверке", confirmed: "Принято", corrected: "Исправлено", rejected: "Отклонено",
+  unconfirmed: "На проверке",
+  confirmed: "Принято",
+  corrected: "Исправлено",
+  rejected: "Отклонено",
 };
 export const colors = { unconfirmed: "orange", confirmed: "teal", corrected: "indigo", rejected: "gray" };
 export const types: Record<string, string> = {
-  diagnosis: "Диагноз", medication: "Препарат", symptom: "Симптом", event: "Событие", measurement: "Измерение",
+  diagnosis: "Диагноз",
+  medication: "Препарат",
+  symptom: "Симптом",
+  event: "Событие",
+  measurement: "Измерение",
 };
 export const authors: Record<string, string> = {
-  patient: "Пациент", clinician: "Врач", informant: "Информант", unknown: "Неизвестно",
+  patient: "Пациент",
+  clinician: "Врач",
+  informant: "Информант",
+  unknown: "Неизвестно",
 };
 export const actions: Record<string, string> = {
-  start: "Начало приёма", change: "Смена дозы", stop: "Отмена", taking: "Принимает",
-  prescribed: "Назначено", mention: "Упоминание", not_taking: "Не принимает",
+  start: "Начало приёма",
+  change: "Смена дозы",
+  stop: "Отмена",
+  taking: "Принимает",
+  prescribed: "Назначено",
+  mention: "Упоминание",
+  not_taking: "Не принимает",
 };
 export const methods = { rules: "Правила", model: "Модель", manual: "Вручную" };
 export type Decision = Exclude<keyof typeof statuses, "unconfirmed">;
 
 export interface Fields {
+  qualitative?: boolean;
+  calculation?: string;
   fact_type: string;
   label: string;
   code: string | null;
@@ -41,6 +58,16 @@ export interface Fields {
 }
 
 export interface Fact extends Fields {
+  comparisons?: { id: string; kind: Comparison["kind"]; decision?: ComparisonDecision | null }[];
+  reference_status?: "above" | "below" | "within" | "unknown";
+  reference_text?: string;
+  reference_unit?: string;
+  unit_inferred?: boolean;
+  qt_ms?: number;
+  heart_rate?: number;
+  input_corrected?: boolean;
+  model_suggestion?: Partial<Fields>;
+  date_origin?: string;
   batch_eligible?: boolean;
   review_reason?: "subject" | "meaning";
   subject?: "patient" | "other" | "unclear";
@@ -56,8 +83,15 @@ export interface Fact extends Fields {
   end_precision?: string | null;
   derived?: boolean;
   sources: {
-    doc_id: string; fragment_id: string; title: string; doc_date: string | null;
-    quote: string; before: string; after: string; start: number; end: number;
+    doc_id: string;
+    fragment_id: string;
+    title: string;
+    doc_date: string | null;
+    quote: string;
+    before: string;
+    after: string;
+    start: number;
+    end: number;
   }[];
 }
 
@@ -74,7 +108,9 @@ export function useDrafts(code: string) {
   // Кэш принадлежит вкладке и уничтожается вместе с документом при выходе из сеанса.
   const queryKey = ["factDrafts", code];
   const { data = {} } = useQuery<Record<string, Draft>>({
-    queryKey, queryFn: skipToken, gcTime: Infinity,
+    queryKey,
+    queryFn: skipToken,
+    gcTime: Infinity,
   });
   const update = (add: Draft[], remove: string[] = []) => {
     client.setQueryData<Record<string, Draft>>(queryKey, (prev) => {
@@ -97,16 +133,23 @@ interface Period {
 }
 
 interface Report {
-  updated: number; retired: number;
-  created: number; unchanged: number; documents: number; rejected: number; model_failed: number;
+  updated: number;
+  retired: number;
+  created: number;
+  unchanged: number;
+  documents: number;
+  rejected: number;
+  model_failed: number;
 }
 export interface Overview {
   facts: Fact[];
+  comparisons: Comparison[];
   queued: boolean;
   courses: (Period & {
     label: string;
     periods: (Period & { dose: string | null; frequency?: string | null })[];
-    reason: string | null; basis: "prescribed" | "actual";
+    reason: string | null;
+    basis: "prescribed" | "actual";
   })[];
   conflicts: { message: string; fact_ids: string[] }[];
   pending: number;
@@ -115,6 +158,22 @@ export interface Overview {
   model_available: boolean;
   documents: number;
   last_run: { status: string; report: Partial<Report> } | null;
+}
+
+export const comparisonLabels = {
+  unresolved: "Неясно",
+  same_event: "Одно событие",
+  separate: "Разные события",
+};
+export type ComparisonDecision = keyof typeof comparisonLabels;
+export interface Comparison {
+  id: string;
+  kind: "wording" | "similar";
+  entries: { fact_id: string; source: number }[];
+  revision?: string;
+  decision?: ComparisonDecision;
+  reviewer?: string;
+  reviewed_at?: string;
 }
 
 export function dateLabel(date?: string | null, precision?: string | null) {
@@ -127,8 +186,7 @@ export function dateLabel(date?: string | null, precision?: string | null) {
 export function factDate(f: Fact) {
   const start = dateLabel(f.date, f.precision);
   const approximate = f.date_approximate && start !== "Без даты" && !start.startsWith("около");
-  return (approximate ? "около " : "") + start +
-    (f.end_date ? " — " + dateLabel(f.end_date, f.end_precision) : "");
+  return (approximate ? "около " : "") + start + (f.end_date ? " — " + dateLabel(f.end_date, f.end_precision) : "");
 }
 
 export function periodLabel(p: Period, byId: Map<string, Fact>) {
@@ -142,30 +200,55 @@ export function periodLabel(p: Period, byId: Map<string, Fact>) {
     });
     return approx && !value.startsWith("около") ? "около " + value : value;
   };
-  return boundary(p.start, p.start_precision, "Начало неизвестно") + " — " +
-    boundary(p.end, p.end_precision, "окончание неизвестно");
+  return (
+    boundary(p.start, p.start_precision, "Начало неизвестно") +
+    " — " +
+    boundary(p.end, p.end_precision, "окончание неизвестно")
+  );
 }
 
 export function summary(f: Fact) {
   return [
     ["diagnosis", "medication"].includes(f.fact_type) && f.code,
     f.intent === "prescription" && f.action !== "prescribed" && "Назначение",
-    f.fact_type === "medication" && f.intent === "actual" && !["taking", "not_taking"].includes(f.action ?? "") && "Фактический приём",
-    f.action && actions[f.action], f.dose, f.frequency,
+    f.fact_type === "medication" &&
+      f.intent === "actual" &&
+      !["taking", "not_taking"].includes(f.action ?? "") &&
+      "Фактический приём",
+    f.action && actions[f.action],
+    f.dose,
+    f.frequency,
     f.duration_days && plural(f.duration_days, "день", "дня", "дней"),
-    f.missing ? "Значение отсутствует" : f.amount != null &&
-      [f.comparator, f.unit==="балл" && Number.isInteger(f.amount)
-        ? plural(f.amount,"балл","балла","баллов") : [String(f.amount).replace(".", ","), f.unit].filter(Boolean).join(" ")].filter(Boolean).join(" "),
+    f.missing
+      ? "Значение отсутствует"
+      : f.amount != null &&
+        [
+          f.comparator,
+          f.unit === "балл" && Number.isInteger(f.amount)
+            ? plural(f.amount, "балл", "балла", "баллов")
+            : [String(f.amount).replace(".", ","), f.unit].filter(Boolean).join(" "),
+        ]
+          .filter(Boolean)
+          .join(" "),
     f.derived && "Расчётное значение",
-  ].filter(Boolean).join(" · ");
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function runSummary(status: string, report: Record<string, unknown> | null) {
   if (status === "queued") return "Обработка документов в очереди";
   if (status === "failed") return "Не удалось извлечь факты";
-  const labels = { created: "Новых", updated: "Обновлено", unchanged: "Без изменений",
-    rejected: "Отброшено", retired: "Снято с учёта", model_failed: "Ошибок модели" };
-  const totals = Object.entries(labels).filter(([key]) => Number(report?.[key]) > 0)
+  const labels = {
+    created: "Новых",
+    updated: "Обновлено",
+    unchanged: "Без изменений",
+    rejected: "Отброшено",
+    retired: "Снято с учёта",
+    model_failed: "Ошибок модели",
+  };
+  const totals = Object.entries(labels)
+    .filter(([key]) => Number(report?.[key]) > 0)
     .map(([key, title]) => title + ": " + report?.[key]);
   if (status === "partial") totals.unshift("Обработана часть документов");
   return totals.join(" · ") || "Извлечение завершено без изменений";
@@ -178,7 +261,7 @@ export function useFacts(code: string) {
   const overview = useQuery({
     queryKey: ["patient", code, "facts"],
     queryFn: () => http.get<Overview>(base + "/facts"),
-    refetchInterval: (query) => query.state.data?.queued ? 1500 : false,
+    refetchInterval: (query) => (query.state.data?.queued ? 1500 : false),
   });
   const queued = overview.data?.queued;
   const wasQueued = useRef(false);
@@ -196,8 +279,15 @@ export function useFacts(code: string) {
     onSettled: refresh,
   });
   const review = useMutation({
-    mutationFn: ({ id, ...body }: {
-      id: string; status: Decision; note?: string; changes?: Partial<Fields>; verified_context?: boolean;
+    mutationFn: ({
+      id,
+      ...body
+    }: {
+      id: string;
+      status: Decision;
+      note?: string;
+      changes?: Partial<Fields>;
+      verified_context?: boolean;
     }) => http.post<{ id: string }>("/api/facts/" + enc(id) + "/review", body),
     onSettled: refresh,
   });

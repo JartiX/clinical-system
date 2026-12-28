@@ -2,6 +2,16 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.comparisonGrid {
+  display: grid;
+  grid-template-columns: minmax(205px, 26%) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+}
+@media (max-width: 62em) {
+  .comparisonGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .row {
   display: grid;
   width: 100%;
