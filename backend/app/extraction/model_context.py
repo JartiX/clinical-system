@@ -5,14 +5,19 @@ from dataclasses import dataclass
 from datetime import date
 
 from ..facts.schema import Fields
+from ..morphology import analyzer
 from .dates import find_time_mentions
-from .rules import _DOSE_RE, _actions, _fold, _language, _matches, subject_of
+from .language import language as _language
+from .language import reported_author, speaker, subject_of
+from .rules import _DOSE_RE, _FREQUENCY, _actions, _fold, _matches
 
 _BREAK = re.compile(r"[!?;]+|(?<!\bтаб)\.(?!\d)|\n+")
 _NEGATIVE = re.compile(r"\b(?:нет|не|никогда|отрицаю|отсутству\w*)\b")
 _HESITATION = re.compile(r"\b(?:не (?:помню|знаю|уверен\w*)|может быть|вроде|кажется|бы)\b")
 _COLLOQUIAL = {
-    "stop": re.compile(r"\b(?:забросил[аи]?|бросил[аи]?|перестал[аи]?|прекратил[аи]?|отказал(?:ся|ась|ись))\b"),
+    "stop": re.compile(
+        r"\b(?:забросил[аи]?|бросил[аи]?|перестал[аи]?|прекратил[аи]?|отказал(?:ся|ась|ись))\b"
+    ),
     "taking": re.compile(r"\b(?:глотаю|пропиваю|выпиваю|допиваю|сижу на нем|сижу на ней)\b"),
     "change": re.compile(r"\b(?:убавил[аи]?|прибавил[аи]?|сбавил[аи]?|сократил[аи]?)\b"),
 }
@@ -23,13 +28,6 @@ class Assertion:
     start: int
     text: str
     narrative_anchor: date | None
-
-
-def _speaker(text):
-    for author, pattern in _language()["speakers"].items():
-        if match := pattern.match(text):
-            return author, text[match.end() :]
-    return None, text
 
 
 def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
@@ -72,7 +70,10 @@ def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
         and (
             re.match(r"(?:да|нет)\b", reply)
             or (
-                not negative and fields.dose and re.match(r"(?:только\s+)?по\s+", reply) and _DOSE_RE.search(reply)
+                not negative
+                and fields.dose
+                and re.match(r"(?:только\s+)?по\s+", reply)
+                and _DOSE_RE.search(reply)
             )
         )
     ):
@@ -104,11 +105,11 @@ def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: 
     split = _BREAK.search(full)
     if not split or split.start() < start - left:
         raise ValueError()
-    topic_author, topic = _speaker(full[: split.start()].strip())
+    topic_author, topic = speaker(full[: split.start()].strip())
     second = full[split.end() :].lstrip()
     if not second or _BREAK.search(second) or re.search(r"\n\s*\n", full):
         raise ValueError()
-    author, reply = _speaker(second)
+    author, reply = speaker(second)
     reply = reply.lstrip("—–- ")
     offset = left + len(full) - len(reply)
     if assertion is not None:
@@ -130,12 +131,12 @@ def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: 
         author = "patient"
     if author != fields.author or author not in {"patient", "informant"}:
         raise ValueError()
-    rules = _language()
-    if any(pattern.search(reply) for pattern in rules["reported_by"].values()):
+    if reported_author(reply):
         raise ValueError()
-    if re.search(r"\b(?:маме|папе|матери|отцу|брату|сестре|сыну|дочери|жене|мужу)\b", topic):
-        raise ValueError()
-    if subject_of(topic, topic_author or fields.author) != "patient" or subject_of(reply, author) != "patient":
+    if (
+        subject_of(topic, topic_author or fields.author) != "patient"
+        or subject_of(reply, author) != "patient"
+    ):
         raise ValueError()
     if author == "informant" and not re.search(r"\bпациент\w*\b", reply):
         raise ValueError()
@@ -148,7 +149,7 @@ def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: 
         raise ValueError()
     if any(t.term.fact_type in {"medication", fields.fact_type} for t in _matches(reply)):
         raise ValueError()
-    if rules["allergy_context"].search(topic) or (not question and _NEGATIVE.search(topic)):
+    if _language()["allergy_context"].search(topic) or (not question and _NEGATIVE.search(topic)):
         raise ValueError()
     _check_reply(fields, topic, reply, question)
     dates = find_time_mentions(topic, doc.doc_date)
@@ -158,3 +159,54 @@ def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: 
             raise ValueError()
         anchor = dates[0].value
     return Assertion(offset, reply, anchor)
+
+
+def subject_evidence(text: str, start: int, context: str) -> dict:
+    """Соседняя фраза может потребовать проверки, но не создаёт самостоятельного факта."""
+    if not isinstance(context, str) or not context.strip() or len(context) > 400:
+        raise ValueError()
+    left = text.rfind(context, 0, start)
+    if (
+        left < 0
+        or text.find(context) != text.rfind(context)
+        or (left and text[left - 1].isalnum() and context[0].isalnum())
+    ):
+        raise ValueError()
+    if not any(ch.isalpha() for ch in context) or re.search(r"[.!?;]\s+\S|\n", context.strip()):
+        raise ValueError()
+    end = left + len(context)
+    gap = text[end:start]
+    if re.search(r"\n\s*\n", text[left:start]) or not re.fullmatch(r"[\s.!?;:—–-]*", gap):
+        raise ValueError()
+    if not gap and context[-1].isalnum() and text[start].isalnum():
+        raise ValueError()
+    return {"start": left, "end": end}
+
+
+def quoted_frequency(value: str, text: str, terms: list) -> str:
+    """Предлагать нестандартный режим только дословно и для одного препарата."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        raise ValueError()
+    phrase = _fold(value)
+    if sum(t.term.fact_type == "medication" for t in terms) != 1:
+        raise ValueError()
+    known = list(_FREQUENCY.finditer(text))
+    if known:
+        if [m[0] for m in known] != [phrase]:
+            raise ValueError()
+        return phrase
+    # Свободная формулировка остаётся подсказкой до подтверждения врачом.
+    if not re.fullmatch(r"[а-я]+(?:[ -][а-я]+){1,9}", phrase):
+        raise ValueError()
+    matches = list(re.finditer(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text))
+    if len(matches) != 1 or _NEGATIVE.search(text) or _actions(phrase) or _matches(phrase):
+        raise ValueError()
+    # Проверяем форму обстоятельства и запрещаем превращать в режим целое утверждение.
+    tokens = [analyzer().parse(word)[0].tag.POS for word in phrase.split()]
+    if not re.match(r"^(?:по|после|перед|через|кажд\w+)\s+", phrase):
+        raise ValueError()
+    if "NOUN" not in tokens or any(t in {"VERB", "INFN", "NPRO"} for t in tokens):
+        raise ValueError()
+    if find_time_mentions(phrase, None) or _language()["uncertainty"].search(text):
+        raise ValueError()
+    return phrase

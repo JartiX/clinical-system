@@ -11,6 +11,7 @@ from functools import lru_cache
 from app.config import settings
 from app.content import get_content, normalize
 from app.ingest.splitters import _DATE_PATTERNS, _MONTH_WORDS, _two_digit_year
+from app.morphology import analyzer
 
 CODE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,39}")
 NAME = re.compile(
@@ -83,13 +84,6 @@ _PERIOD = re.compile(
 
 
 @lru_cache(maxsize=1)
-def _morph():
-    import pymorphy3
-
-    return pymorphy3.MorphAnalyzer()
-
-
-@lru_cache(maxsize=1)
 def _medications():
     with (settings.content_dir / "clinical_terms.csv").open(encoding="utf-8-sig", newline="") as file:
         return [
@@ -131,7 +125,7 @@ def _personal(text: str, terms: list[str]):
                 pattern = r"(?<!\d[./:-])" + pattern + r"(?![./:-]\d)"
             for match in re.finditer(pattern, folded, re.IGNORECASE):
                 yield *match.span(), "dictionary"
-    morph = _morph()
+    morph = analyzer()
     for match in _WORD.finditer(text):
         word = match[0]
         if len(word) == 2 and not word.istitle():

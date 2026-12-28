@@ -71,8 +71,10 @@ def fact_key(value: dict, document_key: str) -> str:
             parts[field] = value[field]
     if not parts["date"] or parts["precision"] != "day":
         parts["document"] = document_key
-    if "measurement_position" in value:
-        parts.update(document=document_key, measurement_position=value["measurement_position"])
+    for field in ("measurement_position", "subject_position"):
+        if field in value:
+            parts["document"] = document_key
+            parts[field] = value[field]
     body = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()
     return "extracted:" + hashlib.sha256(body).hexdigest()
 
@@ -174,6 +176,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
     if decision.changes:
         value = corrected_value(value, decision.changes)
     value.pop("model_suggestion", None)
+    value.pop("model_subject", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
         id=uuid.uuid4(),
@@ -217,19 +220,32 @@ def load_facts(session, patient_id, *, key=None):
     )
 
 
+def _context(text: str, start: int, end: int) -> tuple[str, str]:
+    """Дословное окружение с границами между словами, максимум по 80 символов."""
+    left, right = max(0, start - 80), min(len(text), end + 80)
+    if left:
+        while left < start and not text[left - 1].isspace() and not text[left].isspace():
+            left += 1
+    if right < len(text):
+        while right > end and not text[right - 1].isspace() and not text[right].isspace():
+            right -= 1
+    return text[left:start], text[end:right]
+
+
 def as_dict(fact: Fact) -> dict:
     sources = []
     for src in fact.sources:
         doc = src.fragment.document
         a, b = src.quote_start, src.quote_end
+        before, after = _context(doc.text, a, b)
         sources.append(
             {
                 "doc_id": str(doc.id),
                 "title": doc.title,
                 "doc_date": doc.doc_date.isoformat() if doc.doc_date else None,
                 "quote": src.quote,
-                "before": doc.text[max(0, a - 80) : a],
-                "after": doc.text[b : b + 80],
+                "before": before,
+                "after": after,
                 "start": a,
                 "end": b,
                 "fragment_id": str(src.fragment_id),
@@ -243,7 +259,7 @@ def as_dict(fact: Fact) -> dict:
         "version": fact.version,
         "sources": sources,
         "created_at": fact.created_at.isoformat(),
-        "start": sources[0]["start"] if sources else 0,
+        "start": fact.value.get("measurement_position", sources[0]["start"] if sources else 0),
     }
 
 
@@ -346,7 +362,19 @@ def reconcile(
     for key, value in values.items():
         prior = previous.get(key)
         new_sources = evidence_map[key]
+        # У правил и модели одна цитата может различаться только конечным знаком.
+        # Оставляем полную версию, не затрагивая повторы в других местах текста.
         old_keys = {source_key(s) for s in prior.sources} if prior else set()
+        for src in list(new_sources.values()):
+            bare = src.quote.rstrip(" .!?;\t")
+            if bare and bare != src.quote:
+                short = (src.fragment_id, src.quote_start, src.quote_start + len(bare))
+                if short in new_sources:
+                    keep_short = (
+                        prior and prior.confirmation_status != "unconfirmed"
+                        and short in old_keys and source_key(src) not in old_keys
+                    )
+                    new_sources.pop(source_key(src) if keep_short else short)
         flagged = (
             prior
             and prior.confirmation_status == "unconfirmed"
@@ -354,6 +382,7 @@ def reconcile(
                 value.get("review_reason") != prior.value.get("review_reason")
                 or value.get("subject") != prior.value.get("subject")
                 or value.get("model_suggestion") != prior.value.get("model_suggestion")
+                or value.get("model_subject") != prior.value.get("model_subject")
             )
         )
         corrected_input = prior and value.get("calculation") == "bazett" and (

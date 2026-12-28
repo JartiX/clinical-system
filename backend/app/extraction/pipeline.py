@@ -32,8 +32,17 @@ def _same_mention(item, candidate):
         return False
     return all(
         item.get(field) is None or candidate.get(field) is None or item[field] == candidate[field]
-        for field in ("dose", "date", "amount", "negated", "author", "action", "intent")
+        for field in ("dose", "date", "amount", "negated", "action", "intent")
     )
+
+
+def _add_span(item: dict, span: dict):
+    """Более полная цитата замещает вложенную, самостоятельные основания сохраняются."""
+    quotes = item.setdefault("evidence", [{"start": item["start"], "end": item["end"]}])
+    if any(q["start"] <= span["start"] and span["end"] <= q["end"] for q in quotes):
+        return
+    quotes[:] = [q for q in quotes if not (span["start"] <= q["start"] and q["end"] <= span["end"])]
+    quotes.append(span)
 
 
 def merge_proposals(candidates, proposals):
@@ -42,14 +51,29 @@ def merge_proposals(candidates, proposals):
         proposal = raw.copy()
         assertion = proposal.pop("_assertion_start", None)
         enrich = proposal.pop("_enrich_start", None)
+        context = proposal.pop("_subject_evidence", None)
         matches = [
             item
             for item in candidates
             if _same_mention(item, proposal) and (assertion is None or item["end"] > assertion)
         ]
-        if proposal.get("subject") in {"other", "unclear"}:
+        # Другая роль, предложенная для того же места, не должна создавать второй факт.
+        if matches:
+            matches = [item for item in matches if item.get("author") == proposal.get("author")]
+            if not matches:
+                continue
+        if context:
+            # Соседняя реплика уточняет ровно один существующий факт. Новые факты по ней не создаём.
+            if len(matches) != 1:
+                continue
+            _add_span(matches[0], context)
+        if proposal.get("review_reason") == "subject" or proposal.get("subject") in {"other", "unclear"}:
             for item in matches:
-                item.update(review_reason="subject", subject=proposal["subject"])
+                item.update(
+                    review_reason="subject",
+                    subject="unclear" if proposal["subject"] == "patient" else proposal["subject"],
+                )
+                item["model_subject"] = proposal["subject"]
             if proposal["subject"] == "other":
                 continue
         if not matches:
@@ -77,9 +101,7 @@ def merge_proposals(candidates, proposals):
                 ]
         for item in matches:
             if proposal.get("uncertain") and not item.get("uncertain"):
-                item["review_reason"] = "meaning"
-            if item.get("review_reason") == "subject" and proposal.get("subject") == "patient":
-                item["subject"] = "patient"
+                item.setdefault("review_reason", "meaning")
 
 
 def _collect(doc, candidates, values, evidence_map, report):
@@ -101,8 +123,9 @@ def _collect(doc, candidates, values, evidence_map, report):
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
-        if value.get("model_suggestion"):
-            existing["model_suggestion"] = value["model_suggestion"]
+        for key_name in ("model_subject", "model_suggestion"):
+            if key_name in value:
+                existing[key_name] = value[key_name]
         for src in sources:
             evidence_map[key][source_key(src)] = src
 
@@ -131,15 +154,69 @@ def _measurements_with_decisions(doc, candidates, previous, restored, restored_s
                     if k in candidate
                 },
             }
-        if value.get("review_reason"):
+        if value.get("review_reason") or value.get("subject", "patient") != "patient":
             continue
         if value["fact_type"] == "measurement" and value.get("amount") is not None:
-            fragments = {s.fragment_id for s in sources if s.quote_start <= candidate["start"] < s.quote_end}
+            position = candidate.get("measurement_position", candidate["start"])
+            fragments = {s.fragment_id for s in sources if s.quote_start <= position < s.quote_end}
             if len(fragments) != 1:
                 continue
             value = {**value, "fragment_id": next(iter(fragments))}
             measurements.append(value)
     return measurements
+
+
+def _bind_occurrences(doc, candidates, previous):
+    """Сохранить привязку проверенных замеров при переходе на отдельные координаты."""
+    # Ранее повтор с явным названием получал координату начала общей фразы.
+    used = set()
+    for item in candidates:
+        if item["fact_type"] != "measurement":
+            continue
+        if item.get("code") in observation_codes():
+            item.setdefault("measurement_position", item["start"])
+        if item.get("measurement_position", item["start"]) != item["start"]:
+            legacy = item.copy()
+            legacy.pop("measurement_position")
+            if item.get("code") in observation_codes():
+                legacy["measurement_position"] = item["start"]
+            key = fact_key(legacy, doc.logical_key)
+            prior = previous.get(key)
+            if prior and key not in used and prior.confirmation_status != "unconfirmed":
+                # У прежнего результата должна быть ровно та же исходная фраза.
+                legacy.pop("evidence", None)
+                if {source_key(s) for s in evidence(doc, legacy)}.intersection(
+                    source_key(s) for s in prior.sources
+                ):
+                    item.pop("measurement_position", None)
+                    item.pop("evidence", None)
+                    if "measurement_position" in legacy:
+                        item["measurement_position"] = legacy["measurement_position"]
+        used.add(fact_key(item, doc.logical_key))
+
+
+def _subject_key(doc, candidate, previous):
+    """У одинаковых утверждений о разных людях должны быть разные решения."""
+    key = fact_key(candidate, doc.logical_key)
+    if "measurement_position" in candidate or (not previous and candidate.get("review_reason") != "subject"):
+        return key
+    position = candidate["start"]
+    separate = fact_key({**candidate, "subject_position": position}, doc.logical_key)
+    if separate in previous:
+        candidate["subject_position"] = position
+        return separate
+    if candidate.get("review_reason") == "subject":
+        prior = previous.get(key)
+        if prior and prior.confirmation_status != "unconfirmed":
+            # Ранее принятое решение относится только к совпадающей цитате.
+            anchors = {
+                source_key(s) for s in evidence(doc, candidate) if s.quote_start <= position < s.quote_end
+            }
+            if anchors.intersection(source_key(s) for s in prior.sources):
+                return key
+        candidate["subject_position"] = position
+        return separate
+    return key
 
 
 def extract_patient(
@@ -190,10 +267,7 @@ def extract_patient(
             report["failed_documents"].append({"id": str(doc.id), "reason": "invalid_document"})
             keep_failed.update(fr.id for fr in doc.fragments)
             continue
-        # Несколько показаний одного дня не обязаны быть одним измерением.
-        for item in candidates:
-            if item["fact_type"] == "measurement" and item.get("code") in observation_codes():
-                item["measurement_position"] = item["start"]
+        _bind_occurrences(doc, candidates, previous)
         retry = doc.extraction_status == "model_failed"
         # У запроса есть фиксированный состав. Новые и изменённые документы в него не входят.
         requested = gateway and (model_documents is None or str(doc.id) in model_documents)
@@ -214,23 +288,31 @@ def extract_patient(
         if doc.extraction_status == "model_failed":
             keep_model.update(fr.id for fr in doc.fragments)
         for candidate in candidates:
-            prior = previous.get(fact_key(candidate, doc.logical_key))
+            prior = previous.get(_subject_key(doc, candidate, previous))
             if (
                 prior
                 and prior.is_current
                 and prior.value.get("review_reason")
-                and not candidate.get("review_reason")
                 and {source_key(s) for s in prior.sources}.intersection(
                     source_key(s) for s in evidence(doc, candidate)
                 )
             ):
-                candidate.update(review_reason=prior.value["review_reason"], subject=prior.value.get("subject"))
-                if prior.value.get("model_suggestion"):
-                    candidate["model_suggestion"] = prior.value["model_suggestion"]
+                if prior.value["review_reason"] == "subject" and not candidate.get("model_subject"):
+                    candidate.update(review_reason="subject", subject=prior.value.get("subject", "unclear"))
+                else:
+                    candidate.setdefault("review_reason", prior.value["review_reason"])
+                # При локальном перерасчёте и сбое маршрута не утрачиваем основания для проверки.
+                retained = {
+                    k: prior.value[k]
+                    for k in ("model_suggestion", "model_subject")
+                    if k in prior.value and k not in candidate
+                }
+                if retained:
+                    candidate.update(retained)
                     ids = {fr.id for fr in doc.fragments}
-                    candidate["evidence"] = [
-                        {"start": s.quote_start, "end": s.quote_end} for s in prior.sources if s.fragment_id in ids
-                    ]
+                    for src in prior.sources:
+                        if src.fragment_id in ids:
+                            _add_span(candidate, {"start": src.quote_start, "end": src.quote_end})
         measurements = _measurements_with_decisions(doc, candidates, previous, restored, restored_sources)
         candidates.extend(derive_bmi(measurements))
         for calculation in derive_qtc(measurements):
@@ -266,9 +348,17 @@ def refresh(
     patient = session.get(Patient, patient_id)
     if session.scalar(text_documents(patient_id).with_only_columns(Document.id).limit(1)) or session.scalar(
         select(Fact.id)
-        .where(Fact.patient_id == patient_id, Fact.logical_key.startswith("extracted:"), Fact.is_current.is_(True))
+        .where(
+            Fact.patient_id == patient_id,
+            Fact.logical_key.startswith("extracted:"),
+            Fact.is_current.is_(True),
+        )
         .limit(1)
     ):
         extract_patient(
-            session, patient, agent="local", restored_sources=restored_sources, restored_fact_ids=restored_fact_ids
+            session,
+            patient,
+            agent="local",
+            restored_sources=restored_sources,
+            restored_fact_ids=restored_fact_ids,
         )

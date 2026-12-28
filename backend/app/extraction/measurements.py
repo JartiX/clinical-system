@@ -9,10 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from ..morphology import analyzer
 from .dates import find_time_mentions, parse_number
+from .language import boundaries, reported_author, speaker, subject_of
 
 if TYPE_CHECKING:
-    from .rules import Match, Term
+    from .catalog import Term
+    from .rules import Match
 
 
 _NUMBER = r"\d{1,7}(?:[.,]\d{1,7})?"
@@ -29,7 +32,7 @@ _PRESSURE = re.compile(
 _QT_PAIR = re.compile(rf"{_SEPARATOR}(?P<qt>{_NUMBER})\s*/\s*(?P<qtc>{_NUMBER})(?!\d|[.,/]\d)")
 _DISCARDED = re.compile(
     r"\b(?:недостоверн\w*|аннулирован\w*|ошибочн\w*|неверн\w*|опечатк\w*|образец|пример\s+заполнения|"
-    r"шаблон\w*|гипотетическ\w*|план(?=\s*[:=])|целевые\s+значения|не\s+подтвержден\w*|"
+    r"шаблон\w*|гипотетическ\w*|(?:план|цель)(?=\s*[:=])|целевые\s+значения|не\s+подтвержден\w*|"
     r"измерить|контролировать|сдать|рекомендовано\s+измерение|целев\w*\s+(?:ад|чсс|пульс))\b"
 )
 _REFERENCE = re.compile(
@@ -45,6 +48,10 @@ _PLAN = re.compile(
     r"сдать|контроль|контролировать|рекоменду\w*|если|норм[аеы]|исключить)\s+(?:\w+\s+){0,3}$|\bпри\s+$"
 )
 _UNITS = {
+    "cm": "см",
+    "m": "м",
+    "g": "г",
+    "kg": "кг",
     "mg/l": "мг/л",
     "mg/dl": "мг/дл",
     "mmol/mol": "ммоль/моль",
@@ -69,7 +76,7 @@ _UNITS = {
 }
 
 
-def _unit(text: str) -> str:
+def normalized_unit(text: str) -> str:
     raw = re.sub(r"\s+", "", text.lower()).replace("µ", "u").replace("μ", "u")
     if re.fullmatch(r"[xх×*]?10(?:\^?(?:9|12)|⁹|¹²)/[лl]", raw):
         return "10¹²/л" if "12" in raw or "¹²" in raw else "10⁹/л"
@@ -92,7 +99,7 @@ def reference_status(value: dict) -> str:
         or value.get("uncertain")
         or not value.get("unit")
         or not value.get("reference_unit")
-        or _unit(value["unit"]) != _unit(value["reference_unit"])
+        or normalized_unit(value["unit"]) != normalized_unit(value["reference_unit"])
         or (low is None and high is None)
         or (low is not None and high is not None and low > high)
     ):
@@ -125,7 +132,7 @@ def _add_reference(fields: dict, match: re.Match) -> None:
         reference_text=match["ref"] + (match["unit"] or ""),
         reference_low=low,
         reference_high=high,
-        reference_unit=_unit(match["unit"]) if match["unit"] else fields["unit"],
+        reference_unit=normalized_unit(match["unit"]) if match["unit"] else fields["unit"],
     )
     fields["reference_status"] = reference_status(fields)
 
@@ -135,13 +142,23 @@ def _leading_unit(term: Term, text: str) -> tuple[str | None, str]:
     match = term.unit_pattern.match(tail)
     if not match:
         return None, text
-    return _unit(match[0]), tail[match.end() :].lstrip(" )|")
+    return normalized_unit(match[0]), tail[match.end() :].lstrip(" )|")
+
+
+def reading_pattern(hit: Match, clause: str) -> re.Pattern:
+    """Парный формат задаётся названием показателя, в том числе у повторов."""
+    kind, name = hit.term.calculation, clause[hit.start : hit.end]
+    if kind == "systolic" and name != "сад" and not name.startswith("систол"):
+        return _PRESSURE
+    if kind == "qt" and "/" in name:
+        return _QT_PAIR
+    return _VALUE
 
 
 def observation(hit: Match, clause: str, text: str) -> dict | None:
     """Разобрать одну строку бланка или часть фразы после названия показателя."""
     term = hit.term
-    kind, name = term.calculation, clause[hit.start : hit.end]
+    kind = term.calculation
     if _PLAN.search(clause[: hit.start]) or _DISCARDED.search(clause):
         return None
     if kind == "ecg":
@@ -156,15 +173,14 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
         # Формат «Показатель Ед. изм. (Норма) Результат».
         ref = before
         text = text[ref.end() :].lstrip(" )]|")
-    pair = kind == "systolic" and name != "сад" and not name.startswith("систол")
-    qt_pair = kind == "qt" and "/" in name
-    value = (_PRESSURE if pair else _QT_PAIR if qt_pair else _VALUE).match(text)
+    pattern = reading_pattern(hit, clause)
+    value = pattern.match(text)
     if not value:
         return None
     fields = {}
-    if pair:
+    if pattern is _PRESSURE:
         fields.update(amount=int(value["high"]), diastolic=int(value["low"]))
-    elif qt_pair:
+    elif pattern is _QT_PAIR:
         fields.update(amount=parse_number(value["qt"]), qtc=parse_number(value["qtc"]))
     else:
         fields["amount"] = parse_number(value["value"])
@@ -173,15 +189,19 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
     tail = text[value.end() :]
     after = term.unit_pattern.match(tail.lstrip(" |"))
     if after:
-        if unit and unit != _unit(after[0]):
+        if unit and unit != normalized_unit(after[0]):
             return None
-        unit = _unit(after[0])
+        unit = normalized_unit(after[0])
         tail = tail.lstrip(" |")[after.end() :]
     if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d)", tail):
         return None
     if kind == "lab" and not ref:
         ref = _REFERENCE.match(tail)
-    if not unit and not ref and re.match(r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*)\b)[а-яa-z%µμ]", tail):
+    if (
+        not unit
+        and not ref
+        and re.match(r"\s*(?!(?:и|повторно|при|от|на|в|за|с|по|был\w*)\b)[а-яa-z%µμ]", tail)
+    ):
         return None
     if kind in {"systolic", "diastolic", "heart_rate", "pulse"}:
         if not unit:
@@ -215,7 +235,9 @@ def lab_header(line: str, start: int) -> LabHeader | None:
     dates = []
     if not _DATE_COLUMN.sub("", columns).strip(" \t|"):
         try:
-            dates = [datetime.strptime(d, "%d.%m.%Y").date().isoformat() for d in _DATE_COLUMN.findall(columns)]
+            dates = [
+                datetime.strptime(d, "%d.%m.%Y").date().isoformat() for d in _DATE_COLUMN.findall(columns)
+            ]
         except ValueError:
             pass
     # При ошибке в заголовке не подменять дату анализа датой документа.
@@ -281,41 +303,87 @@ def dated_lab_row(
     return rows
 
 
-_STUDY = re.compile(r"\b(?P<ecg>экг|электрокардиограмм\w*)\b|\b(?:анализ\w*|биохимия|бланк\w*|лаборатор\w*)\b")
-_OTHER_OWNER = re.compile(
-    r"\b(?:матери|отца|мамы|папы|дочери|сына|брата|сестры|супруг[аи]|мужа|жены|"
-    r"подруги|друга|родственни\w*|знаком\w*|сосед\w*|коллеги|бабушки|дедушки)\b"
+_STUDY = re.compile(
+    r"\b(?P<ecg>экг|электрокардиограмм\w*)\b|\b(?:анализ\w*|биохимия|бланк\w*|лаборатор\w*)\b"
 )
-
-
 _RESET = re.compile(r"(?:^|[.!?;,]\s+)(?:у\s+(?:пациент\w*|меня)|(?:сам\s+)?пациент\w*|врач|осмотр|жалобы)\b")
+_SPACES = re.compile(r"\s*")
+_UNRESOLVED = re.compile(r"\b(?:его|ее|их|него|нее|них|чей|чья)\b|\[[^]]+\]")
 
 
-def excluded_studies(lines: list[str]) -> dict[int, int]:
-    """Запрет распространяется на строки под заголовком, включая колонки с датами."""
-    excluded = {}
+@dataclass(frozen=True)
+class StudyScope:
+    skip: int = 0
+    review: tuple[int, int] | None = None
+
+
+def _unclear_heading(lead: str, heading: re.Match) -> bool:
+    # Неизвестная подпись после названия исследования не доказывает принадлежность.
+    title = lead.split(":", 1)[0]
+    if _UNRESOLVED.search(title):
+        return True
+    suffix = title[heading.end() :].strip()
+    return bool(re.fullmatch(r"[а-я]{3,48}", suffix) and not analyzer().word_is_known(suffix))
+
+
+def study_lines(text: str) -> list[str]:
+    """Отделить начало исследования в середине строки без изменения ни одного смещения."""
+    lines = []
+    for line in text.splitlines(keepends=True):
+        cursor = 0
+        if _STUDY.search(line):
+            for mark in boundaries(line):
+                if mark[0].startswith(","):
+                    continue
+                start = mark.end()
+                if _STUDY.match(line, _SPACES.match(line, start).end()):
+                    lines.append(line[cursor:start])
+                    cursor = start
+        lines.append(line[cursor:])
+    return lines
+
+
+def study_scopes(lines: list[str]) -> dict[int, StudyScope]:
+    """Один контекст для строк бланка, таблиц и дословных цитат модели."""
+    scopes = {}
     blocked = False
+    review = None
+    heading_span = None
+    offset = 0
     for index, raw in enumerate(lines):
         line = raw.strip()
+        indent = len(raw) - len(raw.lstrip())
+        start = offset + indent
+        offset += len(raw)
         if not line:
-            blocked = False
+            # После разрыва блока не выбрасываем возможные собственные результаты.
+            # Без явной смены владельца они требуют ручной проверки.
+            if blocked:
+                blocked, review = False, heading_span
             continue
         lead = re.split(r"[.!?;]\s+", line, maxsplit=1)[0]
         heading = _STUDY.search(lead)
         if heading or line.endswith(":"):
-            owner = _OTHER_OWNER.search(lead)
-            reported = re.search(r"\bсо\s+слов\s+\w+", lead)
-            blocked = bool(owner and not (reported and reported.start() <= owner.start() < reported.end()))
-            if _DISCARDED.search(lead) and (line.endswith(":") or not re.search(r"[.!?;]\s+", line)):
-                blocked = True
+            role, _ = speaker(lead)
+            owner = subject_of(lead, reported_author(lead, role or "clinician"), study=True)
+            if owner == "other" or (_DISCARDED.search(lead) and (line.endswith(":") or lead == line)):
+                blocked, review = True, None
+                heading_span = (start, start + len(lead))
+            elif owner == "unclear" or (heading and _unclear_heading(lead, heading)):
+                heading_span = (start, start + len(lead))
+                blocked, review = False, heading_span
+            elif _RESET.match(line) or re.search(r"\b(?:пациент\w*|моя|мои|мое)\b", lead):
+                blocked, review = False, None
         elif _RESET.match(line):
-            blocked = False
+            blocked, review = False, None
         if blocked:
             own = _RESET.search(line, 1)
-            excluded[index] = len(raw) if not own else len(raw) - len(raw.lstrip()) + own.start() + 1
+            scopes[index] = StudyScope(skip=len(raw) if not own else indent + own.start() + 1)
             if own:
                 blocked = False
-    return excluded
+        elif review:
+            scopes[index] = StudyScope(review=review)
+    return scopes
 
 
 def invalid_observation(text: str) -> bool:
@@ -344,7 +412,8 @@ def study_context(
     current: Study | None, clause: str, start: int, author: str, facts: list[dict], kinds: dict
 ) -> Study | None:
     heading = _STUDY.search(clause)
-    if _NEW_READING.search(clause):
+    inputs = [kinds.get(f.get("code")) for f in facts if kinds.get(f.get("code")) in {"heart_rate", "qt"}]
+    if _NEW_READING.search(clause) or len(inputs) > len(set(inputs)):
         # Разные условия измерения нельзя объединять, даже если дата и документ совпадают.
         for fact in facts:
             if kinds.get(fact.get("code")) in {"heart_rate", "qt"}:
@@ -352,7 +421,9 @@ def study_context(
         current = None
     if heading:
         dates = [
-            d for d in find_time_mentions(mask_decimal_intervals(clause), None) if d.precision == "day" and d.value
+            d
+            for d in find_time_mentions(mask_decimal_intervals(clause), None)
+            if d.precision == "day" and d.value
         ]
         day = dates[0].value.isoformat() if len(dates) == 1 else None
         current = Study("ecg" if heading["ecg"] else "lab", start, start + len(clause), day, author)
@@ -360,17 +431,25 @@ def study_context(
         return None
     allowed = {"ecg", "qt", "qtc", "heart_rate"} if current.kind == "ecg" else {"lab"}
     related = [f for f in facts if kinds.get(f.get("code")) in allowed]
-    if not heading and not related and not re.match(r"^(?:показатель|референс|результат|ед\.?\s*изм)", clause):
+    if (
+        not heading
+        and not related
+        and not re.match(r"^(?:показатель|референс|результат|ед\.?\s*изм)", clause)
+    ):
         return None
     for fact in related:
         if current.kind == "ecg":
             fact["ecg_block"] = current.start
-        if current.start < start and fact.get("date_origin") != "text" and (current.date or current.kind == "ecg"):
+        if (
+            current.start < start
+            and fact.get("date_origin") != "text"
+            and (current.date or current.kind == "ecg")
+        ):
             if current.date:
                 fact.update(date=current.date, date_origin="text", precision="day")
             fact["evidence"] = [
                 {"start": current.start, "end": current.end},
-                {"start": fact["start"], "end": fact["end"]},
+                *(fact.get("evidence") or [{"start": fact["start"], "end": fact["end"]}]),
             ]
     return current
 
@@ -402,7 +481,9 @@ def bazett_results(facts: list[dict], terms: dict[str, Term]) -> list[dict]:
         ):
             continue
         # За пределами явного блока связываем лишь показатели из одной фразы.
-        group = ("block", item["ecg_block"]) if "ecg_block" in item else ("clause", item["start"], item["end"])
+        group = (
+            ("block", item["ecg_block"]) if "ecg_block" in item else ("clause", item["start"], item["end"])
+        )
         groups[(group, item.get("date"), item.get("author"))].append(item)
     results = []
     for entries in groups.values():

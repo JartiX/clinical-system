@@ -12,7 +12,7 @@ from presidio_analyzer import (
 from presidio_analyzer.nlp_engine import NoOpNlpEngine
 
 from ..config import settings
-from .masking import _morph
+from ..morphology import analyzer
 
 _TYPES = {"PER": "PERSON", "LOC": "LOCATION", "ORG": "ORGANIZATION"}
 
@@ -64,7 +64,7 @@ def build_recognizer():
         if token.casefold() in names | answers:
             return False
         if token.isalpha():
-            parsed = _morph().parse(token)
+            parsed = analyzer().parse(token)
             if parsed and parsed[0].is_known and parsed[0].tag.POS in {"VERB", "INFN"}:
                 return False
         return True

@@ -1,24 +1,35 @@
 """Локальное извлечение кандидатов со ссылками на исходный текст."""
 
-import csv
-import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
-from ..config import settings
+from .catalog import Term
+from .catalog import terms as _terms
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
+from .language import (
+    boundaries,
+    needs_antecedent,
+    speaker,
+    subject_of,
+    third_party_reference,
+)
+from .language import language as _language
+from .language import reported_author as _author
 from .measurements import (
     bazett_results,
     dated_lab_row,
-    excluded_studies,
     lab_header,
     mask_decimal_intervals,
+    normalized_unit,
     observation,
     study_context,
+    study_lines,
+    study_scopes,
 )
+from .series import split_series
 
 _TRANSLATION = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё",
@@ -35,15 +46,6 @@ _ICD_CYRILLIC = str.maketrans(dict(zip("авсекмнортхуф", "abcekmhopt
 _ICD = re.compile(r"(?<![\w-])[a-zавсекмнортхуф]\d{2}(?:\.\d{1,2})?(?![\w./-])")
 _ATC = re.compile(r"[a-z]\d{2}[a-z]{2}\d{2}")
 _LOINC = re.compile(r"\d{4,5}-\d")
-_BOUNDARY = re.compile(
-    r"[!?;]+|(?<!\bг)(?<!\bтаб)(?<!\bмл)(?<!\bмм)(?<!\bрт)(?<!\bуд)(?<!\bреф)"
-    r"(?<!\bч)(?<!ч\.с)(?<!с\.с)(?<!ч\. с)(?<!с\. с)(?<!\bз)(?<!\bед)(?<!\bизм)(?<!\bст)\.(?!\d)"
-    r"|(?<=\bст)\.(?!\s*,)|,\s*(?=(?:а|но|зато|однако|затем|потом|через|спустя|"
-    r"(?:на\s+)?(?:повторн\w*\s+)?экг|"
-    r"у\s+(?:пациент\w*|меня|него|нее)|"
-    r"(?:(?:фактически|реально|пациент\w*)\s+)?(?:не\s+)?принима(?:ю|ет|л[аи]?))\b)"
-    r"|(?<=\bг)\.(?=\s+(?:сегодня|вчера|назнач\w*|нача\w*|принима\w*|пациент\w*)\b)"
-)
 _DATE_HEADING = re.compile(r"^\s*дата\s+(?:приема|визита|беседы|осмотра|консультации)\s*[:=]")
 _LIST = re.compile(r"[\s,]*(?:(?:и|или|либо|ни)\s+)?")
 _RANGE_START = re.compile(r"\b(?:с|от|начиная\s+с)\s*$")
@@ -52,34 +54,25 @@ _VALUE = re.compile(
     rf"[\s:=(—–-]*(?:(?:состав(?:ил\w*|ляет)|повышен\w*|понижен\w*)\s+(?:до\s+)?)?"
     rf"(?P<cmp>[<>≤≥])?\s*(?P<value>{NUMBER})(?![\w])"
 )
+# Единый набор шаблонов для поиска единицы и её канонической записи.
 _DOSE_UNITS = {
-    "мкг": "мкг",
-    "µg": "мкг",
-    "mcg": "мкг",
-    "мг": "мг",
-    "mg": "мг",
-    "г": "г",
-    "g": "г",
-    "мл": "мл",
-    "ml": "мл",
-    "ме": "МЕ",
-    "ед": "ЕД",
-    "миллиграмм": "мг",
-    "микрограмм": "мкг",
-    "грамм": "г",
-    "таб": "таб.",
-    "таблет": "таб.",
-    "капсул": "капс.",
-    "капл": "кап.",
-    "доз": "доз",
-    "ингаляци": "инг.",
-    "вдох": "вдох.",
+    "мкг": r"мкг|µg|mcg|микрограмм\w*",
+    "мг": r"мг|mg|миллиграмм\w*",
+    "г": r"г|g|грамм\w*",
+    "мл": r"мл|ml",
+    "МЕ": r"ме",
+    "ЕД": r"ед",
+    "таб.": r"таблет\w*|таб\.?",
+    "капс.": r"капсул\w*",
+    "кап.": r"капл\w*",
+    "доз": r"доз\w*",
+    "инг.": r"ингаляци\w*",
+    "вдох.": r"вдох\w*",
 }
 _DOSE_RE = re.compile(
     rf"(?<![\w\d,./])(?P<value>\d+(?:[.,]\d+)?/\d+(?:[.,]\d+)?|половин[ауеы]|{NUMBER})"
     rf"(?P<range>\s*[-–—]\s*(?:{NUMBER}))?"
-    r"\s*(?P<unit>миллиграмм\w*|микрограмм\w*|грамм\w*|мкг|µg|mcg|мг|mg|мл|ml|"
-    r"ме|ед|таблет\w*|таб\.?|капсул\w*|капл\w*|доз\w*|ингаляци\w*|вдох\w*|г|g)"
+    rf"\s*(?P<unit>{'|'.join(_DOSE_UNITS.values())})"
     r"(?P<daily>\s*/\s*(?:сутки|сут|день|day)|\s+в\s+(?:сутки|день))?(?!\w|\s*/)"
 )
 _STRENGTH = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:мкг|мг|mg|mcg)\s*/\s*(?:доз\w*|вдох\w*|мл|ml)\b")
@@ -123,17 +116,6 @@ _CLINICAL_TYPES = {
 
 
 @dataclass(frozen=True)
-class Term:
-    fact_type: str
-    code: str | None
-    label: str
-    pattern: re.Pattern | None = None
-    unit_pattern: re.Pattern | None = None
-    unit: str | None = None
-    calculation: str | None = None
-
-
-@dataclass(frozen=True)
 class Match:
     term: Term
     start: int
@@ -146,48 +128,6 @@ class Action:
     intent: str
     start: int
     end: int
-
-
-@lru_cache
-def _terms() -> list[Term]:
-    with (settings.content_dir / "clinical_terms.csv").open(encoding="utf-8-sig", newline="") as stream:
-        rows = csv.DictReader(stream)
-        return [
-            Term(
-                row["fact_type"],
-                row["code"] or None,
-                row["label"],
-                re.compile(rf"(?<!\w)(?:{row['pattern']})(?!\w)"),
-                re.compile(rf"\s*(?:{row['unit_pattern']})(?!\w)") if row["unit_pattern"] else None,
-                row["unit"] or None,
-                row["calculation"].strip() or None,
-            )
-            for row in rows
-        ]
-
-
-@lru_cache
-def _language() -> dict:
-    with (settings.content_dir / "extraction_patterns.json").open(encoding="utf-8") as stream:
-        data = json.load(stream)
-    rules = {
-        key: re.compile(rf"(?<!\w)(?:{pattern})") for key, pattern in data.items() if isinstance(pattern, str)
-    }
-    rules["actions"] = [
-        (action, intent, re.compile(rf"(?<!\w)(?:{pattern})(?!\w)")) for action, intent, pattern in data["actions"]
-    ]
-    rules["speakers"] = {
-        key: re.compile(rf"^\s*[-–—]?\s*(?:{pattern})\s*:\s*") for key, pattern in data["speakers"].items()
-    }
-    rules["reported_by"] = {key: re.compile(pattern) for key, pattern in data["reported_by"].items()}
-    # Упоминание человека и прямое утверждение о нём различаются.
-    person = data["people"]
-    recipient, treatment = data["other_recipients"], data["other_treatment"]
-    rules["other_subject"] = re.compile(
-        rf"(?<!\w)(?:{data['others_in_context']}|{person}\s+{data['personal_action']}|"
-        rf"{recipient}\s+{treatment}|{treatment}\s+{recipient})\b"
-    )
-    return rules
 
 
 def _icd_code(code: str) -> str:
@@ -228,7 +168,9 @@ def normalize_candidate(fact_type: str, label: str, code: str | None = None) -> 
 
 def _matches(clause: str) -> list[Match]:
     matches = [
-        Match(term, match.start(), match.end()) for term in _terms() for match in term.pattern.finditer(clause)
+        Match(term, match.start(), match.end())
+        for term in _terms()
+        for match in term.pattern.finditer(clause)
     ]
     for match in _ICD.finditer(clause):
         code = _icd_code(match[0])
@@ -340,7 +282,9 @@ def _date_fields(
             and action.action in {"prescribed", "taking", "start", "change"}
             and re.search(r"\b(?:до|по)\s*$", clause[: first.start])
         ):
-            start = anchor if anchor and first.value and anchor <= first.value and not ambiguous_context else None
+            start = (
+                anchor if anchor and first.value and anchor <= first.value and not ambiguous_context else None
+            )
             return {
                 "date": start.isoformat() if start else None,
                 "precision": "day" if start else "unknown",
@@ -367,7 +311,7 @@ def _date_fields(
 
 
 def _format_dose(match: re.Match) -> str | None:
-    unit = next(normalized for stem, normalized in _DOSE_UNITS.items() if match["unit"].startswith(stem))
+    unit = next(name for name, pattern in _DOSE_UNITS.items() if re.fullmatch(pattern, match["unit"]))
     value = match["value"]
     if "/" in value:
         if unit in {"таб.", "капс.", "мл"}:
@@ -520,41 +464,18 @@ def _measurement_fields(
     if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d)", tail):
         return None
     # Не подставлять единицу по умолчанию вместо явно указанной неизвестной.
-    if not unit_match and re.match(r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*|рост|вес|имт)\b)[а-яa-z%µμ]", tail):
+    if not unit_match and re.match(
+        r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*|рост|вес|имт)\b)[а-яa-z%µμ]", tail
+    ):
         return None
     unit = term.unit
     if unit_match:
-        raw_unit = re.sub(r"\s+", "", unit_match[0])
-        aliases = {"mg/l": "мг/л", "mmol/mol": "ммоль/моль", "cm": "см", "m": "м", "g": "г", "kg": "кг"}
-        unit = aliases.get(raw_unit, raw_unit)
+        unit = normalized_unit(unit_match[0])
         if unit.startswith(("балл", "из")) or term.calculation == "bmi":
             unit = term.unit
     if term.calculation == "height" and unit_match is None and 1 <= amount <= 3:
         unit = "м"
     return {"amount": amount, "unit": unit, **({"comparator": value["cmp"]} if value["cmp"] else {})}
-
-
-def _author(clause: str, fallback: str) -> str:
-    return next(
-        (author for author, pattern in _language()["reported_by"].items() if pattern.search(clause)), fallback
-    )
-
-
-def subject_of(clause: str, author: str) -> str:
-    """Говорящий и человек, о котором он сообщает, могут различаться."""
-    rules = _language()
-    if author == "informant" and rules["first_person"].search(clause):
-        return "other"
-    if rules["other_subject"].search(clause):
-        # В записи информанта «сын принимает» может описывать самого пациента.
-        if author == "informant" and not rules["reported_by"]["informant"].search(clause):
-            return "unclear"
-        return "other"
-    if rules["unclear_subject"].search(clause):
-        return "unclear"
-    if rules["people"].search(clause) and not rules["reported_by"]["informant"].search(clause):
-        return "unclear"
-    return "patient"
 
 
 def _read_clause(
@@ -587,6 +508,7 @@ def _read_clause(
         and previous_meds[0]["author"] == author
         and not previous_meds[0]["negated"]
         and not previous_meds[0]["uncertain"]
+        and not previous_meds[0].get("review_reason")
         and (has_transition or resumed_intake or (has_titration or sequence) and _DOSE_RE.search(clause))
     ):
         term = previous_meds[0]
@@ -614,13 +536,16 @@ def _read_clause(
         and fact["author"] == author
         and not fact.get("negated")
         and not fact.get("uncertain")
+        and not fact.get("review_reason")
     }
     previous_source = (
         next(iter(time_sources.values())) if len(time_sources) == 1 and _FORWARD.search(clause) else None
     )
     narrative_anchor = date.fromisoformat(previous_source["date"]) if previous_source else None
     date_text = mask_decimal_intervals(clause) if any(h.term.calculation == "lab" for h in hits) else clause
-    times = find_time_mentions(date_text, anchor, prefer_future=future_plan, narrative_anchor=narrative_anchor)
+    times = find_time_mentions(
+        date_text, anchor, prefer_future=future_plan, narrative_anchor=narrative_anchor
+    )
     if meds and has_titration:
         # В записи «с 1.25 до 2.5 мг» первая дробь похожа на дату без года.
         for dose in _DOSE_RE.finditer(clause):
@@ -640,7 +565,11 @@ def _read_clause(
         context = None
     if context == "reply":
         context = "actual"
+    repeats = defaultdict(list)
+    for position, left, right in split_series(clause, hits):
+        repeats[position].append((left, right))
     facts = []
+    seen = set()
     for index, hit in enumerate(hits + continued):
         term = hit.term
         negated = _negated(clause, hits, index) if index < len(hits) else False
@@ -671,25 +600,59 @@ def _read_clause(
                 {"start": quote_start, "end": context_source["end"]},
                 {"start": start, "end": end},
             ]
-        paired = next((name for name in ("diastolic", "qtc") if name in fields), None)
-        second = fields.pop(paired) if paired else None
-        facts.append(
-            {
-                "fact_type": term.fact_type,
-                "code": term.code,
-                "label": term.label,
-                "start": quote_start,
-                "end": end,
-                "author": author,
-                "uncertain": uncertain,
-                **_date_fields(clause, times, anchor, hit, action, bool(rules["history"].search(clause))),
-                **fields,
-            }
-        )
-        if paired:
-            target = next(t for t in _terms() if t.calculation == paired)
-            facts.append({**facts[-1], "code": target.code, "label": target.label, "amount": second})
+        base = {
+            "fact_type": term.fact_type,
+            "code": term.code,
+            "label": term.label,
+            "start": quote_start,
+            "end": end,
+            "author": author,
+            "uncertain": uncertain,
+            **_date_fields(clause, times, anchor, hit, action, bool(rules["history"].search(clause))),
+        }
+        # Сохраняем ключ уже существующего первого замера при добавлении повторов.
+        if term.fact_type == "measurement" and term.code in seen:
+            base["measurement_position"] = start + hit.start
+            fields["evidence"] = [{"start": start + hit.start, "end": start + right}]
+        count = len(facts)
+        _append_fact(facts, base, fields)
+        if term.fact_type == "measurement":
+            seen.update(item["code"] for item in facts[count:])
+        if (
+            term.fact_type != "measurement"
+            or not repeats.get(hit.start)
+            or negated
+            or uncertain
+            or "amount" not in fields
+        ):
+            continue
+        for left, right in repeats[hit.start]:
+            # Повтор наследует название и контекст. Число и единицу разбираем заново.
+            if any(t.start < right and t.end > left for t in times):
+                continue
+            piece = clause[hit.start : hit.end] + clause[left:right]
+            label = Match(term, 0, hit.end - hit.start)
+            extra = _measurement_fields(piece, label, False, [], len(piece))
+            if not extra or "amount" not in extra:
+                continue
+            span = {"start": start + left, "end": start + right}
+            extra.update(
+                **span,
+                negated=False,
+                measurement_position=span["start"],
+                evidence=[{"start": start, "end": start + hit.end}, span],
+            )
+            _append_fact(facts, base, extra)
     return facts
+
+
+def _append_fact(facts: list[dict], base: dict, fields: dict):
+    paired = next((name for name in ("diastolic", "qtc") if name in fields), None)
+    second = fields.pop(paired) if paired else None
+    facts.append({**base, **fields})
+    if paired:
+        target = next(t for t in _terms() if t.calculation == paired)
+        facts.append({**facts[-1], "code": target.code, "label": target.label, "amount": second})
 
 
 def _bmi_values(entries: list[dict], calculations: dict[str, Term]) -> dict | None:
@@ -729,6 +692,7 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
             or fact.get("negated")
             or fact.get("uncertain")
             or fact.get("review_reason")
+            or fact.get("subject", "patient") != "patient"
             or fact.get("comparator")
             or "amount" not in fact
         ):
@@ -741,7 +705,9 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
         value = _bmi_values(entries, calculations)
         if value is None:
             continue
-        evidence = [{key: item[key] for key in ("fragment_id", "start", "end") if key in item} for item in entries]
+        evidence = [
+            {key: item[key] for key in ("fragment_id", "start", "end") if key in item} for item in entries
+        ]
         unique = [dict(items) for items in dict.fromkeys(tuple(item.items()) for item in evidence)]
         first = entries[0]
         last_end = (
@@ -800,6 +766,16 @@ def derive_qtc(facts: list[dict]) -> list[dict]:
     return bazett_results(facts, {term.calculation: term for term in _terms() if term.calculation})
 
 
+def _mark_subject(facts: list[dict], header: tuple[int, int] | None):
+    for fact in facts:
+        fact.update(subject="unclear", review_reason="subject")
+        if header:
+            span = {"start": header[0], "end": header[1]}
+            quotes = fact.setdefault("evidence", [{"start": fact["start"], "end": fact["end"]}])
+            if span not in quotes:
+                quotes.insert(0, span)
+
+
 def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     """Найти кандидатов с точными позициями цитат внутри переданного фрагмента."""
     if doc_type in {"informant_interview", "informant_record"}:
@@ -814,16 +790,19 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     previous = []
     section = None
     header = study = None
+    prior_person = None
     kinds = {t.code: t.calculation for t in _terms() if t.calculation}
-    lines = _fold(text).splitlines(keepends=True)
-    excluded = excluded_studies(lines)
+    lines = study_lines(_fold(text))
+    scopes = study_scopes(lines)
     for line_index, source_line in enumerate(lines):
-        skip = excluded.get(line_index, 0)
+        scope = scopes.get(line_index)
+        skip = scope.skip if scope else 0
         usable = source_line[skip:]
         line = usable.strip()
         line_offset = offset + skip + len(usable) - len(usable.lstrip())
         offset += len(source_line)
         if not line or skip:
+            prior_person = None
             previous = []
             section = None
             header = study = None
@@ -831,6 +810,7 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
             if not line:
                 continue
         if _DATE_HEADING.match(line):
+            prior_person = None
             doc_date = next(
                 (mention.value for mention in find_time_mentions(line, doc_date) if mention.value), doc_date
             )
@@ -838,13 +818,12 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
             section = None
             header = study = None
             continue
-        author = default_author
-        for speaker, pattern in _language()["speakers"].items():
-            if label := pattern.match(line):
-                author = speaker
-                line_offset += label.end()
-                line = line[label.end() :]
-                break
+        role, body = speaker(line)
+        author = role or default_author
+        if role:
+            prior_person = None
+        line_offset += len(line) - len(body)
+        line = body
         cursor = 0
         replying = drug_question and author == "patient"
         drug_question = (
@@ -861,6 +840,7 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
         if re.match(r"^[^;]{1,60};\s*[<>≤≥]?\d+(?:[.,]\d+)?\s*;[^;]+;\s*[\d<>≤≥]", line):
             line = line.replace(";", "|")
         if table := lab_header(line, line_offset):
+            prior_person = None
             header = table
             previous = []
             continue
@@ -875,13 +855,15 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 author,
             )
             if rows is not None:
+                if scope and scope.review:
+                    _mark_subject(rows, scope.review)
                 facts.extend(rows)
                 previous = []
                 continue
             if not re.fullmatch(r"[<>≤≥]?\s*\d+(?:[.,]\d+)?", line):
                 header = None
         subject = "patient"
-        for delimiter in [*_BOUNDARY.finditer(line), None]:
+        for delimiter in [*boundaries(line), None]:
             if (
                 delimiter
                 and delimiter[0].startswith(",")
@@ -906,14 +888,21 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 previous = []
                 study = None
             elif clause:
-                previous = _read_clause(clause, start, start + len(clause), doc_date, author, context, previous)
+                previous = _read_clause(
+                    clause, start, start + len(clause), doc_date, author, context, previous
+                )
                 study = study_context(study, clause, start, author, previous, kinds)
-                if subject == "unclear":
-                    for fact in previous:
-                        fact.update(subject="unclear", review_reason="subject")
+                if needs_antecedent(clause, author, prior_person is not None):
+                    _mark_subject(previous, prior_person)
+                elif subject == "unclear" or (scope and scope.review):
+                    _mark_subject(previous, scope.review if scope else None)
                 facts.extend(previous)
+            if clause and author == "patient":
+                prior_person = (start, start + len(clause)) if third_party_reference(clause) else None
             # В «у отца диабет, принимает ...» после запятой субъект не меняется.
             if delimiter and not delimiter[0].startswith(","):
                 subject = "patient"
             cursor = delimiter.end() if delimiter else len(line)
-    return sorted(facts + derive_bmi(facts) + derive_qtc(facts), key=lambda fact: (fact["start"], fact["end"]))
+    return sorted(
+        facts + derive_bmi(facts) + derive_qtc(facts), key=lambda fact: (fact["start"], fact["end"])
+    )

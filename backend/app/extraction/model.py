@@ -1,6 +1,5 @@
 """Схема LangExtract и проверка предложенных моделью фактов по исходному тексту."""
 
-import csv
 import json
 import re
 from functools import lru_cache
@@ -10,20 +9,32 @@ from threading import get_ident
 from ..config import settings
 from ..facts.schema import Fields
 from ..model_gateway import Gateway, GatewayError
+from .catalog import terms
 from .dates import find_time_mentions
-from .measurements import excluded_studies, invalid_observation
-from .model_context import Assertion, resolve_assertion
+from .language import (
+    boundaries,
+    needs_antecedent,
+    reported_author,
+    speaker,
+    subject_of,
+    third_party_reference,
+)
+from .language import language as _language
+from .measurements import invalid_observation, study_lines, study_scopes
+from .model_context import (
+    Assertion,
+    quoted_frequency,
+    resolve_assertion,
+    subject_evidence,
+)
 from .rules import (
-    _BOUNDARY,
     _DOSE_RE,
     _FREQUENCY,
     _dose,
     _fold,
-    _language,
     _matches,
     extract,
     normalize_candidate,
-    subject_of,
 )
 
 
@@ -51,8 +62,7 @@ def _examples():
 
 @lru_cache
 def _catalog():
-    with (settings.content_dir / "clinical_terms.csv").open(encoding="utf-8-sig", newline="") as stream:
-        return {(r["fact_type"], r["label"]): r["code"] or None for r in csv.DictReader(stream)}
+    return {(term.fact_type, term.label): term.code for term in terms()}
 
 
 def _annotate(text, when, doc_type, gateway: Gateway):
@@ -88,6 +98,10 @@ def _annotate(text, when, doc_type, gateway: Gateway):
             "(patient — о пациенте, other — о другом лице, unclear — неясно) и author. "
             "Если больна мать, subject=other. Если мать рассказывает о симптомах пациента, "
             "subject=patient, author=informant. Включай в цитату указание на человека, если оно есть. "
+            "Если принадлежность понятна из предыдущей фразы, укажи её дословно отдельно в subject_context. "
+            "Основная цитата тогда содержит только само утверждение. Не объединяй их. "
+            "Не пропускай сведения о другом человеке: верни subject=other для их проверки. "
+            "При неясной отсылке используй subject=unclear. Не определяй по сходству родства или имени. "
             "При смене говорящего проверь заново, к кому относится «я». Не отвечай за пациента на вопросы врача. "
             "Если смысл раскрывается только в следующей реплике, цитируй обе фразы подряд, включая роли. "
             "В assertion дословно повтори вторую фразу без роли и конечного знака. Это поле обязательно "
@@ -101,6 +115,8 @@ def _annotate(text, when, doc_type, gateway: Gateway):
             "Уточни author (patient, clinician, informant, unknown), negated, uncertain, при наличии date "
             "(ГГГГ-ММ-ДД), precision (day, month, year), dose, action, intent, amount, unit и reason. "
             "Дату указывай только при наличии в цитате. Причину, дозу и режим (frequency) приводи дословно. "
+            "Сохраняй нестандартный режим приёма словами источника, даже если он стоит до препарата. "
+            "Не подменяй режим разовой датой, дозой или целью приёма. "
             "Неизвестные свойства опускай. Отделяй назначения от приёма. Возвращай label из списка. "
             f"Вид документа {doc_type}, дата {when or 'неизвестна'}.\n{catalog}"
         ),
@@ -113,24 +129,20 @@ def _check_context(text: str, start: int, end: int, fields: Fields):
     left = max(text.rfind(delimiter, 0, start) for delimiter in "\n.!?;") + 1
     phrase = _fold(text[left:end])
     target = phrase
-    for boundary in _BOUNDARY.finditer(phrase):
+    for boundary in boundaries(phrase):
         if boundary.end() <= start - left and rules["new_subject"].match(phrase[boundary.end() :]):
             target = phrase[boundary.end() :]
     subject = subject_of(target, fields.author)
+    if subject == "patient" and needs_antecedent(speaker(target)[1].strip(), fields.author):
+        subject = "unclear"
     boundary = re.compile(r"[\n.!?;]").search(text, end - 1)
     if boundary and boundary[0] == "?":
         raise ValueError()
     tail = _fold(text[end : boundary.start() if boundary else None])
     if not fields.uncertain and rules["uncertainty"].search(target + tail):
         raise ValueError()
-    speaker = next(
-        (name for name, pattern in rules["speakers"].items() if pattern.match(phrase)),
-        None,
-    )
-    author = next(
-        (name for name, pattern in rules["reported_by"].items() if pattern.search(phrase)),
-        speaker,
-    )
+    role, _ = speaker(phrase)
+    author = reported_author(phrase, role)
     if author and fields.author != author:
         raise ValueError()
     return subject
@@ -188,7 +200,9 @@ def _validate_attributes(
     if assertion:
         text = assertion.text
         context = [item for item in context if item["end"] > assertion.start]
-    if kind != "medication" and (fields.dose is not None or fields.action is not None or frequency is not None):
+    if kind != "medication" and (
+        fields.dose is not None or fields.action is not None or frequency is not None
+    ):
         raise ValueError()
     if kind not in {"medication", "event"} and fields.intent is not None:
         raise ValueError()
@@ -227,19 +241,14 @@ def _validate_attributes(
             for item in related:
                 if dose_text := item.get("dose_text"):
                     remainder = remainder.replace(_fold(dose_text), " ")
-            for pattern in _language()["speakers"].values():
-                remainder = pattern.sub(" ", remainder)
+            _, remainder = speaker(remainder)
+            if isinstance(frequency, str):
+                remainder = remainder.replace(_fold(frequency), " ")
             remainder = _FREQUENCY.sub(" ", remainder)
             if not re.search(r"[а-яa-z]{3,}", remainder):
                 raise ValueError()
         if frequency is not None:
-            if not isinstance(frequency, str) or not _FREQUENCY.fullmatch(_fold(frequency)):
-                raise ValueError()
-            if [m[0] for m in _FREQUENCY.finditer(text)] != [_fold(frequency)]:
-                raise ValueError()
-            if sum(t.term.fact_type == kind for t in terms) != 1:
-                raise ValueError()
-            details["frequency"] = _fold(frequency)
+            details["frequency"] = quoted_frequency(frequency, text, terms)
     dates = find_time_mentions(
         text,
         anchor,
@@ -278,7 +287,11 @@ def _validate_attributes(
         and (frequency is None or not item.get("frequency") or details["frequency"] == item["frequency"])
         and (fields.amount is None or fields.amount == item.get("amount"))
         and (fields.unit is None or fields.unit == item.get("unit"))
-        and (fields.date is None or item.get("date_origin") != "text" or fields.date.isoformat() == item["date"])
+        and (
+            fields.date is None
+            or item.get("date_origin") != "text"
+            or fields.date.isoformat() == item["date"]
+        )
         and (item.get("action") in {None, "mention"} or fields.action == item["action"])
         and (item.get("intent") in {None, "mention"} or fields.intent == item["intent"])
         and not item.get("comparator")
@@ -313,7 +326,9 @@ def _validate_attributes(
     return result
 
 
-def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None = None) -> tuple[list[dict], int]:
+def model_candidates(
+    doc, gateway: Gateway, local_candidates: list[dict] | None = None
+) -> tuple[list[dict], int]:
     if doc.data_class != gateway.data_class:
         raise GatewayError("blocked")
     from absl import logging
@@ -340,13 +355,17 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
         for logger in loggers:
             logger.removeFilter(other_thread)
     items, discarded = [], 0
-    lines = _fold(doc.text).splitlines(keepends=True)
-    blocked = excluded_studies(lines)
+    lines = study_lines(_fold(doc.text))
+    scopes = study_scopes(lines)
+    ambiguous_spans = []
     blocked_spans = []
     offset = 0
     for index, line in enumerate(lines):
-        if index in blocked:
-            blocked_spans.append((offset, offset + blocked[index]))
+        if scope := scopes.get(index):
+            if scope.skip:
+                blocked_spans.append((offset, offset + scope.skip))
+            if scope.review:
+                ambiguous_spans.append((offset, offset + len(line)))
         offset += len(line)
     if local_candidates is None:
         local_candidates = extract(doc.text, doc.doc_date, doc.doc_type) if result.extractions else []
@@ -369,6 +388,7 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
         try:
             attrs = dict(hit.attributes or {})
             subject = attrs.pop("subject", None)
+            preceding = attrs.pop("subject_context", None)
             assertion = attrs.pop("assertion", None)
             frequency = attrs.pop("frequency", None)
             if subject not in ("patient", "other", "unclear"):
@@ -385,9 +405,13 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
             if doc.doc_type in {"informant_interview", "informant_record"} and fields.author == "patient":
                 raise ValueError()
             link = resolve_assertion(doc, pos.start_pos, pos.end_pos, assertion, fields)
-            local_subject = "patient" if link else _check_context(doc.text, pos.start_pos, pos.end_pos, fields)
+            local_subject = (
+                "patient" if link else _check_context(doc.text, pos.start_pos, pos.end_pos, fields)
+            )
             if local_subject == "other":
                 raise ValueError()
+            if any(a < pos.end_pos and b > pos.start_pos for a, b in ambiguous_spans):
+                local_subject = "unclear"
             context = [
                 item
                 for item in local_candidates
@@ -402,7 +426,23 @@ def model_candidates(doc, gateway: Gateway, local_candidates: list[dict] | None 
                 link,
                 frequency,
             )
-            if subject != "patient" or local_subject == "unclear":
+            if preceding is not None:
+                quote = _fold(hit.extraction_text)
+                if _language()["first_person"].search(quote) or _language()["new_subject"].match(quote):
+                    raise ValueError()
+                span = subject_evidence(doc.text, pos.start_pos, preceding)
+                if link or any(a < span["end"] and b > span["start"] for a, b in blocked_spans):
+                    raise ValueError()
+                if not (third_party_reference(_fold(preceding)) or needs_antecedent(quote, fields.author)):
+                    raise ValueError()
+                if not any(
+                    item.get("code") == value["code"] and item["fact_type"] == fields.fact_type
+                    for item in context
+                ):
+                    raise ValueError()
+                value["_subject_evidence"] = span
+                local_subject = "unclear"
+            if local_subject == "unclear" or subject != "patient":
                 value.update(subject=subject, review_reason="subject")
         except (ValueError, TypeError):
             discarded += 1
