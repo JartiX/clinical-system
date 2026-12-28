@@ -12,6 +12,7 @@ from ..auth.access import clinical_report
 from ..db import get_session
 from ..extraction.jobs import enqueue
 from ..extraction.pipeline import refresh
+from ..facts import batch
 from ..facts.overview import overview
 from ..facts.repository import StaleFact, as_dict, is_text_fact, load_facts, review_fact
 from ..facts.schema import Review
@@ -35,11 +36,44 @@ def _patient(db, code):
 
 
 @router.get("/patients/{code}/facts")
-def facts(code: str, db: Database):
-    result = overview(db, _patient(db, code))
+def facts(code: str, db: Database, verified_only: bool = False):
+    result = overview(db, _patient(db, code), verified_only=verified_only)
+    eligible = batch.eligible(result)
+    for item in result["facts"]:
+        item["batch_eligible"] = item["id"] in eligible
     if result["last_run"]:
         result["last_run"]["report"] = clinical_report(result["last_run"]["report"])
     return result
+
+
+@router.post("/patients/{code}/facts/accept")
+def accept_facts(code: str, body: batch.Selection, db: Database):
+    try:
+        return {"accepted": batch.accept(db, _patient(db, code), body)}
+    except StaleFact as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Проверьте состав группы") from exc
+
+
+@router.post("/patients/{code}/facts/export")
+def export_decisions(code: str, body: batch.Export, db: Database):
+    try:
+        return batch.export_decisions(db, _patient(db, code), body)
+    except StaleFact as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Нет решений для переноса или черновик содержит ошибки") from exc
+
+
+@router.post("/patients/{code}/facts/import")
+def import_decisions(code: str, body: dict, db: Database):
+    try:
+        return batch.import_decisions(db, _patient(db, code), batch.Transfer.model_validate(body))
+    except StaleFact as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Проверьте формат файла и исправленные поля решений") from exc
 
 
 @router.post("/patients/{code}/extract")

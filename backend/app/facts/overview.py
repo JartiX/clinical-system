@@ -10,7 +10,7 @@ from .courses import summarize
 from .repository import as_dict, load_facts, text_documents
 
 
-def overview(session: Session, patient: Patient) -> dict:
+def overview(session: Session, patient: Patient, *, verified_only: bool = False) -> dict:
     # Если задание завершится во время чтения, интерфейс всё равно запросит свежую карту.
     queued = session.scalar(
         select(IngestionRun.id)
@@ -23,6 +23,9 @@ def overview(session: Session, patient: Patient) -> dict:
     )
     states = list(session.scalars(text_documents(patient.id).with_only_columns(Document.extraction_status)))
     items = [as_dict(f) for f in load_facts(session, patient.id)]
+    if verified_only:
+        # Повторный расчёт исключает влияние непроверенных назначений на границы курсов.
+        items = [f for f in items if f["status"] in {"confirmed", "corrected"} and not f.get("review_reason")]
     items.sort(key=lambda i: (i.get("date") or "9999", i["sources"][0]["doc_id"], i["start"], i["label"]))
     latest = session.scalar(
         select(IngestionRun)
