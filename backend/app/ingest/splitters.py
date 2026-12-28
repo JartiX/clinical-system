@@ -149,6 +149,22 @@ def split_recordings(text: str) -> list[Segment] | None:
     return _split(text, matches, lambda m, seg: find_date(m["label"]))
 
 
+def split_consultations(text: str) -> list[Segment] | None:
+    """Выгрузка с несколькими консультациями и отдельной строкой даты у каждой."""
+    starts = list(re.finditer(r"(?im)^(?P<label>консультация\b[^\n]*)\n[ \t]*дата (?:при[её]ма|визита)\s*:[ \t]*(?P<when>[^\n]+)", text))
+    if not starts:
+        return None
+    visits = _split(text, starts, lambda m, seg: find_date(m["when"]))
+    if visits[0].header_label is None:
+        # Сохраняем преамбулу вместе с первой консультацией.
+        visits.pop(0)
+        visits[0].start = 0
+    for visit in visits:
+        if not visit.header_date:
+            visit.issues.append(("invalid_header_date", "проверьте дату консультации"))
+    return visits
+
+
 def split_sections(text: str, is_start: Callable[[str], bool]) -> list[Segment] | None:
     """Сводный файл без строк визита: документ начинается со строки-заголовка
     (is_start); None, если таких строк нет."""

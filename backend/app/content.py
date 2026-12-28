@@ -67,6 +67,7 @@ class Instrument:
     item_count: int
     loinc_total: str | None
     items: dict[int, str] = field(default_factory=dict)
+    demo_domains: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,19 @@ def load_content(content_dir: Path | None = None) -> Content:
                 f"instruments.csv: у {inst.code} заявлено {inst.item_count} пунктов, "
                 f"описано {len(inst.items)}"
             )
+
+    # Вымышленные формы пилота имеют собственные подписи. Их ключ не применяем к обычным формам.
+    demo = d / "demonstration_items.csv"
+    if demo.is_file():
+        for ln, row in _rows(demo, ["instrument", "item_no", "header", "domain"]):
+            inst = instruments.get(row["instrument"])
+            key = normalize(row["header"])
+            no = int(row["item_no"])
+            if not inst or no not in inst.items or key in item_index or not key.startswith("[демо] "):
+                raise ContentError(f"{demo.name}:{ln}: проверьте инструмент, номер и заголовок")
+            item_index[key] = (inst.code, no)
+            if row["domain"]:
+                inst.demo_domains[no] = row["domain"]
 
     column_roles: dict[str, ColumnRole] = {}
     for ln, r in _rows(d / "table_columns.csv", ["header", "role", "instrument"]):

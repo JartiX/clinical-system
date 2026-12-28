@@ -29,10 +29,12 @@ def content() -> Content:
 def engine():
     eng = create_engine(TEST_DATABASE_URL)
     try:
-        with eng.connect():
-            pass
+        with eng.connect() as conn:
+            name = conn.scalar(text("select current_database()"))
+            if name != eng.url.database or not (name.endswith("_test") or name.startswith("test_")):
+                pytest.fail("Для пересоздания таблиц нужна отдельная тестовая БД с именем test_* или *_test")
     except OperationalError:
-        pytest.skip(f"тестовая БД недоступна: {TEST_DATABASE_URL} (docker compose up -d db)")
+        pytest.skip("Тестовая БД недоступна (docker compose up -d db)")
     Base.metadata.drop_all(eng)
     Base.metadata.create_all(eng)
     yield eng

@@ -1,10 +1,11 @@
 [project]
 name = "clinical-system"
 version = "0.1.0"
-description = "Clinical reasoning support system: patient graph storage (M1) and document ingestion (M2)"
+description = "Clinical reasoning support system: storage, ingestion and clinical fact extraction"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.121",
+    "argon2-cffi>=23.1",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
     "sqlalchemy>=2.0.30",
@@ -17,10 +18,14 @@ dependencies = [
     "httpx>=0.27",
     "rdflib>=7.0",
     "pyshacl>=0.26",
+    "pymorphy3>=2.0,<3",
+    "langextract>=1.7.3,<2",
+    "pypdf>=5,<8",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ner = ["natasha>=1.6,<2", "presidio-analyzer>=2.2.366,<3"]
 
 [build-system]
 requires = ["setuptools>=69"]

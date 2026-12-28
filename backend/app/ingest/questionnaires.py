@@ -9,13 +9,17 @@ instrument_items.csv, служебные колонки из table_columns.csv. 
 import csv
 import io
 import math
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 import pandas as pd
 
 from ..content import Content, normalize
+from .delimited import DelimiterError, read_rows
+from .readers import ReadError, decode_text
 
 _EXCEL_EPOCH = datetime(1899, 12, 30)
 _TS_FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
@@ -36,6 +40,7 @@ class InstrumentResult:
     total: int | None = None
     stated_total: int | None = None
     issues: list[str] = field(default_factory=list)
+    demo_domains: dict[str, int] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
@@ -74,6 +79,8 @@ def _to_timestamp(value) -> datetime | None:
     if isinstance(value, datetime):
         return value
     if isinstance(value, (int, float)):
+        if not math.isfinite(value) or not 1 <= value < 73416:
+            return None
         return (_EXCEL_EPOCH + timedelta(days=float(value))).replace(microsecond=0)
     text = str(value).strip()
     try:
@@ -101,7 +108,7 @@ class TableError(ValueError):
 def _read_csv(data: bytes) -> pd.DataFrame:
     """Строки выгрузки бывают длиннее заголовка за счёт пустых полей в конце: их
     отбрасываем. Иначе pandas сделал бы лишние поля индексом и сдвинул колонки."""
-    rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
+    rows = list(read_rows(decode_text(data)))
     if not rows:
         return pd.DataFrame()
     header, body = rows[0], []
@@ -115,11 +122,35 @@ def _read_csv(data: bytes) -> pd.DataFrame:
 
 
 def read_table(file_name: str, data: bytes) -> pd.DataFrame:
-    if Path(file_name).suffix.lower() == ".csv":
-        df = _read_csv(data)
-    else:
-        df = pd.read_excel(io.BytesIO(data), dtype=object)
-    return df.dropna(how="all")
+    try:
+        if Path(file_name).suffix.lower() == ".csv":
+            df = _read_csv(data)
+        else:
+            with pd.ExcelFile(io.BytesIO(data), engine="openpyxl") as book:
+                if len(book.sheet_names) != 1:
+                    raise TableError("разделите книгу на файлы по одному листу")
+                # Сохраняем исходные заголовки. Автопереименование дублей скрывало повтор пункта.
+                rows = book.parse(header=None, dtype=object, keep_default_na=False)
+                if rows.empty:
+                    raise TableError("таблица пуста")
+                df = rows.iloc[1:].copy()
+                df.columns = rows.iloc[0].tolist()
+                df.reset_index(drop=True, inplace=True)
+    except (TableError, DelimiterError, ReadError):
+        raise
+    except (ValueError, KeyError, OSError, csv.Error, ParseError, zipfile.BadZipFile, OverflowError) as exc:
+        raise TableError("проверьте формат и целостность таблицы") from exc
+    if any("\x00" in str(cell) for cell in df.columns) or any(
+        "\x00" in str(cell) for row in df.itertuples(index=False, name=None) for cell in row
+    ):
+        raise TableError("неподдерживаемая кодировка таблицы")
+    df = df.replace(r"^\s*$", None, regex=True).dropna(how="all")
+    if df.empty:
+        raise TableError("в таблице нет заполнений")
+    if any(not str(title).strip() and df.iloc[:, position].notna().any()
+           for position, title in enumerate(df.columns)):
+        raise TableError("найдена заполненная колонка без заголовка")
+    return df
 
 
 def _alias_column(headers: list[str], content: Content) -> int | None:
@@ -178,20 +209,31 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
     issues = []
     for code, cols in item_cols.items():
         expected = content.instruments[code].item_count
+        if len({no for _, no, _ in cols}) != len(cols):
+            raise TableError(f"{code}: один и тот же пункт встречается в нескольких колонках")
         if len(cols) != expected:
             issues.append(f"{code}: найдено {len(cols)} пунктов из {expected}")
     if not item_cols:
         issues.append("ни одна колонка не совпала с пунктами известных опросников")
 
+    for role in ("patient_alias", "timestamp"):
+        if len(role_cols.get(role, [])) > 1:
+            raise TableError("в таблице повторяется колонка имени или времени")
     alias_keys = {normalize(a) for a in aliases}
     ts_col = role_cols.get("timestamp", [(None, None)])[0][0]
     alias_col = role_cols.get("patient_alias", [(None, None)])[0][0]
 
     responses, skipped = [], []
-    for row_pos, row in enumerate(df.itertuples(index=False), start=2):
+    if alias_col is not None and not alias_keys:
+        names = {normalize(_display(v)) for v in df.iloc[:, alias_col] if not _is_blank(v)}
+        if len(names) > 1:
+            raise TableError("выберите, чьи ответы загрузить из таблицы")
+        alias_keys = names
+    for number, row in zip(df.index, df.itertuples(index=False, name=None), strict=True):
+        row_pos = number + 2
         values = list(row)
         alias = None if alias_col is None or _is_blank(values[alias_col]) else _display(values[alias_col])
-        if alias_keys and (alias is None or normalize(alias) not in alias_keys):
+        if alias_col is not None and alias_keys and (alias is None or normalize(alias) not in alias_keys):
             skipped.append(f"строка {row_pos}: имя «{alias or ''}» не относится к пациенту")
             continue
 
@@ -231,16 +273,32 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
                 result.answers.append(ItemAnswer(no, header, answer, hit[1] if hit else None))
 
             scores = [a.score for a in result.answers]
+            if (inst.demo_domains and len(cols) == inst.item_count and result.complete and not result.issues
+                    and all(normalize(a.header).startswith("[демо] ") for a in result.answers)):
+                # Техническая демонстрация структуры пилота, без клинической интерпретации.
+                demo_scale = content.answer_scales.get("demo_intensity", {})
+                for answer in result.answers:
+                    domain = inst.demo_domains[answer.item_no]
+                    score = demo_scale.get(normalize(answer.answer), (None, None))[1]
+                    if score is None:
+                        result.demo_domains.clear()
+                        break
+                    result.demo_domains[domain] = result.demo_domains.get(domain, 0) + score
             if inst.scoring == "sum" and len(scores) == inst.item_count and None not in scores:
                 result.total = sum(scores)
-            elif result.complete and not result.issues:
+            elif len(scores) != inst.item_count:
+                result.issues.append(f"неполная форма: найдено пунктов {len(scores)} из {inst.item_count}")
+            elif result.complete and not result.issues and not result.demo_domains:
                 result.issues.append("ключ подсчёта не задан: сумма не рассчитана")
 
             for col, target in role_cols.get("stated_total", []):
                 if target == code and not _is_blank(values[col]):
                     try:
-                        result.stated_total = int(float(values[col]))
-                    except (TypeError, ValueError):
+                        total = float(values[col])
+                        if not total.is_integer():
+                            raise ValueError()
+                        result.stated_total = int(total)
+                    except (TypeError, ValueError, OverflowError):
                         result.issues.append(f"сумма в таблице «{values[col]}» не число")
             if result.stated_total is not None and result.total is not None and result.stated_total != result.total:
                 result.issues.append(

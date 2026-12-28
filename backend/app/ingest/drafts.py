@@ -219,6 +219,7 @@ def _from_table(
         return
 
     parts, fragments, measurements = [], [], []
+    seen_stamps = {}
     offset = 0
     for ordinal, resp in enumerate(parsed.responses):
         heading = f"Строка {resp.sheet_row}"
@@ -245,6 +246,10 @@ def _from_table(
         parts.append(block)
         offset += len(block)
         stamp = resp.timestamp.isoformat() if resp.timestamp else f"row{resp.sheet_row}"
+        seen_stamps[stamp] = seen_stamps.get(stamp, 0) + 1
+        if seen_stamps[stamp] > 1:
+            stamp = f"{stamp}#{seen_stamps[stamp]}"
+            resp.issues.append("время совпадает с другим заполнением — проверьте обе строки")
         for code, result in resp.instruments.items():
             measurements.append(
                 MeasurementDraft(f"{file_name}#{stamp}#{code}", ordinal, resp.timestamp, result)
@@ -264,7 +269,7 @@ def _from_table(
             title=Path(file_name).stem,
             doc_date=min(dates) if dates else None,
             doc_date_precision="day" if dates else "unknown",
-            date_source="table" if dates else "none",
+            date_source="table",
             text=text,
             source_start=0,
             source_end=len(text),
@@ -319,7 +324,18 @@ def build_file_draft(
     except ValueError as e:  # ReadError и ошибки декодирования
         draft.issues.append(str(e))
         return draft
+    if not text.strip() or "\x00" in text:
+        draft.issues.append("нет читаемого текста или не поддерживается кодировка")
+        return draft
     draft.text = text
+
+    if rule is None or rule.doc_type in ("specialist_consultation", "psychiatric_exam"):
+        visits = splitters.split_consultations(text)
+        if visits:
+            draft.splitter = "consultations"
+            default = (rule.doc_type, rule.specialty) if rule else ("specialist_consultation", None)
+            draft.documents = _segment_documents(file_name, text, visits, content, "paragraph", None, default)
+            return draft
 
     if rule is None:
         # По имени не распознан: пробуем по началу текста
