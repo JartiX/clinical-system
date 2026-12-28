@@ -21,7 +21,7 @@ from ..facts.repository import (
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..models import Document, Fact, IngestionRun, Patient
 from .model import model_candidates
-from .rules import derive_bmi, extract
+from .rules import derive_bmi, derive_qtc, extract, observation_codes
 
 
 def _same_mention(item, candidate):
@@ -38,8 +38,15 @@ def _same_mention(item, candidate):
 
 def merge_proposals(candidates, proposals):
     """Модель уточняет спорное место. Отсутствие ответа не отменяет найденное локально."""
-    for proposal in proposals:
-        matches = [item for item in candidates if _same_mention(item, proposal)]
+    for raw in proposals:
+        proposal = raw.copy()
+        assertion = proposal.pop("_assertion_start", None)
+        enrich = proposal.pop("_enrich_start", None)
+        matches = [
+            item
+            for item in candidates
+            if _same_mention(item, proposal) and (assertion is None or item["end"] > assertion)
+        ]
         if proposal.get("subject") in {"other", "unclear"}:
             for item in matches:
                 item.update(review_reason="subject", subject=proposal["subject"])
@@ -47,6 +54,27 @@ def merge_proposals(candidates, proposals):
                 continue
         if not matches:
             candidates.append(proposal)
+        elif (
+            len(matches) == 1
+            and matches[0]["start"] == enrich
+            and proposal.get("subject") not in {"other", "unclear"}
+        ):
+            # Уточнение не подменяет исходное извлечение и не меняет его логический ключ.
+            item = matches[0]
+            addition = {
+                key: proposal[key]
+                for key in ("frequency", "dose", "date", "reason")
+                if proposal.get(key) and not item.get(key)
+            }
+            if addition:
+                if "date" in addition:
+                    addition["precision"] = proposal["precision"]
+                item["model_suggestion"] = addition
+                item["review_reason"] = item.get("review_reason") or "meaning"
+                item["evidence"] = [
+                    *(item.get("evidence") or [{"start": item["start"], "end": item["end"]}]),
+                    {"start": proposal["start"], "end": proposal["end"]},
+                ]
         for item in matches:
             if proposal.get("uncertain") and not item.get("uncertain"):
                 item["review_reason"] = "meaning"
@@ -60,7 +88,11 @@ def _collect(doc, candidates, values, evidence_map, report):
         if not sources:
             report["rejected"] += 1
             continue
-        value = {k: v for k, v in item.items() if k not in {"start", "end", "evidence", "fragment_id"}}
+        value = {
+            k: v
+            for k, v in item.items()
+            if k not in {"start", "end", "evidence", "fragment_id", "ecg_block", "ambiguous_pair"}
+        }
         value.setdefault("source_method", "rules")
         value.setdefault("negated", False)
         value.setdefault("uncertain", False)
@@ -69,6 +101,8 @@ def _collect(doc, candidates, values, evidence_map, report):
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
+        if value.get("model_suggestion"):
+            existing["model_suggestion"] = value["model_suggestion"]
         for src in sources:
             evidence_map[key][source_key(src)] = src
 
@@ -88,15 +122,22 @@ def _measurements_with_decisions(doc, candidates, previous, restored, restored_s
         if decision and decision.confirmation_status != "unconfirmed":
             if decision.confirmation_status == "rejected":
                 continue
-            value = {**decision.value, "start": candidate["start"], "end": candidate["end"]}
+            value = {
+                **decision.value,
+                "input_corrected": decision.confirmation_status == "corrected",
+                **{
+                    k: candidate[k]
+                    for k in ("start", "end", "ecg_block", "evidence", "ambiguous_pair")
+                    if k in candidate
+                },
+            }
         if value.get("review_reason"):
             continue
         if value["fact_type"] == "measurement" and value.get("amount") is not None:
-            if not value.get("date"):
-                fragments = {s.fragment_id for s in sources}
-                if len(fragments) != 1:
-                    continue
-                value = {**value, "fragment_id": next(iter(fragments))}
+            fragments = {s.fragment_id for s in sources if s.quote_start <= candidate["start"] < s.quote_end}
+            if len(fragments) != 1:
+                continue
+            value = {**value, "fragment_id": next(iter(fragments))}
             measurements.append(value)
     return measurements
 
@@ -149,6 +190,10 @@ def extract_patient(
             report["failed_documents"].append({"id": str(doc.id), "reason": "invalid_document"})
             keep_failed.update(fr.id for fr in doc.fragments)
             continue
+        # Несколько показаний одного дня не обязаны быть одним измерением.
+        for item in candidates:
+            if item["fact_type"] == "measurement" and item.get("code") in observation_codes():
+                item["measurement_position"] = item["start"]
         retry = doc.extraction_status == "model_failed"
         # У запроса есть фиксированный состав. Новые и изменённые документы в него не входят.
         requested = gateway and (model_documents is None or str(doc.id) in model_documents)
@@ -180,8 +225,16 @@ def extract_patient(
                 )
             ):
                 candidate.update(review_reason=prior.value["review_reason"], subject=prior.value.get("subject"))
+                if prior.value.get("model_suggestion"):
+                    candidate["model_suggestion"] = prior.value["model_suggestion"]
+                    ids = {fr.id for fr in doc.fragments}
+                    candidate["evidence"] = [
+                        {"start": s.quote_start, "end": s.quote_end} for s in prior.sources if s.fragment_id in ids
+                    ]
         measurements = _measurements_with_decisions(doc, candidates, previous, restored, restored_sources)
         candidates.extend(derive_bmi(measurements))
+        for calculation in derive_qtc(measurements):
+            candidates.append({**calculation, "measurement_position": calculation["start"]})
         _collect(doc, candidates, values, evidence_map, report)
     if gateway:
         report["model_calls"] = gateway.calls

@@ -92,7 +92,7 @@ def corrected_value(original: dict, changes: dict) -> dict:
         _medication_action(fixed, changes)
     if fixed["fact_type"] != "measurement":
         fixed.update(amount=None, unit=None, comparator=None)
-    elif fixed["amount"] is None and not fixed["negated"]:
+    elif fixed["amount"] is None and not fixed["negated"] and not original.get("qualitative"):
         raise ValueError("Добавьте значение измерения или укажите его отсутствие")
     if not fixed["date"]:
         fixed["precision"] = "unknown"
@@ -131,4 +131,25 @@ def corrected_value(original: dict, changes: dict) -> dict:
             result.pop(name, None)
     if "amount" in changes:
         result.pop("missing", None)
+    if "unit" in changes:
+        result.pop("unit_inferred", None)
+    if original.get("calculation") == "bazett":
+        raise ValueError("Исправьте исходные показатели расчёта")
+    if fixed["fact_type"] != "measurement" or fixed.get("code") != original.get("code"):
+        for key in list(result):
+            if key.startswith("reference_") or key in {"unit_inferred", "qualitative", "calculation"}:
+                result.pop(key)
+    elif "reference_status" in original:
+        from ..extraction.measurements import reference_status
+
+        result["reference_status"] = reference_status(result)
+    if (
+        fixed["fact_type"] == "measurement"
+        and not result.get("qualitative")
+        and not fixed["negated"]
+        and fixed["amount"] is None
+    ):
+        raise ValueError("У числового измерения отсутствует значение")
+    if result.get("qualitative") and (result.get("amount") is not None or result.get("unit")):
+        raise ValueError("Качественное наблюдение не содержит числа и единицы")
     return result

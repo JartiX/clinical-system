@@ -54,11 +54,25 @@ def fact_key(value: dict, document_key: str) -> str:
     }
     if not parts["code"]:
         parts["label"] = value["label"].casefold()
-    for field in ("since", "dose_fraction", "strength", "end_precision", "prior_dose"):
+    for field in (
+        "since",
+        "dose_fraction",
+        "strength",
+        "end_precision",
+        "prior_dose",
+        "reference_text",
+        "reference_unit",
+        "qt_ms",
+        "heart_rate",
+        "unit_inferred",
+        "qualitative",
+    ):
         if value.get(field) is not None:
             parts[field] = value[field]
     if not parts["date"] or parts["precision"] != "day":
         parts["document"] = document_key
+    if "measurement_position" in value:
+        parts.update(document=document_key, measurement_position=value["measurement_position"])
     body = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()
     return "extracted:" + hashlib.sha256(body).hexdigest()
 
@@ -159,6 +173,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
         value["subject"] = "patient"
     if decision.changes:
         value = corrected_value(value, decision.changes)
+    value.pop("model_suggestion", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
         id=uuid.uuid4(),
@@ -338,15 +353,19 @@ def reconcile(
             and (
                 value.get("review_reason") != prior.value.get("review_reason")
                 or value.get("subject") != prior.value.get("subject")
+                or value.get("model_suggestion") != prior.value.get("model_suggestion")
             )
         )
-        if prior and prior.is_current and old_keys == set(new_sources) and not flagged:
+        corrected_input = prior and value.get("calculation") == "bazett" and (
+            bool(prior.value.get("input_corrected")) != bool(value.get("input_corrected"))
+        )
+        if prior and prior.is_current and old_keys == set(new_sources) and not flagged and not corrected_input:
             report["unchanged"] += 1
             continue
         status = "unconfirmed"
         # Решение распространяется на тот же факт при сохранении проверенного источника.
         decision = matching_decision(prior, restored.get(key), returned, new_sources)
-        if decision and decision.confirmation_status != "unconfirmed":
+        if decision and decision.confirmation_status != "unconfirmed" and not corrected_input:
             status = decision.confirmation_status
             value = {**decision.value, "known_at": value.get("known_at")}
         save_version(

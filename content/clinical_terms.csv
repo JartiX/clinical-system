@@ -47,8 +47,39 @@ event,discharge,Выписка из стационара,выпис(?:ан\w*|а
 event,consultation,Консультация,консультаци\w*\s+(?:врача\s+)?(?:психиатр\w*|терапевт\w*|пульмонолог\w*|эндокринолог\w*)|(?:был[аи]?|обратил(?:ся|ась))\s+у?\s*(?:к\s+)?(?:психиатр\w*|терапевт\w*),,,
 event,exacerbation,Обострение,обострени\w*,,,
 event,psychotherapy,Психотерапия,психотерапи\w*|когнитивно[- ]поведенческ\w*\s+терапи\w*|кпт,,,
-measurement,1988-5,С-реактивный белок,срб|cрб|с[-\s]?реактивн\w*\s+бел(?:ок|к\w*)|crp,мг\s*/\s*л|mg\s*/\s*l,мг/л,
-measurement,4548-4,Гликированный гемоглобин,hba\s*1\s*[cс]|нвa\s*1\s*[cс]|гликированн\w*\s+гемоглобин\w*|гликозилированн\w*\s+гемоглобин\w*,%|ммоль\s*/\s*моль|mmol\s*/\s*mol,%,
+measurement,8480-6,Систолическое АД,сад|систолическ\w*\s+(?:ад|давлени\w*)|ад|(?:артериальн\w*\s+)?давлени[ея],мм\s*\.?\s*рт\s*\.?\s*ст|mm\s*hg,мм рт. ст.,systolic
+measurement,8462-4,Диастолическое АД,дад|диастолическ\w*\s+(?:ад|давлени\w*),мм\s*\.?\s*рт\s*\.?\s*ст|mm\s*hg,мм рт. ст.,diastolic
+measurement,8867-4,ЧСС,ч\.?\s*с\.?\s*с|частот[аыу]\s+сердечных\s+сокращений|hr,(?:уд(?:аров|ара)?\.?\s*)?(?:/|в)\s*(?:1\s*)?мин(?:уту)?|bpm,уд/мин,heart_rate
+measurement,local:pulse,Пульс,пульс(?:а)?|ps,(?:уд(?:аров|ара)?\.?\s*)?(?:/|в)\s*(?:1\s*)?мин(?:уту)?|bpm,уд/мин,pulse
+measurement,8634-8,Интервал QT,(?:интервал\w*\s+)?q[-–]?t(?:\s*/\s*q[-–]?t[сc])?,мс(?:ек)?|ms|с(?:ек)?|s,,qt
+measurement,8636-3,Интервал QTc,(?:интервал\w*\s+)?q[-–]?t[сc],мс(?:ек)?|ms|с(?:ек)?|s,,qtc
+measurement,76635-2,Расчётный QTc по Базетту,(?!),,мс,bazett
+measurement,local:ecg_sinus,Синусовый ритм,синусов\w*\s+ритм\w*|ритм\w*\s+синусов\w*,,,ecg
+measurement,local:ecg_extrasystole,Экстрасистолия,(?:наджелудочков\w*\s+|желудочков\w*\s+)?экстрасистол\w*,,,ecg
+measurement,local:ecg_repolarization,Нарушение реполяризации,(?:нарушени\w*|изменени\w*)\s+(?:процесс\w*\s+)?реполяризаци\w*,,,ecg
+measurement,local:ecg_t_wave,Изменения зубца T,изменени\w*\s+зубца\s+[тt]|отрицательн\w*\s+зубец\s+[тt]|з\.\s*[тt]\s*\([-−]\+?\)(?!\w),,,ecg
+measurement,local:ecg_myocardial,Диффузные изменения миокарда,диффузн\w*\s+изменени\w*\s+миокарда|изменени\w*\s+миокарда\s+диффузного\s+характера,,,ecg
+measurement,local:ecg_qt_long,Удлинение интервала QT,удлинени\w*\s+(?:интервала\s+)?q[-–]?t[сc]?|(?:интервал\s+)?q[-–]?t[сc]?\s+удлинен\w*,,,ecg
+measurement,1988-5,С-реактивный белок,срб|cрб|с[-\s]?реактивн\w*\s+бел(?:ок|к\w*)|crp,мг\s*/\s*л|mg\s*/\s*l,мг/л,lab
+measurement,4548-4,Гликированный гемоглобин,hba\s*1\s*[cс]|нвa\s*1\s*[cс]|гликированн\w*\s+гемоглобин\w*|гликозилированн\w*\s+гемоглобин\w*,%|ммоль\s*/\s*моль|mmol\s*/\s*mol,%,lab
+measurement,local:glucose,Глюкоза,глюкоз[аыу](?:\s+крови)?(?:\s+натощак)?|сахар\s+крови|glu,ммоль\s*/\s*л|mmol\s*/\s*l|мг\s*/\s*дл|mg\s*/\s*dl,,lab
+measurement,local:hemoglobin,Гемоглобин,гемоглобин[а]?|hgb|hb,г\s*/\s*д?л|g\s*/\s*d?l,,lab
+measurement,local:leukocytes,Лейкоциты,лейкоцит(?:ы|ов)|wbc,(?:[xх×*]\s*)?10(?:\^?9|⁹)\s*/\s*[лl],,lab
+measurement,local:erythrocytes,Эритроциты,эритроцит(?:ы|ов)|rbc,(?:[xх×*]\s*)?10(?:\^?12|¹²)\s*/\s*[лl],,lab
+measurement,local:platelets,Тромбоциты,тромбоцит(?:ы|ов)|plt,(?:[xх×*]\s*)?10(?:\^?9|⁹)\s*/\s*[лl],,lab
+measurement,local:hematocrit,Гематокрит,гематокрит[а]?|hct,%,,lab
+measurement,local:esr,СОЭ,соэ|скорость\s+оседания\s+эритроцитов,мм\s*/\s*ч(?:ас)?|mm\s*/\s*h,,lab
+measurement,local:tsh,ТТГ,ттг|тиреотропн\w*\s+гормон\w*|tsh,м(?:ме|ед)\s*/\s*л|мк(?:ме|ед)\s*/\s*мл|miu\s*/\s*l,,lab
+measurement,local:ferritin,Ферритин,ферритин[а]?,нг\s*/\s*мл|ng\s*/\s*ml|мкг\s*/\s*л,,lab
+measurement,local:creatinine,Креатинин,креатинин[а]?,мкмоль\s*/\s*л|[uµμ]mol\s*/\s*l|мг\s*/\s*дл|mg\s*/\s*dl,,lab
+measurement,local:urea,Мочевина,мочевин[аы],ммоль\s*/\s*л|mmol\s*/\s*l,,lab
+measurement,local:potassium,Калий,кали[йя],ммоль\s*/\s*л|mmol\s*/\s*l,,lab
+measurement,local:sodium,Натрий,натри[йя],ммоль\s*/\s*л|mmol\s*/\s*l,,lab
+measurement,local:calcium,Кальций,кальци[йя],ммоль\s*/\s*л|mmol\s*/\s*l,,lab
+measurement,local:cholesterol,Общий холестерин,(?:общий\s+)?холестерин[а]?(?:\s+общий)?,ммоль\s*/\s*л|mmol\s*/\s*l|мг\s*/\s*дл|mg\s*/\s*dl,,lab
+measurement,local:alt,АЛТ,ал[а]?т|аланинаминотрансфераз[аы],ед\s*/\s*л|u\s*/\s*l,,lab
+measurement,local:ast,АСТ,ас[а]?т|аспартатаминотрансфераз[аы],ед\s*/\s*л|u\s*/\s*l,,lab
+measurement,local:bilirubin,Общий билирубин,(?:общий\s+)?билирубин[а]?(?:\s+общий)?,мкмоль\s*/\s*л|[uµμ]mol\s*/\s*l,,lab
 measurement,8302-2,Рост,рост,см|м|cm|m,см,height
 measurement,29463-7,Вес,вес|масс[ауеы]\s+тела,кг|kg|г|g,кг,weight
 measurement,39156-5,Индекс массы тела,имт|индекс\w*\s+масс[аыу]\s+тела|bmi,кг\s*/\s*м[²2]|kg\s*/\s*m[²2],кг/м²,bmi

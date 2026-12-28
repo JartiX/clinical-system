@@ -10,6 +10,15 @@ from functools import lru_cache
 
 from ..config import settings
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
+from .measurements import (
+    bazett_results,
+    dated_lab_row,
+    excluded_studies,
+    lab_header,
+    mask_decimal_intervals,
+    observation,
+    study_context,
+)
 
 _TRANSLATION = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё",
@@ -27,7 +36,10 @@ _ICD = re.compile(r"(?<![\w-])[a-zавсекмнортхуф]\d{2}(?:\.\d{1,2})?
 _ATC = re.compile(r"[a-z]\d{2}[a-z]{2}\d{2}")
 _LOINC = re.compile(r"\d{4,5}-\d")
 _BOUNDARY = re.compile(
-    r"[!?;]+|(?<!\bг)(?<!\bтаб)(?<!\bмл)\.(?!\d)|,\s*(?=(?:а|но|зато|однако|затем|потом|через|спустя|"
+    r"[!?;]+|(?<!\bг)(?<!\bтаб)(?<!\bмл)(?<!\bмм)(?<!\bрт)(?<!\bуд)(?<!\bреф)"
+    r"(?<!\bч)(?<!ч\.с)(?<!с\.с)(?<!ч\. с)(?<!с\. с)(?<!\bз)(?<!\bед)(?<!\bизм)(?<!\bст)\.(?!\d)"
+    r"|(?<=\bст)\.(?!\s*,)|,\s*(?=(?:а|но|зато|однако|затем|потом|через|спустя|"
+    r"(?:на\s+)?(?:повторн\w*\s+)?экг|"
     r"у\s+(?:пациент\w*|меня|него|нее)|"
     r"(?:(?:фактически|реально|пациент\w*)\s+)?(?:не\s+)?принима(?:ю|ет|л[аи]?))\b)"
     r"|(?<=\bг)\.(?=\s+(?:сегодня|вчера|назнач\w*|нача\w*|принима\w*|пациент\w*)\b)"
@@ -269,6 +281,8 @@ def _negated(clause: str, hits: list[Match], index: int) -> bool:
     while left > 0 and _LIST.fullmatch(clause[hits[left - 1].end : hits[left].start]):
         left -= 1
     while right + 1 < len(hits) and _LIST.fullmatch(clause[hits[right].end : hits[right + 1].start]):
+        if hit.term.calculation == "ecg" and "," in clause[hits[right].end : hits[right + 1].start]:
+            break
         right += 1
     before = clause[hits[left - 1].end if left else 0 : hits[left].start]
     after = clause[hits[right].end : hits[right + 1].start if right + 1 < len(hits) else len(clause)]
@@ -475,15 +489,23 @@ def _medication_fields(
     return fields, action
 
 
-def _measurement_fields(clause: str, hit: Match, negated: bool, times: list[TimeMention]) -> dict | None:
+def _measurement_fields(
+    clause: str, hit: Match, negated: bool, times: list[TimeMention], right: int
+) -> dict | None:
     term = hit.term
     # В «анализ от 12.03.2025 — 6 мг/л» число дня не является результатом.
     offset = hit.end
     for when in times:
-        if when.start >= offset and re.fullmatch(r"\s*(?:от|за|на)?\s*", clause[offset : when.start]):
+        if when.start >= offset and re.fullmatch(r"[\s:]*((?:от|за|на)\s*)?", clause[offset : when.start]):
             offset = when.end
             break
-    text = clause[offset:]
+    text = clause[offset:right]
+    if term.calculation in {"lab", "qt", "qtc", "heart_rate", "pulse", "systolic", "diastolic", "ecg"}:
+        if term.calculation != "ecg" and (negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-"))):
+            return {"negated": True, "missing": True} if term.calculation == "lab" else None
+        if term.calculation == "heart_rate":
+            text = text.removeprefix(".")
+        return observation(hit, clause, text)
     value = _VALUE.match(text)
     if not value:
         if negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-")):
@@ -514,8 +536,7 @@ def _measurement_fields(clause: str, hit: Match, negated: bool, times: list[Time
 
 def _author(clause: str, fallback: str) -> str:
     return next(
-        (author for author, pattern in _language()["reported_by"].items() if pattern.search(clause)),
-        fallback,
+        (author for author, pattern in _language()["reported_by"].items() if pattern.search(clause)), fallback
     )
 
 
@@ -537,7 +558,13 @@ def subject_of(clause: str, author: str) -> str:
 
 
 def _read_clause(
-    clause: str, start: int, end: int, anchor: date | None, author: str, context: str | None, previous: list[dict]
+    clause: str,
+    start: int,
+    end: int,
+    anchor: date | None,
+    author: str,
+    context: str | None,
+    previous: list[dict],
 ) -> list[dict]:
     rules = _language()
     author = _author(clause, author)
@@ -592,7 +619,8 @@ def _read_clause(
         next(iter(time_sources.values())) if len(time_sources) == 1 and _FORWARD.search(clause) else None
     )
     narrative_anchor = date.fromisoformat(previous_source["date"]) if previous_source else None
-    times = find_time_mentions(clause, anchor, prefer_future=future_plan, narrative_anchor=narrative_anchor)
+    date_text = mask_decimal_intervals(clause) if any(h.term.calculation == "lab" for h in hits) else clause
+    times = find_time_mentions(date_text, anchor, prefer_future=future_plan, narrative_anchor=narrative_anchor)
     if meds and has_titration:
         # В записи «с 1.25 до 2.5 мг» первая дробь похожа на дату без года.
         for dose in _DOSE_RE.finditer(clause):
@@ -626,10 +654,15 @@ def _read_clause(
                 continue
             fields, action = _medication_fields(clause, hit, meds, actions, author, negated, context, times)
         elif term.fact_type == "measurement":
-            value = _measurement_fields(clause, hit, negated, times)
+            if context == "prescription" and term.calculation not in {None, "height", "weight", "bmi"}:
+                continue
+            right = hits[index + 1].start if index + 1 < len(hits) else len(clause)
+            value = _measurement_fields(clause, hit, negated, times, right)
             if value is None:
                 continue
             fields.update(value)
+            if uncertain and "reference_status" in fields:
+                fields["reference_status"] = "unknown"
         elif term.fact_type == "event" and actions:
             pending = any(item.intent == "prescription" for item in actions)
             fields["intent"] = "prescription" if pending else "actual"
@@ -638,6 +671,8 @@ def _read_clause(
                 {"start": quote_start, "end": context_source["end"]},
                 {"start": start, "end": end},
             ]
+        paired = next((name for name in ("diastolic", "qtc") if name in fields), None)
+        second = fields.pop(paired) if paired else None
         facts.append(
             {
                 "fact_type": term.fact_type,
@@ -651,6 +686,9 @@ def _read_clause(
                 **fields,
             }
         )
+        if paired:
+            target = next(t for t in _terms() if t.calculation == paired)
+            facts.append({**facts[-1], "code": target.code, "label": target.label, "amount": second})
     return facts
 
 
@@ -675,7 +713,7 @@ def _bmi_values(entries: list[dict], calculations: dict[str, Term]) -> dict | No
 
 def derive_bmi(facts: list[dict]) -> list[dict]:
     """Рассчитать ИМТ из измерений одного документа и сохранить обе цитаты."""
-    calculations = {term.code: term for term in _terms() if term.calculation}
+    calculations = {term.code: term for term in _terms() if term.calculation in {"height", "weight", "bmi"}}
     bmi = next(term for term in calculations.values() if term.calculation == "bmi")
     measurements = defaultdict(list)
     existing = {
@@ -733,6 +771,35 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
     return derived
 
 
+@lru_cache
+def observation_codes() -> frozenset[str]:
+    # У прежних лабораторных показателей с заданной единицей уже есть ключи и решения врача.
+    return frozenset(
+        t.code
+        for t in _terms()
+        if t.code
+        and (
+            t.calculation
+            in {
+                "heart_rate",
+                "pulse",
+                "systolic",
+                "diastolic",
+                "qt",
+                "qtc",
+                "ecg",
+                "bazett",
+            }
+            or (t.calculation == "lab" and not t.unit)
+        )
+    )
+
+
+def derive_qtc(facts: list[dict]) -> list[dict]:
+    """Рассчитать QTc по Базетту независимо от указанного в заключении QTc."""
+    return bazett_results(facts, {term.calculation: term for term in _terms() if term.calculation})
+
+
 def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     """Найти кандидатов с точными позициями цитат внутри переданного фрагмента."""
     if doc_type in {"informant_interview", "informant_record"}:
@@ -746,20 +813,30 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     drug_question = False
     previous = []
     section = None
-    for source_line in _fold(text).splitlines(keepends=True):
-        line = source_line.strip()
-        line_offset = offset + len(source_line) - len(source_line.lstrip())
+    header = study = None
+    kinds = {t.code: t.calculation for t in _terms() if t.calculation}
+    lines = _fold(text).splitlines(keepends=True)
+    excluded = excluded_studies(lines)
+    for line_index, source_line in enumerate(lines):
+        skip = excluded.get(line_index, 0)
+        usable = source_line[skip:]
+        line = usable.strip()
+        line_offset = offset + skip + len(usable) - len(usable.lstrip())
         offset += len(source_line)
-        if not line:
+        if not line or skip:
             previous = []
             section = None
-            continue
+            header = study = None
+            drug_question = False
+            if not line:
+                continue
         if _DATE_HEADING.match(line):
             doc_date = next(
                 (mention.value for mention in find_time_mentions(line, doc_date) if mention.value), doc_date
             )
             previous = []
             section = None
+            header = study = None
             continue
         author = default_author
         for speaker, pattern in _language()["speakers"].items():
@@ -780,6 +857,29 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
         elif re.match(r"^\s*[а-я][а-я\s-]{1,34}:\s*", line):
             section = None
         context = "reply" if replying else section
+        # Разделитель табличных ячеек заменяем без изменения позиций цитат.
+        if re.match(r"^[^;]{1,60};\s*[<>≤≥]?\d+(?:[.,]\d+)?\s*;[^;]+;\s*[\d<>≤≥]", line):
+            line = line.replace(";", "|")
+        if table := lab_header(line, line_offset):
+            header = table
+            previous = []
+            continue
+        if header and context != "prescription":
+            rows = dated_lab_row(
+                header,
+                _matches(line),
+                line,
+                line_offset,
+                offset,
+                lines[line_index + 1 : line_index + 1 + len(header.dates)],
+                author,
+            )
+            if rows is not None:
+                facts.extend(rows)
+                previous = []
+                continue
+            if not re.fullmatch(r"[<>≤≥]?\s*\d+(?:[.,]\d+)?", line):
+                header = None
         subject = "patient"
         for delimiter in [*_BOUNDARY.finditer(line), None]:
             if (
@@ -791,7 +891,8 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 continue
             limit = (
                 delimiter.end()
-                if delimiter and delimiter[0] in {"?", "!"}
+                if delimiter
+                and (delimiter[0] in {"?", "!"} or line.endswith(("рт. ст.", "рт.ст."), 0, delimiter.end()))
                 else delimiter.start()
                 if delimiter
                 else len(line)
@@ -803,8 +904,10 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 subject = subject_of(clause, _author(clause, author))
             if subject == "other":
                 previous = []
+                study = None
             elif clause:
                 previous = _read_clause(clause, start, start + len(clause), doc_date, author, context, previous)
+                study = study_context(study, clause, start, author, previous, kinds)
                 if subject == "unclear":
                     for fact in previous:
                         fact.update(subject="unclear", review_reason="subject")
@@ -813,4 +916,4 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
             if delimiter and not delimiter[0].startswith(","):
                 subject = "patient"
             cursor = delimiter.end() if delimiter else len(line)
-    return sorted(facts + derive_bmi(facts), key=lambda fact: (fact["start"], fact["end"]))
+    return sorted(facts + derive_bmi(facts) + derive_qtc(facts), key=lambda fact: (fact["start"], fact["end"]))

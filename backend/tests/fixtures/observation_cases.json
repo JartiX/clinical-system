@@ -1,0 +1,176 @@
+[
+  {
+    "id": "exam",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "На приёме АД 124/78 мм рт. ст., пульс 72 уд/мин.",
+    "expected": [
+      {"label":"Систолическое АД","amount":124,"unit":"мм рт. ст.","evidence":"АД 124/78 мм рт. ст.","date":"2025-03-20"},
+      {"label":"Диастолическое АД","amount":78,"unit":"мм рт. ст.","evidence":"АД 124/78 мм рт. ст.","date":"2025-03-20"},
+      {"label":"Пульс","amount":72,"unit":"/мин","evidence":"пульс 72 уд/мин","date":"2025-03-20"}
+    ]
+  },
+  {
+    "id": "home",
+    "date": "2025-03-20",
+    "doc_type": "interview_transcript",
+    "text": "Врач: Что записали дома?\nПациент: 18.03.2025 утром давление было 118 на 76, пульс — 68 в минуту.",
+    "expected": [
+      {"label":"Систолическое АД","amount":118,"unit":"мм рт. ст.","evidence":"давление было 118 на 76","date":"2025-03-18"},
+      {"label":"Диастолическое АД","amount":76,"unit":"мм рт. ст.","evidence":"давление было 118 на 76","date":"2025-03-18"},
+      {"label":"Пульс","amount":68,"unit":"/мин","evidence":"пульс — 68 в минуту","date":"2025-03-18"}
+    ]
+  },
+  {
+    "id": "repeat",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Артериальное давление справа 132 / 84 мм рт. ст. После отдыха АД 126/80 мм рт. ст.",
+    "expected": [
+      {"label":"Систолическое АД","amount":132,"unit":"мм рт. ст.","evidence":"Артериальное давление справа 132 / 84 мм рт. ст.","date":"2025-03-20"},
+      {"label":"Диастолическое АД","amount":84,"unit":"мм рт. ст.","evidence":"Артериальное давление справа 132 / 84 мм рт. ст.","date":"2025-03-20"},
+      {"label":"Систолическое АД","amount":126,"unit":"мм рт. ст.","evidence":"АД 126/80 мм рт. ст.","date":"2025-03-20"},
+      {"label":"Диастолическое АД","amount":80,"unit":"мм рт. ст.","evidence":"АД 126/80 мм рт. ст.","date":"2025-03-20"}
+    ]
+  },
+  {
+    "id": "family",
+    "date": "2025-03-20",
+    "doc_type": "interview_transcript",
+    "text": "Пациент: У отца сегодня АД 150/90, пульс 82. У меня пульс 74 уд/мин, давление не измерял.",
+    "expected": [
+      {"label":"Пульс","amount":74,"unit":"/мин","evidence":"пульс 74 уд/мин","date":"2025-03-20"}
+    ]
+  },
+  {
+    "id": "denial",
+    "date": "2025-03-20",
+    "doc_type": "interview_transcript",
+    "text": "Врач: Пульс 110 уд/мин был?\nПациент: Нет, я не измерял. Таких цифр я не называл.",
+    "expected": []
+  },
+  {
+    "id": "unreliable",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Тонометр неисправен. Показания АД 188/98 и пульс 115 уд/мин признаны недостоверными. Повторного замера нет.",
+    "expected": []
+  },
+  {
+    "id": "plan",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "План на 21.03.2025 — контроль АД и пульса, ЭКГ. В бланке дневника приведён образец заполнения «АД 120/80, пульс 70».",
+    "expected": []
+  },
+  {
+    "id": "ecg_direct",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "ЭКГ от 17.03.2025: синусовый ритм, ЧСС 70/мин, QT 390 мс, QTc 421 мс.",
+    "expected": [
+      {"label":"ЧСС","amount":70,"unit":"/мин","evidence":"ЧСС 70/мин","date":"2025-03-17"},
+      {"label":"QT","amount":390,"unit":"мс","evidence":"QT 390 мс","date":"2025-03-17"},
+      {"label":"QTc","amount":421,"unit":"мс","evidence":"QTc 421 мс","date":"2025-03-17"}
+    ]
+  },
+  {
+    "id": "ecg_calculation",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "ЭКГ: ЧСС 75 уд/мин, интервал QT 380 мс.",
+    "expected": [
+      {"label":"ЧСС","amount":75,"unit":"/мин","evidence":"ЧСС 75 уд/мин","date":"2025-03-20"},
+      {"label":"QT","amount":380,"unit":"мс","evidence":"интервал QT 380 мс","date":"2025-03-20"},
+      {"label":"QTc","amount":425,"unit":"мс","evidence":"ЧСС 75 уд/мин, интервал QT 380 мс","date":"2025-03-20","derived":true}
+    ]
+  },
+  {
+    "id": "ecg_seconds",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "ЭКГ. Частота сердечных сокращений — 80 в минуту. QT = 0,36 с.",
+    "expected": [
+      {"label":"ЧСС","amount":80,"unit":"/мин","evidence":"Частота сердечных сокращений — 80 в минуту","date":"2025-03-20"},
+      {"label":"QT","amount":360,"unit":"мс","evidence":"QT = 0,36 с","date":"2025-03-20"},
+      {"label":"QTc","amount":416,"unit":"мс","evidence":"Частота сердечных сокращений — 80 в минуту. QT = 0,36 с","date":"2025-03-20","derived":true}
+    ]
+  },
+  {
+    "id": "separate_ecgs",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "ЭКГ от 12.03.2025: QT 384 мс. На ЭКГ от 19.03.2025 указана только ЧСС 76 уд/мин.",
+    "expected": [
+      {"label":"QT","amount":384,"unit":"мс","evidence":"QT 384 мс","date":"2025-03-12"},
+      {"label":"ЧСС","amount":76,"unit":"/мин","evidence":"ЧСС 76 уд/мин","date":"2025-03-19"}
+    ]
+  },
+  {
+    "id": "ecg_pair",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "ЭКГ, автоматическое заключение\nЧСС | 65 | уд/мин\nQT/QTc | 400/416 | мс",
+    "expected": [
+      {"label":"ЧСС","amount":65,"unit":"/мин","evidence":"ЧСС | 65 | уд/мин","date":"2025-03-20"},
+      {"label":"QT","amount":400,"unit":"мс","evidence":"QT/QTc | 400/416 | мс","date":"2025-03-20"},
+      {"label":"QTc","amount":416,"unit":"мс","evidence":"QT/QTc | 400/416 | мс","date":"2025-03-20"}
+    ]
+  },
+  {
+    "id": "blood_count",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Общий анализ крови от 14.03.2025\nПоказатель | Результат | Ед. | Референс\nГемоглобин | 116 | г/л | 120–150\nЛейкоциты | 6,4 | 10⁹/л | 4,0–9,0\nТромбоциты | 415 | 10⁹/л | 150–400",
+    "expected": [
+      {"label":"Гемоглобин","amount":116,"unit":"г/л","evidence":"Гемоглобин | 116 | г/л | 120–150","date":"2025-03-14","reference_status":"below"},
+      {"label":"Лейкоциты","amount":6.4,"unit":"10⁹/л","evidence":"Лейкоциты | 6,4 | 10⁹/л | 4,0–9,0","date":"2025-03-14","reference_status":"within"},
+      {"label":"Тромбоциты","amount":415,"unit":"10⁹/л","evidence":"Тромбоциты | 415 | 10⁹/л | 150–400","date":"2025-03-14","reference_status":"above"}
+    ]
+  },
+  {
+    "id": "chemistry",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Глюкоза натощак 5,6 ммоль/л (3,9–5,6). Креатинин — 93 мкмоль/л (референс 45–90).",
+    "expected": [
+      {"label":"Глюкоза","amount":5.6,"unit":"ммоль/л","evidence":"Глюкоза натощак 5,6 ммоль/л (3,9–5,6)","date":"2025-03-20","reference_status":"within"},
+      {"label":"Креатинин","amount":93,"unit":"мкмоль/л","evidence":"Креатинин — 93 мкмоль/л (референс 45–90)","date":"2025-03-20","reference_status":"above"}
+    ]
+  },
+  {
+    "id": "electrolytes",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Биохимия крови\nКалий\t3.3\tммоль/л\t3.5-5.1\nНатрий\t136\tммоль/л\t136-145",
+    "expected": [
+      {"label":"Калий","amount":3.3,"unit":"ммоль/л","evidence":"Калий\t3.3\tммоль/л\t3.5-5.1","date":"2025-03-20","reference_status":"below"},
+      {"label":"Натрий","amount":136,"unit":"ммоль/л","evidence":"Натрий\t136\tммоль/л\t136-145","date":"2025-03-20","reference_status":"within"}
+    ]
+  },
+  {
+    "id": "reported_lab",
+    "date": "2025-03-20",
+    "doc_type": "interview_transcript",
+    "text": "Пациент: Читаю из бланка за 16.03.2025. ТТГ 2,1 мМЕ/л, норма от 0,4 до 4,0.",
+    "expected": [
+      {"label":"ТТГ","amount":2.1,"unit":"мМЕ/л","evidence":"ТТГ 2,1 мМЕ/л, норма от 0,4 до 4,0","date":"2025-03-16","reference_status":"within"}
+    ]
+  },
+  {
+    "id": "missing_result",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "Глюкоза — результат отсутствует (референс 3,9–5,6 ммоль/л). Гемоглобин не определялся.",
+    "expected": []
+  },
+  {
+    "id": "amended",
+    "date": "2025-03-20",
+    "doc_type": "specialist_consultation",
+    "text": "В бланке опечатка, результат «гемоглобин 102 г/л» аннулирован. Исправлено: гемоглобин 132 г/л (120–150).",
+    "expected": [
+      {"label":"Гемоглобин","amount":132,"unit":"г/л","evidence":"гемоглобин 132 г/л (120–150)","date":"2025-03-20","reference_status":"within"}
+    ]
+  }
+]

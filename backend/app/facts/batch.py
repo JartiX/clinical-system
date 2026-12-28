@@ -52,6 +52,11 @@ def eligible(view: dict) -> set[str]:
         and item["source_method"] == "rules"
         and item.get("subject", "patient") == "patient"
         and item["id"] not in conflicts
+        and not item.get("comparisons")
+        and item.get("reference_status") not in {"above", "below"}
+        and not (item.get("reference_text") and item.get("reference_status")=="unknown")
+        and not item.get("unit_inferred")
+        and not (item["fact_type"] == "measurement" and not item.get("unit"))
         and not any(
             item.get(flag)
             for flag in (
