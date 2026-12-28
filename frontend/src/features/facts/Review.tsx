@@ -7,10 +7,11 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useUser } from "../access/session";
+import { RelatedHypotheses } from "../hypotheses/RelatedHypotheses";
 import { formatDate } from "../../lib/format";
 import {
   actions, authors, colors, factDate, methods, statuses, summary, types, useVersions,
-  type Decision, type Fact, type Fields, type useFacts,
+  type Decision, type Fact, type Fields, type useFacts, type Draft,
 } from "./facts";
 
 export function Flags({ fact }: { fact: Fact }) {
@@ -26,7 +27,7 @@ export function Flags({ fact }: { fact: Fact }) {
   );
 }
 
-export function Evidence({ fact, code }: { fact: Fact; code: string }) {
+export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code: string; showRelated?: boolean }) {
   return (
     <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
       <Group gap="xs">
@@ -62,6 +63,12 @@ export function Evidence({ fact, code }: { fact: Fact; code: string }) {
       {!fact.sources.length && <Text size="sm" c="dimmed">Нет цитаты из документа</Text>}
       {fact.reviewer && <Text size="sm">Проверил: {fact.reviewer}</Text>}
       {fact.review_note && <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{fact.review_note}</Text>}
+      {showRelated && <>
+        {!fact.review_reason && fact.status!=="rejected" && <Anchor size="sm" component={Link} to={`/patients/${enc(code)}/timeline?fact=${enc(fact.id)}`}>
+          Показать на ленте
+        </Anchor>}
+        <RelatedHypotheses code={code} factId={fact.id} verified={["confirmed","corrected"].includes(fact.status)} />
+      </>}
     </Stack>
   );
 }
@@ -72,7 +79,7 @@ function Versions({ fact, code }: { fact: Fact; code: string }) {
   if (error) return <Text c="red">{error.message}</Text>;
   return data?.filter((v) => v.id !== fact.id).map((v) => (
     <Paper key={v.id} bg="var(--mantine-color-default-hover)" p="sm">
-      <Evidence fact={v} code={code} />
+      <Evidence fact={v} code={code} showRelated={false} />
     </Paper>
   ));
 }
@@ -165,16 +172,18 @@ interface Props {
   fact: Fact;
   review: ReturnType<typeof useFacts>["review"];
   saved: (id: string) => void;
+  draft?: Draft;
+  saveDraft: (draft?: Draft) => void;
 }
 
-export function Review({ code, fact, review, saved }: Props) {
+export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
   const user = useUser();
   const [versions, setVersions] = useState(false);
-  const [decision, setDecision] = useState<Decision | undefined>();
-  const [note, setNote] = useState("");
+  const [decision, setDecision] = useState<Decision | undefined>(draft?.status);
+  const [note, setNote] = useState(draft?.note ?? "");
   const [verified, setVerified] = useState(false);
   const needsContext = !!fact.review_reason && decision !== "rejected";
-  const [changes, setChanges] = useState<Partial<Fields>>({});
+  const [changes, setChanges] = useState<Partial<Fields>>(draft?.changes ?? {});
   const changed = Object.entries(changes).some(([k, v]) => v !== fact[k as keyof Fields]);
   const choose = (value?: Decision) => {
     review.reset();
@@ -202,13 +211,16 @@ export function Review({ code, fact, review, saved }: Props) {
       ) : (
         <form onSubmit={(e) => {
           e.preventDefault();
+          if (review.isPending) return;
           review.mutate({
             id: fact.id, status: decision, note: note.trim() || undefined,
             verified_context: needsContext && verified,
             changes: decision === "corrected" ? changes : undefined,
           }, { onSuccess: ({ id }) => saved(id) });
         }}>
+          <fieldset disabled={review.isPending} inert={review.isPending} style={{padding:0, minWidth:0, border:0}}>
           <Stack gap="sm">
+            {draft && <Alert color="blue">Черновик. Решение ещё не применено.</Alert>}
             {decision === "corrected" && <Correction fact={{ ...fact, ...changes }}
               update={(patch) => setChanges((prev) => ({ ...prev, ...patch }))} />}
             <Text size="sm">Проверяет: {user.login}</Text>
@@ -223,9 +235,18 @@ export function Review({ code, fact, review, saved }: Props) {
                   (!changed || !(changes.label ?? fact.label).trim()))}>
                 {{ confirmed: "Принять факт", corrected: "Сохранить правку", rejected: "Отклонить факт" }[decision]}
               </Button>
-              <Button variant="default" disabled={review.isPending} onClick={() => choose()}>Отмена</Button>
+              <Button variant="light" disabled={review.isPending || !Number.isFinite(changes.amount ?? 0)}
+                onClick={() => saveDraft({ id: fact.id, version: fact.version, status: decision, changes, note })}>
+                Сохранить черновик
+              </Button>
+              <Button variant="default" disabled={review.isPending} onClick={() => {
+                if (draft) saveDraft();
+                choose();
+              }}>{draft ? "Удалить черновик" : "Отмена"}</Button>
             </Group>
+            <Text size="xs" c="dimmed">Черновик доступен в этой вкладке до перезагрузки или выхода из системы.</Text>
           </Stack>
+          </fieldset>
         </form>
       )}
     </Stack>

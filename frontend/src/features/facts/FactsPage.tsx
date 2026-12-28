@@ -4,12 +4,14 @@ import {
 } from "@mantine/core";
 import { IconChevronRight, IconSearch, IconTextScan2 } from "@tabler/icons-react";
 import { useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUpload } from "../upload/UploadContext";
 import { colors, periodLabel, runSummary, factDate, methods, statuses, summary, types, useFacts, type Fact, type Overview } from "./facts";
 import { Review, Flags } from "./Review";
+import { ReviewTools } from "./ReviewTools";
+import { useDrafts } from "./facts";
 import styles from "./FactsPage.module.css";
 
 export function FactsPage() {
@@ -22,7 +24,14 @@ function Workspace({ code }: { code: string }) {
   const mobile = useIsMobile();
   const upload = useUpload();
   const [model, setModel] = useState(false);
-  const [selected, setSelected] = useState<string>();
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("fact");
+  const setSelected = (id?: string) => setParams((prev) => {
+    if (id) prev.set("fact", id);
+    else prev.delete("fact");
+    return prev;
+  }, { replace: true });
+  const drafts = useDrafts(code);
   const [tab, setTab] = useState<string | null>("facts");
   const [queue, setQueue] = useState<string[]>([]);
   const data = overview.data;
@@ -72,6 +81,11 @@ function Workspace({ code }: { code: string }) {
         )}
       </Group>
       {extract.error && <Alert color="red">{extract.error.message}</Alert>}
+      {selected && !fact && !review.isPending && !overview.isFetching && (
+        <Alert color="orange" withCloseButton onClose={() => setSelected()}>
+          Эта версия факта больше не доступна. Выберите актуальную запись в списке.
+        </Alert>
+      )}
       {busy ? (
         <Group role="status" gap="xs">
           <Loader size="sm" />
@@ -113,7 +127,7 @@ function Workspace({ code }: { code: string }) {
             ))}
           </Tabs.List>
           <Tabs.Panel value="facts">
-            <Queue facts={facts} show={show} disabled={busy} />
+            <Queue code={code} drafts={drafts} facts={facts} show={show} disabled={busy} />
           </Tabs.Panel>
           <Tabs.Panel value="courses">
             <Stack gap="xs">
@@ -174,7 +188,13 @@ function Workspace({ code }: { code: string }) {
               </Group>
             )}
             <Review key={fact.id + ":" + fact.version} fact={fact} code={code} review={review}
+              draft={drafts.data[fact.id]}
+              saveDraft={(item) => {
+                drafts.update(item ? [item] : [], [fact.id]);
+                if (item) setSelected();
+              }}
               saved={(id) => {
+                drafts.update([], [fact.id]);
                 setQueue(queue.map((item) => item === fact.id ? id : item));
                 setSelected(id);
               }} />
@@ -187,7 +207,8 @@ function Workspace({ code }: { code: string }) {
 
 const initial = { q: "", status: "", type: "", method: "" };
 const pageSize = 20;
-function Queue({ facts, show, disabled }: {
+function Queue({ code, drafts, facts, show, disabled }: {
+  code: string; drafts: ReturnType<typeof useDrafts>;
   facts: Overview["facts"]; show: (id: string, ids: string[]) => void; disabled: boolean;
 }) {
   const [filters, setFilters] = useState(initial);
@@ -199,7 +220,7 @@ function Queue({ facts, show, disabled }: {
   };
   const q = nameKey(filters.q);
   const rows = facts.filter((f: Fact) =>
-    (!filters.status || (filters.status === "context"
+    (!filters.status || (filters.status === "draft" ? drafts.data[f.id] : filters.status === "context"
       ? f.status === "unconfirmed" && f.review_reason
       : filters.status === f.status)) &&
     (!filters.type || filters.type === f.fact_type) &&
@@ -208,17 +229,19 @@ function Queue({ facts, show, disabled }: {
   );
   const counts = new Map<string, number>();
   for (const f of facts) {
+    if (drafts.data[f.id]) counts.set("draft", (counts.get("draft") ?? 0) + 1);
     counts.set(f.status, (counts.get(f.status) ?? 0) + 1);
     if (f.review_reason && f.status === "unconfirmed") counts.set("context", (counts.get("context") ?? 0) + 1);
   }
   const pages = Math.ceil(rows.length / pageSize);
   const current = Math.max(1, Math.min(page, pages));
+  const visible = rows.slice((current - 1) * pageSize, current * pageSize);
   return (
     <Stack gap="sm">
       {(counts.size > 1 || filters.status) && <Group gap={6}>
         <Button size="xs" variant={!filters.status ? "filled" : "default"}
           onClick={() => change({ status: "" })}>Все · {facts.length}</Button>
-        {Object.entries({ ...statuses, context: "Сверить контекст" }).filter(([s]) => counts.has(s) || s === filters.status).map(([status, title]) => (
+        {Object.entries({ ...statuses, context: "Сверить контекст", draft: "Черновики" }).filter(([s]) => counts.has(s) || s === filters.status).map(([status, title]) => (
           <Button size="xs" key={status} variant={filters.status === status ? "filled" : "default"}
             onClick={() => change({ status })}>{title} · {counts.get(status) ?? 0}</Button>
         ))}
@@ -233,6 +256,8 @@ function Queue({ facts, show, disabled }: {
           data={Object.entries(methods).map(([value, label]) => ({ value, label }))}
           onChange={(value) => change({ method: value ?? "" })} />
       </SimpleGrid>
+      <ReviewTools code={code} facts={facts} visible={visible} drafts={drafts} disabled={disabled}
+        showDrafts={() => change({ ...initial, status: "draft" })} />
       {Object.values(filters).some(Boolean) && (
         <Group justify="space-between">
           <Text size="sm">Найдено: {rows.length}</Text>
@@ -242,7 +267,7 @@ function Queue({ facts, show, disabled }: {
       {!rows.length && <Text c="dimmed" ta="center" py="xl">По этим условиям фактов не найдено</Text>}
       {!!rows.length && (
         <Paper withBorder ref={list} style={{ scrollMarginTop: 72 }}>
-          {rows.slice((current - 1) * pageSize, current * pageSize).map((f) => (
+          {visible.map((f) => (
             <UnstyledButton key={f.id} className={styles.row} disabled={disabled}
               onClick={() => show(f.id, rows.map((item) => item.id))}>
               <span className={styles.info}>
@@ -252,6 +277,7 @@ function Queue({ facts, show, disabled }: {
                 <Text fw={600} component="span">{f.label}</Text>
                 {summary(f) && <Text size="sm" component="span">{summary(f)}</Text>}
                 <Flags fact={f} />
+                {drafts.data[f.id] && <Text component="span" size="xs" c="blue" fw={600}>Есть черновик</Text>}
               </span>
               <span className={styles.quote}>
                 {f.sources[0]?.quote ? "«" + f.sources[0].quote + "»" : "Без цитаты"}

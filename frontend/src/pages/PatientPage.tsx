@@ -9,16 +9,21 @@ import {
   IconFileText,
   IconHistory,
   IconShieldCheck,
+  IconTimeline,
+  IconBulb,
 } from "@tabler/icons-react";
 import { useState } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { usePatients, validatePatient } from "../api/queries";
 import { dataClassLabel } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
+import { useMatches } from "@mantine/core";
 
 const TABS = [
   { value: "documents", label: "Документы", icon: IconFileText },
   { value: "facts", label: "Факты", icon: IconChecklist },
+  { value: "timeline", label: "Лента", icon: IconTimeline },
+  { value: "hypotheses", label: "Гипотезы", icon: IconBulb },
   { value: "measurements", label: "Опросники", icon: IconClipboardList },
   { value: "files", label: "Файлы", icon: IconFiles },
   { value: "history", label: "История", icon: IconHistory },
@@ -31,11 +36,12 @@ export function PatientPage() {
   const { data: patients } = usePatients();
   const patient = patients?.find((p) => p.code === code);
   const mobile = useIsMobile();
+  const narrow = useMatches({ base: true, lg: false });
   const [checking, setChecking] = useState(false);
 
   const base = `/patients/${encodeURIComponent(code)}`;
   const exportUrl = `/api/patients/${encodeURIComponent(code)}/export.ttl`;
-  const tab = TABS.find((t) => pathname.startsWith(`${base}/${t.value}`))?.value ?? "documents";
+  const tab = TABS.find((t) => pathname.split("/")[3] === t.value)?.value ?? "documents";
 
   const checkShacl = async () => {
     setChecking(true);
@@ -107,14 +113,14 @@ export function PatientPage() {
       </Group>
 
       <Tabs value={tab} onChange={(v) => v && navigate(`${base}/${v}`)}>
-        <Tabs.List grow>
+        <Tabs.List grow style={narrow ? { display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" } : undefined}>
           {TABS.map((t) => (
             <Tabs.Tab
               key={t.value}
               value={t.value}
-              leftSection={mobile ? undefined : <t.icon size={16} />}
+              leftSection={narrow ? undefined : <t.icon size={16} />}
               px={{ base: 2, sm: 5, md: "sm" }}
-              fz={{ base: "xs", sm: "sm" }}
+              fz={{ base: "xs", sm: "sm" }} style={{ minWidth: 0 }}
             >
               {t.label}
             </Tabs.Tab>

@@ -6,11 +6,15 @@ import type { Activity, ActivityKind, VocabularyEntry } from "../../api/types";
 import { formatDate, formatDateTime } from "../../lib/format";
 import { useIsCompact } from "../../lib/useIsMobile";
 import { statuses, runSummary } from "../facts/facts";
+import { statusLabels, type Status } from "../hypotheses/board";
 
 const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   ingest: { label: "приём файлов", color: "indigo" },
   extraction: { label: "извлечение фактов", color: "blue" },
   fact_review: { label: "проверка факта", color: "teal" },
+  measurement_review: { label: "проверка опросника", color: "teal" },
+  hypothesis: { label: "гипотеза", color: "indigo" },
+  suggestion: { label: "поиск гипотез", color: "grape" },
   manual_edit: { label: "правка", color: "grape" },
   retract: { label: "отзыв файла", color: "orange" },
   restore: { label: "возврат файла", color: "teal" },
@@ -26,8 +30,13 @@ const FIELD_KINDS: Record<string, string> = { doc_type: "document_type", special
 
 function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
   switch (a.kind) {
+    case "hypothesis":
+      return (statusLabels[a.report?.status as Status] ?? "Сохранено") + " · версия " + a.report?.version;
+    case "suggestion":
+      return a.status === "failed" ? "Не удалось получить предложения" : "Предложений на проверку: " + (a.report?.count ?? 0);
     case "extraction":
       return runSummary(a.status, a.report);
+    case "measurement_review":
     case "fact_review": {
       const report = a.report ?? {};
       const decision = statuses[report.status as keyof typeof statuses] ?? "Проверено";

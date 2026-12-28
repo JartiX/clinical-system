@@ -1,0 +1,76 @@
+import { useQuery } from "@tanstack/react-query";
+import { enc, http } from "../../api/client";
+
+export const statusLabels = {
+  proposed: "На рассмотрении",
+  needs_data: "Нужны данные",
+  accepted: "Принята",
+  rejected: "Отклонена",
+};
+export type Status = keyof typeof statusLabels;
+export type Decision = {
+  title: string;
+  description: string;
+  status: Status;
+  origin: "clinician" | "model";
+  pro: string[];
+  contra: string[];
+  guideline_ids: string[];
+  missing: string;
+  next_step: string;
+  rationale: string;
+};
+export type Revision = Decision & { version: number; author: string; updated_at: string };
+export type Hypothesis = Revision & {
+  id: string;
+  needs_review: boolean;
+  stale_fact_ids: string[];
+  stale_guideline_ids: string[];
+  stale_facts: { id: string; label: string; date: string | null }[];
+  history: Revision[];
+};
+export type Guideline = {
+  id: string;
+  guideline_id: string;
+  item_id: string;
+  title: string;
+  version: string;
+  source_file: string;
+  section_no: string;
+  section: string;
+  page: number;
+  uur: string;
+  udd: number;
+  text: string;
+  comment: string;
+  is_current: boolean;
+  continues?: string | null;
+};
+export const initialDecision = (): Decision => ({
+  title: "",
+  description: "",
+  status: "proposed",
+  origin: "clinician",
+  pro: [],
+  contra: [],
+  guideline_ids: [],
+  missing: "",
+  next_step: "",
+  rationale: "",
+});
+export function values(record: Decision): Decision {
+  return Object.fromEntries(Object.keys(initialDecision()).map((k) => [k, record[k as keyof Decision]])) as Decision;
+}
+export const endpoint = (code: string) => "/api/patients/" + enc(code) + "/hypotheses";
+export const useBoard = (code: string) =>
+  useQuery({
+    queryKey: ["patient", code, "hypotheses"],
+    queryFn: () => http.get<Hypothesis[]>(endpoint(code)),
+    refetchOnWindowFocus: true,
+  });
+export const useGuidelines = () =>
+  useQuery({
+    queryKey: ["guidelines"],
+    queryFn: () => http.get<Guideline[]>("/api/guidelines?include_archived=true"),
+  });
+export const term = (s: string) => s.toLowerCase().replace(/ё/g, "е").trim();

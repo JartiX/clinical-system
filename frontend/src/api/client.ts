@@ -45,6 +45,7 @@ async function request<T>(url: string, method: string, data?: unknown): Promise<
 export const http = {
   get: <T>(url: string) => request<T>(url, "GET"),
   post: <T>(url: string, body?: unknown) => request<T>(url, "POST", body),
+  put: <T>(url: string, body: unknown) => request<T>(url, "PUT", body),
   patch: <T>(url: string, body: unknown) => request<T>(url, "PATCH", body),
   postForm: <T>(url: string, form: FormData) => request<T>(url, "POST", form),
 };

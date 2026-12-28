@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
 import { formatDate, plural } from "../../lib/format";
 
@@ -41,6 +41,7 @@ export interface Fields {
 }
 
 export interface Fact extends Fields {
+  batch_eligible?: boolean;
   review_reason?: "subject" | "meaning";
   subject?: "patient" | "other" | "unclear";
   id: string;
@@ -55,9 +56,35 @@ export interface Fact extends Fields {
   end_precision?: string | null;
   derived?: boolean;
   sources: {
-    doc_id: string; title: string; doc_date: string | null;
+    doc_id: string; fragment_id: string; title: string; doc_date: string | null;
     quote: string; before: string; after: string; start: number; end: number;
   }[];
+}
+
+export interface Draft {
+  id: string;
+  version: number;
+  status: Decision;
+  changes: Partial<Fields>;
+  note?: string;
+}
+
+export function useDrafts(code: string) {
+  const client = useQueryClient();
+  // Кэш принадлежит вкладке и уничтожается вместе с документом при выходе из сеанса.
+  const queryKey = ["factDrafts", code];
+  const { data = {} } = useQuery<Record<string, Draft>>({
+    queryKey, queryFn: skipToken, gcTime: Infinity,
+  });
+  const update = (add: Draft[], remove: string[] = []) => {
+    client.setQueryData<Record<string, Draft>>(queryKey, (prev) => {
+      const next = { ...prev };
+      for (const id of remove) delete next[id];
+      for (const item of add) next[item.id] = item;
+      return next;
+    });
+  };
+  return { data, update };
 }
 
 interface Period {
@@ -127,7 +154,8 @@ export function summary(f: Fact) {
     f.action && actions[f.action], f.dose, f.frequency,
     f.duration_days && plural(f.duration_days, "день", "дня", "дней"),
     f.missing ? "Значение отсутствует" : f.amount != null &&
-      [f.comparator, String(f.amount).replace(".", ","), f.unit].filter(Boolean).join(" "),
+      [f.comparator, f.unit==="балл" && Number.isInteger(f.amount)
+        ? plural(f.amount,"балл","балла","баллов") : [String(f.amount).replace(".", ","), f.unit].filter(Boolean).join(" ")].filter(Boolean).join(" "),
     f.derived && "Расчётное значение",
   ].filter(Boolean).join(" · ");
 }
@@ -157,6 +185,8 @@ export function useFacts(code: string) {
   useEffect(() => {
     if (wasQueued.current && queued === false) {
       void client.invalidateQueries({ queryKey: ["patient", code, "history"] });
+      void client.invalidateQueries({ queryKey: ["patient", code, "hypotheses"] });
+      void client.invalidateQueries({ queryKey: ["patient", code, "facts", "verified"] });
     }
     wasQueued.current = !!queued;
   }, [client, code, queued]);

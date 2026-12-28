@@ -73,12 +73,16 @@ export interface MeasurementItem {
 
 export interface Measurement {
   id: string;
+  version: number;
+  can_confirm: boolean;
   code: string;
   date: string | null;
   epistemic_status: string;
   confirmation_status: string;
   value: {
     instrument: string;
+    reviewer?: string;
+    review_note?: string | null;
     instrument_name: string;
     total: number | null;
     complete: boolean;
@@ -86,7 +90,7 @@ export interface Measurement {
     issues: string[];
     items: MeasurementItem[];
   };
-  sources: { fragment_id: string; document_id: string }[];
+  sources: { fragment_id: string; document_id: string; quote_start: number; quote_end: number }[];
 }
 
 export interface VocabularyEntry {
@@ -158,7 +162,7 @@ export interface SourceFileRow {
   facts_current: number;
 }
 
-export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review";
+export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review" | "measurement_review" | "hypothesis" | "suggestion";
 
 export interface Activity {
   report: Record<string, unknown> | null;

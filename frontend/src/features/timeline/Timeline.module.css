@@ -1,0 +1,192 @@
+.chart {
+  --side: 230px;
+  --inset: 42px;
+  --surface: var(--mantine-color-body);
+  --line: var(--mantine-color-default-border);
+  --ink: var(--mantine-color-indigo-text);
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-md);
+  position: relative;
+  min-width: 0;
+  background: var(--surface);
+}
+.row,
+.axis {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr);
+  align-items: center;
+}
+.label {
+  min-width: 0;
+  padding: 6px 12px;
+}
+.axis {
+  height: 36px;
+  position: sticky;
+  top: 56px;
+  z-index: 3;
+  background: var(--surface);
+  border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.axis span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+.grid {
+  position: absolute;
+  top: 36px;
+  bottom: 0;
+  left: calc(var(--side) + var(--inset));
+  right: var(--inset);
+  pointer-events: none;
+}
+.grid i {
+  position: absolute;
+  height: 100%;
+  border-left: 1px dashed var(--line);
+}
+.lane summary,
+.undated summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--mantine-font-size-sm);
+}
+.lane summary {
+  position: relative;
+  padding: 7px 12px;
+  background: var(--mantine-color-default-hover);
+}
+.lane summary:hover,
+.item:hover {
+  background: var(--mantine-primary-color-light);
+}
+.lane + .lane,
+.row + .row,
+.legend,
+.item + .item {
+  border-top: 1px solid var(--line, var(--mantine-color-default-border));
+}
+.plot {
+  position: relative;
+  margin: 0 var(--inset);
+}
+.trend {
+  color: var(--ink);
+  overflow: visible;
+}
+.marker {
+  position: absolute;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 34px;
+  min-width: 34px;
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  border: 0;
+  transform: translate(-50%, -50%);
+  background: transparent;
+}
+.marker[data-band="true"] {
+  transform: translateY(-50%);
+  min-width: 0;
+}
+.marker span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 100px;
+  border: 2px solid var(--ink);
+  height: 14px;
+  width: 14px;
+  background: var(--ink);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 650;
+  color: var(--surface);
+}
+.marker[data-band="true"] span {
+  width: 100%;
+  min-width: 14px;
+}
+.marker[data-document="true"] span {
+  border-radius: 3px;
+  --ink: var(--mantine-color-gray-text);
+}
+.marker[data-label="true"] span {
+  width: max-content;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 4px;
+}
+.marker[data-band="true"][data-label="true"] span {
+  width: 100%;
+}
+.marker[data-pending="true"] span {
+  background-color: var(--surface);
+  color: var(--ink);
+}
+.marker[data-estimated="true"] span {
+  background-image: repeating-linear-gradient(120deg, transparent 0 3px, currentColor 3px 4px);
+}
+.marker[data-focus="true"] span,
+.item[data-focus="true"] {
+  outline: 3px solid var(--mantine-color-orange-6);
+  outline-offset: 2px;
+}
+.marker:hover span,
+.marker:focus-visible span {
+  box-shadow: 0 0 0 5px var(--mantine-primary-color-light);
+}
+.legend {
+  position: relative;
+  color: var(--mantine-color-dimmed);
+  background: var(--surface);
+  border-radius: var(--mantine-radius-md);
+}
+.item {
+  padding: 10px;
+  text-align: left;
+  min-width: 0;
+  width: 100%;
+}
+.focusBar {
+  background: var(--mantine-color-orange-light);
+  padding: 8px 12px;
+  border-radius: var(--mantine-radius-md);
+}
+@media (max-width: 75em) {
+  .chart {
+    --side: 176px;
+  }
+}
+@media (max-width: 62em) {
+  .chart {
+    --side: 0px;
+  }
+  .row,
+  .axis {
+    display: block;
+  }
+  .axis .label,
+  .grid {
+    display: none;
+  }
+  .axis {
+    padding-top: 18px;
+  }
+  .label {
+    padding-bottom: 0;
+  }
+  .row .plot {
+    background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+  }
+  .plot:has(svg) {
+    background: none;
+  }
+}

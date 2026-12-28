@@ -1,27 +1,39 @@
 import { Anchor, Badge, Box, Button, Group, Paper, Stack, Text, Title } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { enc } from "../../api/client";
 import type { Measurement } from "../../api/types";
 import { formatDate } from "../../lib/format";
+import { colors, statuses } from "../facts/facts";
+import { RelatedHypotheses } from "../hypotheses/RelatedHypotheses";
+import { MeasurementReview } from "./MeasurementReview";
 import classes from "./MeasurementCard.module.css";
 
 // длинные опросники показываются свёрнутыми, чтобы страница не растягивалась на десяток экранов
 const COLLAPSED_ITEMS = 10;
 
-export function MeasurementCard({ m, code }: { m: Measurement; code: string }) {
+export function MeasurementCard({ m, code, focused, onTimeline }: {
+  m: Measurement; code: string; focused?: boolean; onTimeline?: boolean;
+}) {
   const v = m.value;
+  const base = "/patients/" + enc(code);
+  const status = m.confirmation_status as keyof typeof statuses;
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focused) ref.current?.scrollIntoView({ block: "start" });
+  }, [focused]);
   const source = m.sources[0];
   const long = v.items.length > COLLAPSED_ITEMS + 5;
   const [expanded, setExpanded] = useState(false);
   const items = long && !expanded ? v.items.slice(0, COLLAPSED_ITEMS) : v.items;
   return (
-    <Paper withBorder p={{ base: "sm", sm: "md" }}>
+    <Paper withBorder p={{ base: "sm", sm: "md" }} ref={ref} className={classes.card} data-focused={focused}>
       <Stack gap="xs">
         <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
           <Stack gap={0} style={{ minWidth: 0 }}>
             <Title order={4}>{v.instrument_name}</Title>
             <Text size="sm" c="dimmed">
-              {formatDate(m.date)} · измерено · пунктов {v.items.length}
+              {m.date ? formatDate(m.date) : "Без даты"} · пунктов {v.items.length}
             </Text>
           </Stack>
           <Stack gap={0} align="flex-end">
@@ -34,15 +46,12 @@ export function MeasurementCard({ m, code }: { m: Measurement; code: string }) {
           </Stack>
         </Group>
 
-        {v.issues.length > 0 && (
-          <Group gap={6}>
-            {v.issues.map((i) => (
-              <Badge key={i} color="orange" variant="light" tt="none" h="auto" py={2} style={{ whiteSpace: "normal" }}>
-                {i}
-              </Badge>
-            ))}
-          </Group>
-        )}
+        <Group gap="xs">
+          <Badge color={colors[status]} variant="light">{statuses[status]}</Badge>
+          <Text size="xs" c="dimmed" miw={0}>Версия {m.version}{v.reviewer && " · " + v.reviewer}</Text>
+        </Group>
+        {v.review_note && <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{v.review_note}</Text>}
+        {v.issues.map((issue, i) => <Text key={i} size="sm" c="orange">{issue}</Text>)}
 
         {v.demo_domains && Object.keys(v.demo_domains).length > 0 && (
           <details>
@@ -82,11 +91,19 @@ export function MeasurementCard({ m, code }: { m: Measurement; code: string }) {
           </Button>
         )}
 
-        {source && (
-          <Anchor component={Link} to={`/patients/${encodeURIComponent(code)}/documents/${source.document_id}`} size="sm">
+        <Group gap="sm">
+          {source && <Anchor component={Link} size="sm"
+            to={base + "/documents/" + enc(source.document_id) + "?start=" + source.quote_start + "&end=" + source.quote_end}>
             Открыть строку таблицы
-          </Anchor>
-        )}
+          </Anchor>}
+          {onTimeline ?
+            <Anchor component={Link} to={base + "/measurements?measurement=" + enc(m.id)} size="sm">
+              Открыть в опросниках
+            </Anchor> : status !== "rejected" &&
+            <Anchor component={Link} to={base + "/timeline?fact=" + enc(m.id)} size="sm">На ленте</Anchor>}
+        </Group>
+        <RelatedHypotheses code={code} factId={m.id} verified={status==="confirmed" && m.can_confirm} />
+        {!onTimeline && <MeasurementReview m={m} code={code} />}
       </Stack>
     </Paper>
   );
