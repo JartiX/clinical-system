@@ -67,6 +67,7 @@ export interface Fact extends Fields {
   heart_rate?: number;
   input_corrected?: boolean;
   model_suggestion?: Partial<Fields>;
+  model_subject?: "patient" | "other" | "unclear";
   date_origin?: string;
   batch_eligible?: boolean;
   review_reason?: "subject" | "meaning";

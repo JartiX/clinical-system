@@ -26,6 +26,7 @@ export interface Entry {
   approximate?: boolean;
   verified?: boolean;
   score?: number;
+  scoreMax?: number;
   fact?: Fact;
   document?: DocumentSummary;
   measurement?: Measurement;
@@ -54,10 +55,17 @@ function bounds(start: string | null, precision: string, end?: string | null, en
   };
 }
 
+const screeningScales = [
+  { codes: ["44261-6", "PHQ9"], row: "PHQ-9", scoreMax: 27 },
+  { codes: ["70274-6", "GAD7"], row: "GAD-7", scoreMax: 21 },
+];
+
+export const consultationThreshold = 10;
+
 function scale(code: string | null, total: number | null | undefined) {
-  const name = code === "44261-6" || code === "PHQ9" ? "PHQ-9" : code === "70274-6" || code === "GAD7" ? "GAD-7" : null;
-  if (name && total != null && Number.isInteger(total) && total >= 0 && total <= (name === "PHQ-9" ? 27 : 21)) {
-    return { row: name, score: total };
+  const instrument = screeningScales.find((s) => code && s.codes.includes(code));
+  if (instrument && total != null && Number.isInteger(total) && total >= 0 && total <= instrument.scoreMax) {
+    return { row: instrument.row, score: total, scoreMax: instrument.scoreMax };
   }
 }
 

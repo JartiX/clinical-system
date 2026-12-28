@@ -18,7 +18,7 @@ import {
   Title,
 } from "@mantine/core";
 import { IconCheck, IconPencil, IconX } from "@tabler/icons-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useUser } from "../access/session";
@@ -87,6 +87,61 @@ export function Flags({ fact }: { fact: Fact }) {
   );
 }
 
+type Source = Fact["sources"][number];
+
+function nearbyQuotes(sources: Source[]) {
+  const groups: Source[][] = [];
+  for (const source of sources) {
+    const group = groups[groups.length - 1];
+    const previous = group?.[group.length - 1];
+    if (
+      group &&
+      previous &&
+      previous.doc_id === source.doc_id &&
+      source.start >= previous.end &&
+      source.start - previous.end <= Array.from(previous.after).length
+    ) {
+      group.push(source);
+    } else {
+      groups.push([source]);
+    }
+  }
+  return groups;
+}
+
+function SourceQuotes({ fact, code }: { fact: Fact; code: string }) {
+  const path = (s: Source) => `/patients/${enc(code)}/documents/${enc(s.doc_id)}?start=${s.start}&end=${s.end}`;
+  return nearbyQuotes(fact.sources).map((group, i) => {
+    const first = group[0];
+    const last = group[group.length - 1];
+    return (
+      <Paper withBorder p="sm" key={i}>
+        <Group gap="xs">
+          <Anchor component={Link} size="sm" to={path(first)}>
+            {first.title}
+            {first.doc_date && " · " + formatDate(first.doc_date)}
+          </Anchor>
+          {group.length > 1 && group.map((source, j) => (
+            <Anchor component={Link} size="xs" key={j} to={path(source)}>
+              Фрагмент {j + 1}
+            </Anchor>
+          ))}
+        </Group>
+        <Text size="sm" mt={6} style={{ whiteSpace: "pre-wrap" }}>
+          {first.before}
+          {group.map((source, j) => (
+            <Fragment key={j}>
+              {j > 0 && Array.from(group[j - 1].after).slice(0, source.start - group[j - 1].end).join("")}
+              <Mark color="yellow">{source.quote}</Mark>
+            </Fragment>
+          ))}
+          {last.after}
+        </Text>
+      </Paper>
+    );
+  });
+}
+
 export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code: string; showRelated?: boolean }) {
   return (
     <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
@@ -106,6 +161,15 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
             ? "Возможно, речь о другом человеке. Проверьте, к кому относится фраза."
             : "Проверьте, подтверждает ли цитата предложенную интерпретацию."}{" "}
           До проверки запись исключена из расчётов, курсов и противоречий.
+          {fact.model_subject && (
+            <Text size="sm" mt="xs">
+              {fact.model_subject === "other"
+                ? "По оценке модели, речь о другом человеке. Если это так, отклоните запись."
+                : fact.model_subject === "patient"
+                  ? "Модель связывает слова с пациентом. Проверьте это по источнику."
+                  : "Модель не смогла определить, о ком идёт речь."}
+            </Text>
+          )}
         </Alert>
       )}
       {summary(fact) && (
@@ -171,23 +235,7 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
       <Text size="sm" c="dimmed">
         Автор сведений: {authors[fact.author] ?? fact.author} · Извлечение: {methods[fact.source_method]}
       </Text>
-      {fact.sources.map((s, i) => (
-        <Paper withBorder p="sm" key={i}>
-          <Anchor
-            component={Link}
-            size="sm"
-            to={`/patients/${enc(code)}/documents/${enc(s.doc_id)}?start=${s.start}&end=${s.end}`}
-          >
-            {s.title}
-            {s.doc_date && " · " + formatDate(s.doc_date)}
-          </Anchor>
-          <Text size="sm" mt={6} style={{ whiteSpace: "pre-wrap" }}>
-            {s.before}
-            <Mark color="yellow">{s.quote}</Mark>
-            {s.after}
-          </Text>
-        </Paper>
-      ))}
+      <SourceQuotes fact={fact} code={code} />
       {!fact.sources.length && (
         <Text size="sm" c="dimmed">
           Нет цитаты из документа

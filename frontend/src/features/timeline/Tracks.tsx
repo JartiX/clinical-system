@@ -1,7 +1,7 @@
 import { Group, Text, Tooltip } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { formatDate, plural } from "../../lib/format";
-import { caption, lanes, toIso, type Entry, type Lane, type Range } from "./entries";
+import { caption, consultationThreshold, lanes, toIso, type Entry, type Lane, type Range } from "./entries";
 import styles from "./Timeline.module.css";
 
 type Chart = {
@@ -53,7 +53,7 @@ function Track({
   width: number;
 }) {
   const first = entries[0];
-  const max = first.score == null ? 0 : first.row === "PHQ-9" ? 27 : 21;
+  const max = first.scoreMax ?? 0;
   const { result, height } = markers(entries, width, x, max);
   return (
     <div className={styles.row}>
@@ -70,7 +70,7 @@ function Track({
       <div className={styles.plot} style={{ height }}>
         {!!max && (
           <svg width="100%" height={height} aria-hidden="true" className={styles.trend}>
-            {[0, 10, max].map((score) => (
+            {[0, consultationThreshold, max].map((score) => (
               <line
                 key={score}
                 x1={0}
@@ -78,8 +78,8 @@ function Track({
                 y1={108 - (90 * score) / max}
                 y2={108 - (90 * score) / max}
                 stroke="currentColor"
-                strokeDasharray={score === 10 ? "4 4" : undefined}
-                opacity={score === 10 ? 0.6 : 0.18}
+                strokeDasharray={score === consultationThreshold ? "4 4" : undefined}
+                opacity={score === consultationThreshold ? 0.6 : 0.18}
               />
             ))}
             {result
@@ -213,7 +213,7 @@ export function Tracks({ entries, range, focus, open }: Chart) {
       </Group>
       {entries.some((e) => e.score != null) && (
         <Text size="xs" c="dimmed" px="sm" pb="sm">
-          Пунктир на шкалах — 10 баллов, порог рекомендации консультации. Баллы не определяют диагноз.
+          Пунктир на шкалах — {consultationThreshold} баллов, порог рекомендации консультации. Баллы не определяют диагноз.
         </Text>
       )}
     </div>
