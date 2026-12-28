@@ -66,7 +66,7 @@ def _unique_keys(pairs):
     return result
 
 
-def _content(response: httpx.Response) -> str:
+def _content(response: httpx.Response, *, suggestions: bool = False) -> str:
     choice = response.json(object_pairs_hook=_unique_keys)["choices"][0]
     message = choice["message"]
     if choice.get("finish_reason", "stop") != "stop" or message.get("refusal"):
@@ -74,7 +74,18 @@ def _content(response: httpx.Response) -> str:
     result = message["content"]
     if not isinstance(result, str):
         raise TypeError()
-    extractions = json.loads(result, object_pairs_hook=_unique_keys).get("extractions")
+    if suggestions and len(result) > 65536:
+        raise ValueError()
+    parsed = json.loads(result, object_pairs_hook=_unique_keys)
+    if suggestions:
+        if (
+            not isinstance(parsed, dict)
+            or set(parsed) != {"suggestions"}
+            or not isinstance(parsed["suggestions"], list)
+        ):
+            raise ValueError()
+        return result
+    extractions = parsed.get("extractions")
     if not isinstance(extractions, list):
         raise TypeError()
     # Пустые и обрезанные записи библиотека может молча принять за отсутствие фактов.
@@ -92,11 +103,11 @@ def _content(response: httpx.Response) -> str:
 
 @dataclass
 class Gateway:
-    route: Route
+    route: Route | None
     data_class: str
     calls: list[dict] = field(default_factory=list)
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, *, suggestions: bool = False) -> str:
         # Проверяем маршрут заново у самой границы передачи. URL из документов не открываем.
         if (
             not self.route
@@ -138,7 +149,7 @@ class Gateway:
                     and math.isfinite(float(cost))
                 ):
                     entry["cost_usd"] = cost
-                result = _content(response)
+                result = _content(response, suggestions=suggestions)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             raise GatewayError("unavailable" if status in {408, 429} or status >= 500 else "refused") from None
