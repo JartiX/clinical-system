@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_session
-from ..facts.repository import lock_patient
+from ..facts.repetitions import compare_records
+from ..facts.repository import as_dict, load_facts, lock_patient
 from ..hypotheses.repository import Conflict
 from ..hypotheses.suggestions import prepare, selected, validate
 from ..model_gateway import Gateway, GatewayError, route_for
@@ -37,6 +38,19 @@ def _source_ids(facts):
     return {key: {s.id for s in f.sources} for key, f in facts.items()}
 
 
+def _check_repeated_evidence(db, patient, ids):
+    """Запретить двойной учёт непроверенного совпадения только в предложениях модели."""
+    if len(ids) < 2:
+        return
+    items = [as_dict(f) for f in load_facts(db, patient.id)]
+    for group in compare_records(db, patient.id, items):
+        matching = {r["fact_id"] for r in group["entries"]}.intersection(ids)
+        if len(matching) > 1 and group.get("decision") != "separate":
+            raise Conflict(
+                "У выбранных фактов совпадают записи. Оставьте одно основание или сверьте их в разделе «Повторы»."
+            )
+
+
 @router.post("/patients/{code}/hypotheses/suggest")
 def suggest(code: str, body: Selection, db: Database):
     patient = db.scalar(select(Patient).where(Patient.code == code))
@@ -45,6 +59,7 @@ def suggest(code: str, body: Selection, db: Database):
     fact_ids = [str(fid) for fid in body.fact_ids]
     try:
         facts, items = selected(db, patient, fact_ids, body.guideline_ids)
+        _check_repeated_evidence(db, patient, fact_ids)
         prompt, records = prepare(facts, items)
     except Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -63,6 +78,7 @@ def suggest(code: str, body: Selection, db: Database):
         db.expire_all()
         current = lock_patient(db, patient_id)
         facts, items = selected(db, current, fact_ids, body.guideline_ids)
+        _check_repeated_evidence(db, current, fact_ids)
         if current.data_class != gateway.data_class or _source_ids(facts) != source_ids:
             raise Conflict()
         result["suggestions"], result["discarded"] = validate(response, records, facts, items)

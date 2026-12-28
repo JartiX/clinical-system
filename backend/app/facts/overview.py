@@ -7,6 +7,7 @@ from ..config import settings
 from ..model_gateway import route_for
 from ..models import Document, IngestionRun, Patient
 from .courses import summarize
+from .repetitions import compare_records
 from .repository import as_dict, load_facts, text_documents
 
 
@@ -23,6 +24,7 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
     )
     states = list(session.scalars(text_documents(patient.id).with_only_columns(Document.extraction_status)))
     items = [as_dict(f) for f in load_facts(session, patient.id)]
+    comparisons = compare_records(session, patient.id, items)
     if verified_only:
         # Повторный расчёт исключает влияние непроверенных назначений на границы курсов.
         items = [f for f in items if f["status"] in {"confirmed", "corrected"} and not f.get("review_reason")]
@@ -39,6 +41,7 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
     )
     return {
         "facts": items,
+        "comparisons": comparisons if not verified_only else [],
         **summarize(items, gap_days=settings.course_gap_days),
         "pending": states.count("pending"),
         "failed": states.count("failed") + states.count("model_failed"),

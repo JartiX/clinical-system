@@ -34,6 +34,7 @@ from .facts import router as facts_router
 from .guidelines import router as guideline_router
 from .hypotheses import router as hypotheses_router
 from .measurements import router as measurement_router
+from .repetitions import router as repetitions_router
 from .suggestions import router as suggestions_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
@@ -69,6 +70,7 @@ app.include_router(facts_router)
 app.include_router(guideline_router)
 app.include_router(hypotheses_router)
 app.include_router(measurement_router)
+app.include_router(repetitions_router)
 app.include_router(suggestions_router)
 
 
@@ -363,7 +365,8 @@ def patient_runs(code: str, session: SessionDep) -> list[dict]:
             "id": str(r.id),
             "kind": r.kind,
             "report": clinical_report(r.report) if r.kind in {
-                "fact_review", "extraction", "hypothesis", "suggestion", "measurement_review"
+                "fact_review", "extraction", "hypothesis", "suggestion", "measurement_review",
+                "comparison_review", "comparison_assist"
             } else None,
             "agent": r.agent,
             "title": r.report.get("title"),

@@ -66,7 +66,7 @@ def _unique_keys(pairs):
     return result
 
 
-def _content(response: httpx.Response, *, suggestions: bool = False) -> str:
+def _content(response: httpx.Response, *, suggestions: bool = False, comparison: bool = False) -> str:
     choice = response.json(object_pairs_hook=_unique_keys)["choices"][0]
     message = choice["message"]
     if choice.get("finish_reason", "stop") != "stop" or message.get("refusal"):
@@ -74,9 +74,13 @@ def _content(response: httpx.Response, *, suggestions: bool = False) -> str:
     result = message["content"]
     if not isinstance(result, str):
         raise TypeError()
-    if suggestions and len(result) > 65536:
+    if (suggestions or comparison) and len(result) > 65536:
         raise ValueError()
     parsed = json.loads(result, object_pairs_hook=_unique_keys)
+    if comparison:
+        if not isinstance(parsed, dict) or set(parsed) != {"assessment", "first", "second"}:
+            raise ValueError()
+        return result
     if suggestions:
         if (
             not isinstance(parsed, dict)
@@ -107,7 +111,7 @@ class Gateway:
     data_class: str
     calls: list[dict] = field(default_factory=list)
 
-    def complete(self, prompt: str, *, suggestions: bool = False) -> str:
+    def complete(self, prompt: str, *, suggestions: bool = False, comparison: bool = False) -> str:
         # Проверяем маршрут заново у самой границы передачи. URL из документов не открываем.
         if (
             not self.route
@@ -149,7 +153,7 @@ class Gateway:
                     and math.isfinite(float(cost))
                 ):
                     entry["cost_usd"] = cost
-                result = _content(response, suggestions=suggestions)
+                result = _content(response, suggestions=suggestions, comparison=comparison)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             raise GatewayError("unavailable" if status in {408, 429} or status >= 500 else "refused") from None
