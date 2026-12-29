@@ -19,6 +19,7 @@ from ..models import (
 )
 from .comparison import compare_page
 from .editions import basis
+from .printed_pages import verified_original
 
 logger = logging.getLogger(__name__)
 ACTIVE = {"queued", "running"}
@@ -29,8 +30,18 @@ def config():
     route = route_for("guideline")
     return {
         "route": ("local" if route.local else "openrouter") if route else None,
-        "revision": route_revision(route),
+        "revision": consent_revision(route),
     }
+
+
+def consent_revision(route):
+    """Старое подтверждение не включало передачу изображений без текстового слоя."""
+    from hashlib import sha256
+
+    previous = route_revision(route)
+    if not previous or route.local:
+        return previous
+    return sha256(("guideline-images:" + previous).encode()).hexdigest()
 
 
 def remaining(check):
@@ -88,7 +99,8 @@ def _permitted(db, check, route):
     user = db.get(Account, check.owner_id)
     if not user or not user.active or user.role != "expert":
         return "access"
-    if not check.route or check.route != route_revision(route):
+    expected = consent_revision(route) if check.progress.get("scans") else route_revision(route)
+    if not check.route or check.route != expected:
         return "route"
     return outdated(db, check)
 
@@ -143,6 +155,8 @@ def _claim(factory):
             check.snapshot,
             db.get(Account, check.owner_id).login,
             route,
+            check.edition_id,
+            progress.get("scans", False),
         )
 
 
@@ -150,11 +164,20 @@ def run_next(factory=SessionLocal) -> bool:
     job = _claim(factory)
     if job is None:
         return False
-    key, page, attempt, pdf, snapshot, login, route = job
+    key, page, attempt, pdf, snapshot, login, route, edition_id, scans = job
     gateway = Gateway(route, "guideline")
     error = None
+    evidence = {}
     try:
-        result = compare_page(pdf, page, snapshot, gateway)
+        result = compare_page(
+            pdf,
+            page,
+            snapshot,
+            gateway,
+            scans=scans,
+            evidence=evidence,
+            verified_public=scans and verified_original(pdf, edition_id),
+        )
     except GatewayError as exc:
         error = str(exc)
     except ValueError:
@@ -188,6 +211,10 @@ def run_next(factory=SessionLocal) -> bool:
                 progress["problem"] = error
         else:
             progress["results"] = {**progress["results"], str(page): result}
+            if evidence.get("visual"):
+                progress["visual_pages"] = sorted({*progress.get("visual_pages", []), page})
+            if evidence.get("continuations"):
+                progress["continuations"] = {**progress.get("continuations", {}), **evidence["continuations"]}
         if len(progress["results"]) == check.pages:
             check.status = "completed"
         elif (
@@ -236,6 +263,9 @@ def projected_document(check):
         item = items[row["id"]]
         field = row["field"]
         value = item[field]
+        if field in {"section_no", "uur", "udd"}:
+            item[field] = int(row["after"]) if field == "udd" else row["after"]
+            continue
         if field == "section" and not item.get("source_section") and check.edition_id:
             item["source_section"] = value
         item[field] = value[: row["start"]] + row["after"] + value[row["end"] :]

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
-import { checksKey, runCheck, useGuidelineChecks } from "./guidelineChecks";
+import { checksKey, runCheck, scanConsent, useGuidelineChecks } from "./guidelineChecks";
 import { draftsKey, getDraft, getEdition, previewFile, type GuidelineDocument } from "./guidelineDocuments";
 import { FileName } from "./GuidelineFields";
 import { OriginalPages } from "./OriginalPages";
@@ -131,6 +131,7 @@ export function CheckUpload({ document: doc, original, form, request, skip, open
                 ? "Изображения страниц и текст пунктов будут отправлены через OpenRouter. Запросы оплачиваются по тарифу модели."
                 : "Изображения страниц и текст пунктов получит локальная модель."}
               {!stored && " Оригинал PDF сохранится на сервере."}{form && " Редакция сохранится в черновиках."}
+              {" "}{scanConsent}
             </Alert>
             <Checkbox disabled={!available || start.isPending} checked={consent}
               onChange={event => setConfirmed(event.currentTarget.checked ? config.revision : null)}

@@ -155,7 +155,7 @@ def test_reject_unsafe_edits_without_losing_valid_change():
         dict(EDIT, after="Cверка\u202e"),
     ]
     result = validate_reply(reply(*unsafe, EDIT), [ITEM])
-    assert result["discarded"] == len(unsafe)
+    assert result["discarded"] == len(unsafe) - 1
     assert result["suggestions"] == [dict(EDIT, start=2, end=8)]
 
 
@@ -169,6 +169,7 @@ def test_repeated_overlapping_occurrences_and_conflicting_suggestions():
             "discarded": 3,
             "unmatched": [],
             "needs_review": False,
+            "review_suggestions": [repeated, *edits],
         }
 
 
@@ -211,3 +212,88 @@ def test_edit_on_next_image_retains_the_original_point(monkeypatch):
     doc = {"pages": 2, "items": [{**ITEM.model_dump(), "page": 1}]}
     (row,) = comparison.compare_page(b"pdf", 1, doc, gateway)
     assert row["kind"] == "edit" and row["id"] == "K004" and row["end_page"] == 2
+
+
+def test_metadata_corrections_use_complete_fields_and_no_unsupported_values():
+    item = ITEM.model_copy(update={"section_no": "3.1", "uur": "B", "udd": 2})
+
+    def edit(field, before, after):
+        return {"id": item.id, "field": field, "before": before, "after": after}
+
+    edits = [edit("section_no", "3.1", "3.2"), edit("udd", "2", "3"), edit("uur", "B", "A")]
+    result = validate_reply(reply(*edits), [item])
+    assert [row["after"] for row in result["suggestions"]] == ["3.2", "3", "A"]
+    invalid = validate_reply(reply(edit("udd", "2", "9"), edit("section_no", "1", "2")), [item])
+    assert not invalid["suggestions"] and len(invalid["review_suggestions"]) == 2
+
+
+def test_visual_page_needs_explicit_consent_and_can_suggest_a_point(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.hypotheses import comparison
+    from app.model_gateway import GatewayError
+
+    seen = []
+
+    def send(prompt, *, page_image, next_image):
+        seen.append((page_image, next_image))
+        return json.dumps(
+            {
+                "items": [],
+                "suggestions": [],
+                "needs_review": False,
+                "additions": [
+                    {
+                        "text": "Проверить последовательность учебных записей по документу.",
+                        "section_no": "2.1",
+                        "section": "Проверка",
+                        "uur": "В",
+                        "udd": 2,
+                        "spans_pages": True,
+                    }
+                ],
+            }
+        )
+
+    monkeypatch.setattr(comparison, "render_page", lambda pdf, n: (bytes([n]), ""))
+    gateway = SimpleNamespace(complete=send, route=SimpleNamespace(local=False))
+    doc = {"pages": 2, "items": []}
+    with pytest.raises(GatewayError, match="no_layer"):
+        comparison.compare_page(b"pdf", 1, doc, gateway)
+    assert not seen
+    evidence = {}
+    (row,) = comparison.compare_page(b"pdf", 1, doc, gateway, scans=True, evidence=evidence)
+    assert seen == [(b"\x01", b"\x02")] and evidence["visual"]
+    assert row["kind"] == "addition" and row["visual"] and row["end_page"] == 2
+    assert row["candidate"]["uur"] == "B" and row["candidate"]["udd"] == 2
+    monkeypatch.setattr(comparison, "render_page", lambda pdf, n: (bytes([n]), "test@example.org"))
+    with pytest.raises(GatewayError, match="privacy"):
+        comparison.compare_page(b"pdf", 1, doc, gateway, scans=True)
+    assert len(seen) == 1
+
+
+def test_untrusted_edit_is_not_sent_even_with_preinstalled_pdf(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.hypotheses import comparison
+    from app.model_gateway import GatewayError
+
+    monkeypatch.setattr(comparison, "render_page", lambda pdf, n: (b"image", "Введение"))
+    gateway = SimpleNamespace(route=SimpleNamespace(local=False))
+    doc = {"pages": 1, "items": [{**ITEM.model_dump(), "page": 1, "comment": "email user@example.com"}]}
+    with pytest.raises(GatewayError, match="privacy"):
+        comparison.compare_page(b"pdf", 1, doc, gateway, scans=True, verified_public=True)
+
+
+def test_printed_reference_and_continuation_visible_for_manual_review():
+    from app.hypotheses.comparison import continuations, page_findings
+
+    quote = "[9, Error! Reference source not found.]"
+    text = "Сверить текстовый фрагмент на следующей странице."
+    snap = {"items": [{**ITEM.model_dump(), "page": 1, "comment": text}]}
+    raw = json.dumps(
+        {"items": [STATUS], "suggestions": [], "needs_review": True, "reason": "source", "quote": quote}
+    )
+    (row,) = page_findings(raw, snap, 1, quote, text, {}, True)
+    assert row["reason"] == "source" and row["quote"] == quote and not row.get("visual")
+    assert continuations(snap["items"], 1, quote, text) == {"K004": 2}

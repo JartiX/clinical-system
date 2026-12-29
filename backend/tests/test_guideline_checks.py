@@ -29,7 +29,7 @@ def worker(engine, monkeypatch):
     monkeypatch.setattr(settings, "model_provider", "local")
     monkeypatch.setattr(settings, "local_litellm_url", "http://127.0.0.1:8123")
     monkeypatch.setattr(settings, "local_litellm_model", "test-vision")
-    state = SimpleNamespace(calls=[], callback=None, run=lambda: checks.run_next(factory))
+    state = SimpleNamespace(factory=factory, calls=[], callback=None, run=lambda: checks.run_next(factory))
 
     def complete(gateway, prompt, *, page_image, next_image=None):
         assert gateway.data_class == "guideline" and page_image.startswith(b"\xff\xd8")
@@ -546,10 +546,79 @@ def test_unchanged_edition_can_gain_an_original(expert, edit, worker):
         files={"file": ("KR789.json", json.dumps(source).encode()), "original_pdf": ("source.pdf", PDF)},
         data={"keep_original": "true", "public_pdf": "true"},
     ).json()
-    response = expert.post(IMPORT, json={
-        **preview, "draft_version": 1, "verified": True, "kind": "import", "reason": "Прикрепление оригинала",
-    })
+    response = expert.post(
+        IMPORT,
+        json={
+            **preview,
+            "draft_version": 1,
+            "verified": True,
+            "kind": "import",
+            "reason": "Прикрепление оригинала",
+        },
+    )
     assert response.status_code == 200 and not response.json()["changed"]
     assert edit["previous"] in expert.get(ROOT).json()["originals"]
     assert not expert.get(DRAFTS).json()
     assert not worker.run()
+
+
+def test_remote_scan_resume_preserves_results_and_report(expert, edit, worker, monkeypatch):
+    from uuid import UUID
+
+    from app.hypotheses import comparison
+    from app.model_gateway import route_for, route_revision
+    from app.models import GuidelineCheck
+
+    monkeypatch.setattr(comparison, "render_page", lambda _, n: (b"\xff\xd8", "" if n == 1 else "Страница"))
+    monkeypatch.setattr(settings, "model_provider", "openrouter")
+    monkeypatch.setattr(settings, "litellm_url", "https://example.invalid")
+    monkeypatch.setattr(settings, "litellm_model", "vision")
+    data = _pdf("", *["Страница"] * 6)
+    body = {"edition_id": edit["previous"], **_consent(expert)}
+    old = route_revision(route_for("guideline"))
+    assert _upload(expert, {**body, "route_revision": old}, data).status_code == 409
+    key = _upload(expert, body, data).json()["id"]
+    url = ROOT + "/" + key
+    with worker.factory.begin() as s:
+        record = s.get(GuidelineCheck, UUID(key))
+        record.route = old
+        record.progress = {k: v for k, v in record.progress.items() if k != "scans"}
+    for _ in range(7):
+        assert worker.run()
+    report = expert.get(url).json()
+    assert report["failures"] == {"1": "no_layer"} and report["done"] == 6
+    assert len(worker.calls) == 6 and report["passages"][0]["id"] == "K001"
+    report = _decide(expert, url, report, "3-0", "reject")
+    assert expert.post(url + "/control", json={"action": "resume", **_consent(expert)}).status_code == 200
+    assert worker.run() and not worker.run()
+    updated = expert.get(url).json()
+    assert updated["visual_pages"] == [1] and updated["status"] == "completed"
+    assert updated["findings"][0]["page"] == 1 and updated["findings"][0]["visual"]
+    assert updated["findings"][1:] == report["findings"] and len(worker.calls) == 7
+
+
+def test_apply_and_undo_grade_is_numeric(expert, edit, worker, monkeypatch):
+    def grade(self, prompt, **kwargs):
+        items = json.loads(prompt.splitlines()[-1])
+        return json.dumps(
+            {
+                "items": [{"id": i["id"], "visible": True} for i in items],
+                "suggestions": [
+                    {"id": i["id"], "field": "udd", "before": str(i["udd"]), "after": str(i["udd"] % 5 + 1)}
+                    for i in items
+                ],
+                "needs_review": False,
+            }
+        )
+
+    monkeypatch.setattr(Gateway, "complete", grade)
+    url = _start(expert, edit)
+    for _ in range(3):
+        assert worker.run()
+    report = expert.get(url).json()
+    before = report["passages"][0]["udd"]
+    applied = _decide(expert, url, report, "3-0", "apply")
+    draft = DRAFTS + "/" + applied["draft_id"]
+    assert expert.get(draft).json()["document"]["items"][0]["udd"] == before % 5 + 1
+    _decide(expert, url, applied, "3-0", "undo")
+    assert expert.get(draft).json()["document"]["items"][0]["udd"] == before

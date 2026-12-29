@@ -29,8 +29,9 @@ function ImagePage({ urlBase, page, zoom, toggle, loaded }: {
   </button>;
 }
 
-export function OriginalPages({ report, start, end, stored = false, loaded = () => {} }: {
+export function OriginalPages({ report, start, end, sectionPage, stored = false, loaded = () => {} }: {
   report: Pick<Report, "id" | "pages">; start: number; end: number; stored?: boolean; loaded?: (n: number) => void;
+  sectionPage?: number;
 }) {
   const urlBase = stored ? "/api/guidelines/originals/" + enc(report.id) : checkUrl(report.id);
   const [page, setPage] = useState(start);
@@ -48,7 +49,12 @@ export function OriginalPages({ report, start, end, stored = false, loaded = () 
         <ActionIcon aria-label="Следующая страница PDF" variant="default" disabled={page === report.pages}
           onClick={() => setPage(page + 1)}><IconChevronRight size={17} /></ActionIcon>
       </Group>
-      {page !== start && <Button variant="subtle" size="compact-xs" onClick={() => setPage(start)}>К с. {start}</Button>}
+      {sectionPage && sectionPage !== page && <Button variant="light" size="compact-xs"
+        onClick={() => setPage(sectionPage)}>Раздел со с. {sectionPage}</Button>}
+      {page !== start && sectionPage !== start && <Button variant="subtle" size="compact-xs" onClick={() => setPage(start)}>
+        {sectionPage ? "К замечанию · с. " : "К с. "}{start}
+      </Button>}
+      {page === start && sectionPage === start && <Text size="xs" c="dimmed">Раздел со с. {start}</Text>}
       <ActionIcon aria-label={zoom ? "Уменьшить" : "Увеличить"} variant="default" onClick={toggle}>
         {zoom ? <IconZoomOut size={18} /> : <IconZoomIn size={18} />}
       </ActionIcon>

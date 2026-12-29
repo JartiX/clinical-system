@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
+import type { GuidelineItem } from "./guidelineDocuments";
 
 export type CheckConfig = {
   route: "openrouter" | "local" | null;
@@ -26,16 +27,27 @@ export type Finding = {
   key: string;
   page: number;
   end_page?: number;
+  section_page?: number;
   kind: "edit" | "unmatched" | "page" | "addition";
-  candidate?: { text: string; comment: string; incomplete_comment?: boolean; section: string | null; section_no: string | null; uur: string | null; udd: number | null };
+  candidate?: {
+    text: string; comment: string; incomplete_comment?: boolean; unusual_grade?: boolean;
+    section: string | null; section_no: string | null; section_page?: number;
+    uur: string | null; udd: number | null;
+  };
+  review_suggestions?: { id?: string; field: string; before: string; after: string }[];
+  reason?: "boundary" | "unreadable" | "missing" | "source" | "metadata" | "mismatch";
+  quote?: string;
+  visual?: boolean;
   id?: string;
-  field?: "text" | "comment" | "section";
+  field?: "text" | "comment" | "section" | "section_no" | "uur" | "udd";
   before?: string;
   after?: string;
   discarded?: number;
   decision?: { action: "apply" | "reject" | "reviewed"; actor: string; item?: {id: string} } | null;
 };
 export type Report = CheckSummary & {
+  passages?: (GuidelineItem & { end_page?: number })[];
+  visual_pages?: number[];
   findings: Finding[];
   title: string;
   version: string;
@@ -44,6 +56,7 @@ export type Report = CheckSummary & {
   sections: { section_no: string; section: string }[];
 };
 export const checksKey = ["guideline-checks"];
+export const scanConsent = "Модель получит и сканы без текстового слоя. На них нельзя автоматически проверить текст перед отправкой и подтвердить точность цитат.";
 export const checksUrl = "/api/guidelines/checks";
 export function isChecking(check: CheckSummary) {
   return ["queued", "running"].includes(check.status) || !!check.inflight;

@@ -1,9 +1,12 @@
 """Сверка страницы КР с учётом соседних фрагментов."""
 
+import re
+from difflib import SequenceMatcher
+
 from ..deidentification.masking import scan
 from ..model_gateway import GatewayError
-from .missing_points import validate_additions
-from .printed_pages import render_page
+from .missing_points import _field, _key, section_context, validate_additions
+from .printed_pages import read_layers, render_page
 from .proofreading import Passage, build_prompt, validate_reply
 
 
@@ -37,56 +40,227 @@ def _context(snapshot, page, has_next):
     return context
 
 
-def _next_page(pdf, page, snapshot, local):
+def _page_risk(snapshot, page):
+    return any(
+        _risk(item.get(field) or "")
+        for item in snapshot["items"]
+        if item["page"] == page
+        for field in ("text", "comment", "section", "section_no", "uur")
+    )
+
+
+def _visual_candidate(raw, snapshot, hint, next_image):
+    """Дословность не доказана. Оставляем предложение только для сверки с изображением."""
+    if not isinstance(raw, dict):
+        return None
+    text = _field(raw.get("text"))
+    if len(text) < 16 or len(text) > 12000 or not any(c.isalpha() for c in text) or _risk(text):
+        return None
+    key = _key(text)
+    if not key:
+        return None
+    for existing in snapshot["items"]:
+        known = _key(existing["text"])
+        if known and (
+            key in known
+            or known in key
+            or (
+                min(len(known), len(key)) > 0.8 * max(len(known), len(key))
+                and SequenceMatcher(None, key, known).ratio() >= 0.94
+            )
+        ):
+            return None
+    number = _field(raw.get("section_no"))
+    section = _field(raw.get("section"))
+    if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,6}", number):
+        number = ""
+    if len(section) > 1024 or _risk(section):
+        section = ""
+    comment = _field(raw.get("comment"))
+    if len(comment) > 12000 or _risk(comment):
+        comment = ""
+    letter = _field(raw.get("uur")).upper().translate(str.maketrans("АВС", "ABC"))
+    grade = str(raw.get("udd"))
+    point = {
+        "text": text,
+        "comment": comment,
+        "section_no": number or None,
+        "section": section or None,
+        "uur": letter if letter in {"A", "B", "C"} else None,
+        "udd": int(grade) if grade in {"1", "2", "3", "4", "5"} else None,
+    }
+    if hint and number == hint["section_no"] and (not section or section == hint["section"]):
+        point.update(section=hint["section"], section_page=hint["page"])
+    if raw.get("comment") and not comment:
+        point["incomplete_comment"] = True
+    if raw.get("spans_pages") is True:
+        if not next_image:
+            return None
+        point["spans_pages"] = True
+    return point
+
+
+def continuations(items, page, layer, following):
+    """Подтверждённое окончание пункта или комментария на соседнем листе."""
+    if not following:
+        return {}
+    current = "".join(layer.split())
+    after = "".join(following.split())
+    found = {}
+    for item in items:
+        if item["page"] != page:
+            continue
+        text = "".join((item.get("comment") or item["text"]).split())
+        last = text[-64:]
+        if len(last) >= 16 and last in after and last not in current:
+            found[item["id"]] = page + 1
+    return found
+
+
+def _reason(result, layer, next_layer):
+    details = {}
+    if reason := result.get("reason"):
+        details["reason"] = reason
+    quote = _field(result.get("quote"))
+    if quote and not _risk(quote):
+        details["quote"] = quote
+        if "".join(quote.split()) not in "".join((layer + next_layer).split()):
+            details["visual"] = True
+    if result.get("review_suggestions"):
+        details["review_suggestions"] = [
+            item for item in result["review_suggestions"] if not _risk(item["before"] + " " + item["after"])
+        ]
+    return details
+
+
+def _next_page(pdf, page, snapshot, images_allowed, verified_public):
     if page >= snapshot["pages"]:
         return None, ""
     try:
         image, layer = render_page(pdf, page + 1)
     except Exception:  # noqa: BLE001 — ошибка отразится на собственной странице, текущую проверяем отдельно
         return None, ""
-    if (not layer.strip() and not local) or _risk(layer):
+    if (
+        (not layer.strip() and not images_allowed)
+        or (not verified_public and _risk(layer))
+        or _page_risk(snapshot, page + 1)
+    ):
         return None, ""
     return image, layer
 
 
-def compare_page(pdf, page, snapshot, gateway):
+def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=False, evidence=None):
     image, layer = render_page(pdf, page)
-    if not layer.strip() and not gateway.route.local:
+    images_allowed = gateway.route.local or scans
+    if (not verified_public and _risk(layer)) or _page_risk(snapshot, page):
+        raise GatewayError("privacy")
+    if not layer.strip() and not images_allowed:
         raise GatewayError("no_layer")
     passages = [
-        Passage.model_validate({k: item[k] for k in Passage.model_fields})
+        Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
         for item in snapshot["items"]
         if item["page"] == page
     ]
-    if _risk(layer) or any(
-        _risk(value) for item in passages for value in (item.text, item.comment, item.section)
-    ):
-        raise GatewayError("privacy")
-    next_image, next_layer = _next_page(pdf, page, snapshot, gateway.route.local)
-    prompt = build_prompt(
-        passages, page=page, has_next=bool(next_image), context=_context(snapshot, page, bool(next_image))
-    )
+    next_image, next_layer = _next_page(pdf, page, snapshot, images_allowed, verified_public)
+    context = _context(snapshot, page, bool(next_image))
+    hint = {}
+    if page > 1 and pdf.startswith(b"%PDF-"):
+        hint = section_context(read_layers(pdf, page - 8, page - 1), snapshot, page)
+        if hint and not _risk(hint["section"]):
+            context.append({"preceding_heading": hint})
+        else:
+            hint = {}
+    spans = continuations(snapshot["items"], page, layer, next_layer)
+    if evidence is not None:
+        evidence.update(visual=not layer.strip(), continuations=spans)
+    prompt = build_prompt(passages, page=page, has_next=bool(next_image), context=context)
     if len(prompt) > 40000:
         raise GatewayError("too_large")
     reply = gateway.complete(prompt, page_image=image, next_image=next_image)
+    return page_findings(reply, snapshot, page, layer, next_layer, hint, bool(next_image))
+
+
+def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next):
+    """Проверяем как свежий ответ, так и повторную вычитку той же редакции."""
+    passages = [
+        Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
+        for item in snapshot["items"]
+        if item["page"] == page
+    ]
+    spans = continuations(snapshot["items"], page, layer, next_layer)
     result = validate_reply(reply, passages)
     issues = []
     for item in result["suggestions"]:
         # У второго изображения может быть своя опечатка в продолжении того же пункта.
         # В отчёте оставляем обе страницы и исходную привязку к началу пункта.
-        following = bool(next_image) and any(
-            quote in next_layer and quote not in layer for quote in (item["before"], item["after"])
+        following = has_next and (
+            item["id"] in spans
+            or not layer.strip()
+            or not next_layer.strip()
+            or any(quote in next_layer and quote not in layer for quote in (item["before"], item["after"]))
         )
+        if _risk(item["after"]):
+            result["discarded"] += 1
+            continue
+        if item["field"] in ("uur", "udd", "section_no", "section"):
+            item["visual"] = True
         issues.append({"kind": "edit", **item, **({"end_page": page + 1} if following else {})})
-    issues.extend({"kind": "unmatched", "id": key} for key in result["unmatched"])
+    details = _reason(result, layer, next_layer)
+    issues.extend({"kind": "unmatched", "id": key, **details} for key in result["unmatched"])
     if result.get("additions"):
-        additions, rejected = validate_additions(
-            result["additions"], layer, snapshot, page=page, next_layer=next_layer
-        )
-        for item in additions:
+        known = list(snapshot["items"])
+        for raw in result["additions"]:
+            text = _field(raw.get("text"))
+            # В разметке отдельная рекомендация иногда уже вошла в комментарий.
+            # Не создаём дубль, указываем, где эксперт может разделить текст.
+            embedded = next(
+                (
+                    p
+                    for p in snapshot["items"]
+                    if abs(p["page"] - page) <= 1
+                    and len(text) >= 16
+                    and _key(text)
+                    and _key(text) in _key(p["comment"])
+                ),
+                None,
+            )
+            if embedded and not _risk(text):
+                details.update(id=embedded["id"], reason="boundary", quote=text[:160])
+                result["needs_review"] = True
+                continue
+            current = {**snapshot, "items": known}
+            found, _ = validate_additions(
+                [raw], layer, current, page=page, next_layer=next_layer, section_hint=hint
+            )
+            item = found[0] if found else _visual_candidate(raw, current, hint, has_next)
+            if not item:
+                if text and not _risk(text):
+                    details.setdefault("quote", text[:160])
+                    details.setdefault("reason", "missing")
+                    details["visual"] = True
+                result["discarded"] += 1
+                continue
+            visual = not found
+            if found:
+                # Частично повреждённый слой не должен стирать читаемые на снимке реквизиты.
+                fallback = _visual_candidate(raw, current, hint, has_next)
+                if fallback:
+                    for field in ("section_no", "section", "uur", "udd", "comment"):
+                        if not item.get(field) and fallback.get(field):
+                            item[field] = fallback[field]
+                            visual = True
+                    if item.get("comment"):
+                        item.pop("incomplete_comment", None)
+                    if fallback.get("spans_pages"):
+                        item["spans_pages"] = True
+            known.append(item)
             extent = {"end_page": page + 1} if item.pop("spans_pages", False) else {}
-            issues.append({"kind": "addition", "candidate": item, **extent})
-        result["discarded"] += rejected
-    if result["needs_review"] or result["discarded"]:
-        issues.append({"kind": "page", "discarded": result["discarded"]})
+            issues.append(
+                {"kind": "addition", "candidate": item, **extent, **({"visual": True} if visual else {})}
+            )
+    if (result["needs_review"] or result["discarded"]) and not result["unmatched"]:
+        issues.append({"kind": "page", "discarded": result["discarded"], **details})
+    if not layer.strip():
+        for issue in issues:
+            issue["visual"] = True
     return issues

@@ -187,7 +187,7 @@ def queue(db, body: Start, pdf: bytes | None):
             route=route,
             status="queued",
             pages=doc.pages,
-            progress={"results": {}, "decisions": {}, "failures": {}},
+            progress={"results": {}, "decisions": {}, "failures": {}, "scans": True},
         )
         db.add(row)
         db.flush()
@@ -203,12 +203,24 @@ def report(check_id: UUID, db: Database):
     writable = info["owned"] and not check.published_id and not outdated(db, check)
     draft = db.get(GuidelineDraft, info["draft_id"]) if info["draft_id"] else None
     sections = dict.fromkeys((item["section_no"], item["section"]) for item in check.snapshot["items"])
+    continuations = check.progress.get("continuations", {})
+    may_read = info["owned"] or bool(check.published_id)
+    if may_read:
+        for finding in findings(check):
+            candidate = finding.get("candidate")
+            if candidate and candidate.get("section_no") and candidate.get("section"):
+                sections[(candidate["section_no"], candidate["section"])] = None
     return {
         **info,
         "title": check.snapshot["title"],
         "version": check.snapshot["version"],
         "sections": [{"section_no": number, "section": title} for number, title in sections],
-        "findings": list(findings(check)) if info["owned"] or check.published_id else [],
+        "findings": list(findings(check)) if may_read else [],
+        "passages": [
+            {**item, **({"end_page": continuations[item["id"]]} if item["id"] in continuations else {})}
+            for item in check.snapshot["items"]
+        ] if may_read else [],
+        "visual_pages": check.progress.get("visual_pages", []) if may_read else [],
         "draft_version": draft.version if draft else None,
         "readonly": not writable,
     }
@@ -243,6 +255,9 @@ def control(check_id: UUID, body: Control, db: Database):
             "results": check.progress["results"],
             "decisions": check.progress["decisions"],
             "failures": {},
+            "scans": True,
+            "visual_pages": check.progress.get("visual_pages", []),
+            "continuations": check.progress.get("continuations", {}),
             "last_decision": check.progress.get("last_decision", check.updated_at.isoformat()),
         }
         check.status = "queued"

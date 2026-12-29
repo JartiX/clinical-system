@@ -2,7 +2,11 @@
 
 import pytest
 
-from app.hypotheses.missing_points import validate_additions
+from app.hypotheses.missing_points import (
+    enrich_addition,
+    section_context,
+    validate_additions,
+)
 
 TEXT = "Пациентам не рекомендуется менять режим контроля через 12 дней [7]."
 OTHER = "Рекомендуется записывать показания прибора два раза в день."
@@ -65,9 +69,100 @@ def test_attributes_must_belong_to_this_point():
     )
 
 
-def test_ambiguous_evidence_grade_needs_expert():
+def test_unusual_grade_keeps_printed_number_for_review():
     layer = LAYER.replace("доказательств", "рекомендации")
-    assert validate_additions([POINT], layer, EMPTY) == ([{**POINT, "udd": None}], 0)
+    assert validate_additions([POINT], layer, EMPTY) == ([{**POINT, "unusual_grade": True}], 0)
+
+
+@pytest.mark.parametrize("section", [None, "Проверка (запись!", "Проверка (запись)"])
+def test_corrected_title_and_unusual_grade_from_layer(section):
+    source, corrected = "Проверка (запись!", "Проверка (запись)"
+    layer = f"3.1.4 {source}\n• {TEXT}\nУровень убедительности рекомендации – В (уровень достоверности рекомендации – 2)."
+    item = {"section_no": "3.1.4", "section": corrected, "source_section": source, "text": OTHER}
+    snapshot = {"items": [item, {**item, "section_no": "3.1.3", "section": "Другое"},
+                          {**item, "source_section": "Иное", "section": "Ещё одно"}]}
+    expected = {**POINT, "section_no": "3.1.4", "section": corrected, "udd": 2, "comment": "", "unusual_grade": True}
+    assert validate_additions([{"text": TEXT, "section": section}], layer, snapshot, page=33) == ([expected], 0)
+
+
+def test_nearest_preceding_heading_and_own_grade():
+    layer = f"2.2 Осмотр\n2.3. Проверка\n• {OTHER}\nУУР A, УДД 1.\n• {TEXT}\n{GRADE}\n2.4 Итоги"
+    assert validate_additions([{"text": TEXT}], layer, EMPTY, page=7) == ([{**POINT, "comment": ""}], 0)
+
+
+def test_ambiguous_correction_keeps_section_blank_and_confirms_cyrillic_grade():
+    item = {**POINT, "text": OTHER, "source_section": "Проверка", "section": "Осмотр"}
+    snapshot = {"items": [item, {**item, "section": "Контроль"}]}
+    (result,), _ = validate_additions([{"text": TEXT, "uur": "В"}], LAYER, snapshot)
+    assert result["section_no"] is None and result["section"] is None
+    assert (result["uur"], result["udd"]) == ("B", 3)
+
+
+def test_section_without_heading_requires_matching_anchors_on_same_page():
+    last = "Рекомендуется записывать дату проверки в отдельном журнале."
+    layer = f"• {OTHER}\n• {TEXT}\n• {last}"
+    left = {**POINT, "text": OTHER, "page": 7}
+    right = {**left, "text": last}
+    raw = [{"text": TEXT, "section_no": "2.3"}]
+    for items, expected in [
+        ([left, right], "Проверка"), ([left], None), ([left, {**right, "page": 8}], None),
+        ([left, {**right, "section_no": "2.4"}], None), ([left, {**right, "section": "Иное"}], None),
+    ]:
+        (point,), _ = validate_additions(raw, layer, {"items": items}, page=7)
+        assert point["section"] == expected
+        assert point["section_no"] == ("2.3" if expected else None)
+
+
+def test_enrichment_preserves_original_fields_and_requires_exact_evidence():
+    candidate = {"text": TEXT + " ", "comment": "Сохранённый текст", "uur": "A", "udd": None,
+                 "section_no": "2.3", "section": " ", "extra": 7}
+    original = candidate.copy()
+    left, right = LAYER.split("доказательств")
+    enriched = enrich_addition(candidate, left, EMPTY, page=8, next_layer="рекомендации" + right)
+    assert enriched == {**original, "section": "Проверка", "udd": 3, "unusual_grade": True}
+    assert candidate == original
+    for layer in ("", LAYER.replace("не ", ""), LAYER + "\n" + LAYER):
+        copy = enrich_addition(candidate, layer, EMPTY, page=8)
+        assert copy == original and copy is not candidate
+
+
+def test_context_uses_last_multiline_heading_and_retains_source_page():
+    layers = ["2.1 Осмотр", "2.2 Запись\n2.3. Проверка точности\nизмерений\n• " + OTHER, "Продолжение."]
+    hint = section_context(layers, EMPTY, 10)
+    assert hint == {"section_no": "2.3", "section": "Проверка точности измерений", "page": 8}
+    layer = f"• {TEXT}\n{GRADE}\nКомментарий: {NOTE}\n2.4 Новый раздел"
+    expected = {**POINT, "section": hint["section"], "section_page": 8}
+    raw = {"text": TEXT, "comment": NOTE}
+    assert validate_additions([raw], layer, EMPTY, page=10, section_hint=hint) == ([expected], 0)
+    assert enrich_addition(raw, layer, EMPTY, page=10, section_hint=hint) == expected
+
+
+def test_local_multiline_heading_overrides_prior_context():
+    hint = section_context(["1.1 Осмотр"], EMPTY, 3)
+    layer = LAYER.replace("Проверка", "Проверка\nточности")
+    assert validate_additions([{"text": TEXT, "comment": NOTE}], layer, EMPTY, page=3, section_hint=hint) == (
+        [{**POINT, "section": "Проверка точности"}], 0,
+    )
+
+
+def test_context_handles_ocr_spacing_and_skips_numbered_lists():
+    snapshot = {"items": [{**POINT, "source_section": "П роверка!"}]}
+    layers = ["2.3 Проверка!", "1. Выполнена запись.\n2. Назначена проверка."]
+    assert section_context(layers, snapshot, 4) == {"page": 2, "section": "Проверка", "section_no": "2.3"}
+
+
+def test_context_stops_at_missing_pages_and_ambiguous_evidence():
+    title = "2.3 Проверка"
+    assert not section_context([title, ""], EMPTY, 5)
+    assert not section_context([title] + ["Продолжение"] * 8, EMPTY, 20)
+    assert not section_context([title], EMPTY, 1)
+    assert not section_context([title, "3. Неизвестная глава"], EMPTY, 4)
+    assert not section_context([title + ".................. 15"], EMPTY, 4)
+    hint = section_context([title], EMPTY, 4)
+    layer = f"• {TEXT}\n{GRADE}"
+    for candidate, source in [({"text": TEXT, "section_no": "2.1"}, hint), ({"text": TEXT}, {**hint, "page": 4})]:
+        (point,), _ = validate_additions([candidate], layer, EMPTY, page=4, section_hint=source)
+        assert point["section"] is None and "section_page" not in point
 
 
 def test_invalid_types_do_not_create_fields():

@@ -110,7 +110,9 @@ def _content(
         raise ValueError()
     parsed = json.loads(result, object_pairs_hook=_unique_keys)
     if proofreading:
-        if not isinstance(parsed, dict) or set(parsed) - {"additions"} != {"items", "suggestions", "needs_review"}:
+        if not isinstance(parsed, dict) or set(parsed) - {"additions", "reason", "quote"} != {
+            "items", "suggestions", "needs_review"
+        }:
             raise ValueError()
         return result
     if review:

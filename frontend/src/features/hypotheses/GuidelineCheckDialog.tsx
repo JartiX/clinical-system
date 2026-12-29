@@ -4,10 +4,10 @@ import {
 } from "@mantine/core";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { http } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
-import { checksKey, checkStatus, checkUrl, isChecking, useGuidelineChecks, type Finding, type Report } from "./guidelineChecks";
+import { checksKey, checkStatus, checkUrl, isChecking, scanConsent, useGuidelineChecks, type Finding, type Report } from "./guidelineChecks";
 import { draftsKey, itemFields } from "./guidelineDocuments";
 import { OriginalPages } from "./OriginalPages";
 import { Difference } from "./GuidelineFields";
@@ -22,7 +22,7 @@ const kinds = { edit: "Исправление", addition: "Новый пункт
 const actions = { apply: "Принято", reject: "Отклонено", reviewed: "Проверено вручную" };
 const problems: Record<string, string> = {
   too_large: "Слишком много текста для одного запроса",
-  no_layer: "Нет текстового слоя для проверки перед отправкой",
+  no_layer: "Нет текстового слоя. Теперь можно досверить страницу по скану.",
   privacy: "Найдены возможные персональные данные",
   render: "Не удалось получить изображение",
   refused: "Модель отклонила запрос. Проверьте поддержку изображений",
@@ -36,8 +36,117 @@ const problems: Record<string, string> = {
   blocked: "Отправка недоступна",
 };
 
+const instructions = {
+  boundary: "Сверьте конец предыдущего пункта и начало следующего. Проверьте, где заканчивается комментарий и нет ли пропуска на стыке страниц.",
+  unreadable: "Увеличьте скан и сравните плохо читаемый фрагмент с текстом и комментарием пункта.",
+  missing: "Найдите все начала пунктов в PDF и сравните со списком ниже. Проверьте, не пропущен ли пункт или его продолжение.",
+  source: "Сравните печатную ссылку в PDF с текстом и комментарием. Если в оригинале ошибка ссылки, сохраняйте её как напечатано.",
+  metadata: "Сравните номер и заголовок раздела, УУР и УДД каждого пункта с подписями в PDF.",
+  mismatch: "Сравните формулировку в PDF с текстом и комментарием пункта. Проверьте числа, ссылки и знаки препинания.",
+};
+
+function highlighted(text: string, quote: string) {
+  const start = quote ? text.indexOf(quote) : -1;
+  return start < 0 ? text : <>{text.slice(0, start)}<mark>{quote}</mark>{text.slice(start + quote.length)}</>;
+}
+
+function ManualReview({ row, report, busy, edit }: {
+  row: Finding; report: Report; busy: boolean; edit?: (point?: string) => void;
+}) {
+  const passages = report.passages ?? [];
+  const end = row.end_page ?? row.page;
+  const previous = passages.filter(item => item.page < row.page).pop();
+  const onPage = passages.filter(item =>
+    item.page <= end && (item.end_page ?? item.page) >= row.page);
+  const ids = new Set(onPage.map(item => item.id));
+  if (row.id) ids.add(row.id);
+  const suggestions = row.review_suggestions ?? [];
+  for (const suggestion of suggestions) if (suggestion.id) ids.add(suggestion.id);
+  if (previous && previous.page === row.page - 1 && !previous.end_page) ids.add(previous.id);
+  const parents = new Set(onPage.map(item => item.continues));
+  const context = passages.filter(item => ids.has(item.id) || parents.has(item.id)
+    || (item.continues && ids.has(item.continues)));
+  const quote = row.quote?.trim() ?? "";
+  const matches = quote ? context.filter(item => item.text.includes(quote) || item.comment.includes(quote)
+    || item.section.includes(quote)) : [];
+  const target = matches.find(item => item.id === row.id) ?? matches.find(item => onPage.includes(item))
+    ?? matches[0] ?? context.find(item => item.id === row.id)
+    ?? context.find(item => suggestions.some(suggestion => suggestion.id === item.id))
+    ?? (row.reason === "source" ? onPage.find(item => item.page === row.page) ?? onPage[0] : undefined);
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = list.current;
+    const active = box?.querySelector("details[open]");
+    if (!box || !active) return;
+    const mark = active.querySelector("mark");
+    const top = (mark ?? active).getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTop += top - (mark ? box.clientHeight / 2 : 0);
+  }, [target?.id, quote]);
+  const hint = row.reason ? instructions[row.reason] : row.kind === "unmatched"
+    ? "Найдите выделенный пункт в PDF. Сверьте страницу, текст и комментарий, включая продолжение на соседней странице."
+    : row.discarded ? instructions.boundary : "Сравните пункты в PDF с разметкой ниже. Проверьте начало и конец каждого пункта, комментарии и переходы между страницами.";
+  return <>
+    <Text size="sm">{hint}</Text>
+    {quote && <div className={styles.quote}>
+      <Text size="xs" fw={600}>{row.visual ? "Фрагмент для сверки" : "Фрагмент из PDF"}
+        {matches.length > 0 && " · в разметке " + matches.map(item => item.id).join(", ")}
+      </Text>
+      <Text size="sm">{quote}</Text>
+    </div>}
+    {suggestions.length > 0 && <details open className={styles.suggestions}>
+      <summary className={styles.summary}>Варианты модели · {suggestions.length}</summary>
+      <Stack gap="xs" mt="xs">
+        <Text size="sm">Не удалось однозначно определить место правки. Сравните варианты с PDF и при необходимости исправьте текст вручную.</Text>
+        {suggestions.map((suggestion, index) => <Difference key={index}
+          label={(suggestion.id ? suggestion.id + " · " : "") + (itemFields[suggestion.field as keyof typeof itemFields] ?? suggestion.field)}
+          before={suggestion.before} after={suggestion.after} previousLabel="Исходный вариант" nextLabel="Вариант модели" />)}
+      </Stack>
+    </details>}
+    <div>
+      <Text size="sm" fw={600}>Разметка на момент сверки · с. {row.page}{end > row.page && "–" + end}</Text>
+      {!onPage.length && <Text size="sm" c="dimmed">{report.passages
+        ? "На этой странице нет отдельных пунктов. Проверьте, продолжается ли предыдущий."
+        : "В этом отчёте нет исходного текста разметки."}</Text>}
+    </div>
+    {!!context.length && <div className={styles.passages} ref={list}>
+      {context.map(item => {
+        const earlier = item.page < row.page;
+        const location = onPage.includes(item)
+          ? earlier ? "Продолжение со стр. " + item.page
+            : item.end_page && item.end_page > item.page ? "Стр. " + item.page + "–" + item.end_page : "Стр. " + item.page
+          : earlier && item === previous && !item.end_page
+            ? "Возможное продолжение со стр. " + item.page : "Связанный пункт · с. " + item.page;
+        const words = (earlier && item.comment ? item.comment : item.text).trim().split(/\s+/);
+        const anchor = (earlier ? words.slice(-9) : words.slice(0, 9)).join(" ");
+        return <details key={item.id} open={item === target} className={styles.passage}>
+          <summary>
+            <strong>{item.id}</strong> · {location}
+            {item.continues && " · Продолжает " + item.continues}
+            <span className={styles.anchor}>{earlier ? "Конец" : "Начало"} · {anchor}</span>
+          </summary>
+          <Stack gap="xs" p="xs" pt={0}>
+            <Text size="xs" c="dimmed">{item.section_no} · {highlighted(item.section, quote)} · УУР {item.uur} · УДД {item.udd}</Text>
+            {edit && <Button variant="light" size="xs" disabled={busy} onClick={() => edit(item.id)}>
+              Исправить {item.id} в черновике
+            </Button>}
+            <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{highlighted(item.text, quote)}</Text>
+            {item.comment && <div>
+              <Text fw={600} size="xs">Комментарий</Text>
+              <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{highlighted(item.comment, quote)}</Text>
+            </div>}
+          </Stack>
+        </details>;
+      })}
+    </div>}
+    {edit && <>
+      <Text size="xs" c="dimmed">Если всё совпадает, нажмите «Проверено вручную». Эта отметка не меняет текст.</Text>
+      {!context.length && <Button variant="default" disabled={busy} onClick={() => edit(row.id)}>Исправить в редакторе</Button>}
+    </>}
+  </>;
+}
+
 function Review({ row, report, busy, ready, decide, edit }: {
-  row: Finding; report: Report; busy: boolean; ready: boolean; decide: (change: Decision) => void; edit: () => void;
+  row: Finding; report: Report; busy: boolean; ready: boolean; decide: (change: Decision) => void; edit: (point?: string) => void;
 }) {
   const proposal = row.candidate;
   const [number, setNumber] = useState(proposal?.section_no ?? "");
@@ -52,6 +161,7 @@ function Review({ row, report, busy, ready, decide, edit }: {
       <Badge color={manual ? "orange" : "teal"} variant="light">{kinds[row.kind]}</Badge>
       <Text fw={600} size="sm">{row.id && row.id + " · "}с. {row.page}{row.end_page && "–" + row.end_page}</Text>
     </Group>
+    {row.visual && <Alert color="orange">Текст не удалось подтвердить автоматически. Сверьте его с изображением страницы.</Alert>}
     {row.field && <Difference label={itemFields[row.field]} before={row.before} after={row.after}
       previousLabel="В разметке" nextLabel="Предложение модели" />}
     {proposal && <>
@@ -59,6 +169,7 @@ function Review({ row, report, busy, ready, decide, edit }: {
         <Text size="sm">{proposal.text}</Text>
         {proposal.comment && <Text mt="sm" size="sm" c="dimmed">{proposal.comment}</Text>}
       </Paper>
+      {proposal.unusual_grade && <Alert color="orange">Нестандартная подпись УДД. Проверьте значение по оригиналу.</Alert>}
       {proposal.incomplete_comment && <Alert color="orange">
         Модель не подтвердила комментарий целиком. В предложение вошёл только текст пункта. Сверьте и дополните комментарий в черновике.
       </Alert>}
@@ -83,13 +194,7 @@ function Review({ row, report, busy, ready, decide, edit }: {
         </SimpleGrid>
       </>}
     </>}
-    {manual && <>
-      <Text size="sm">{row.kind === "unmatched"
-        ? "Модель не смогла сопоставить этот пункт с оригиналом. Проверьте текст и номер страницы."
-        : row.discarded ? "Не удалось подтвердить точный текст предложения. Проверьте границы пункта и продолжение на соседней странице."
-        : "Модель отметила неясный фрагмент. Проверьте, все ли пункты и их продолжения попали в разметку."}</Text>
-      {editable && <Button variant="default" disabled={busy} onClick={edit}>Исправить в редакторе</Button>}
-    </>}
+    {manual && <ManualReview row={row} report={report} busy={busy} edit={editable ? edit : undefined} />}
     {row.decision && <Group gap="xs">
       <Text size="sm" fw={600}>{actions[row.decision.action]}{row.decision.item && " · " + row.decision.item.id} · {row.decision.actor}</Text>
       {!report.readonly && <Button variant="default" size="xs" disabled={busy} onClick={() => decide({ action: "undo" })}>Отменить решение</Button>}
@@ -134,10 +239,10 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
     void client.invalidateQueries({ queryKey: draftsKey });
   };
   const mutation = useMutation({
-    mutationFn: async (change: Decision | "pause" | "resume" | "draft") => {
-      if (change === "draft") {
+    mutationFn: async (change: Decision | "pause" | "resume" | { action: "draft"; point?: string }) => {
+      if (typeof change !== "string" && change.action === "draft") {
         const draft = await http.post<{ id: string }>(checkUrl(id) + "/draft", {});
-        open({ type: "draft", id: draft.id, point: failure ? undefined : row?.id, page });
+        open({ type: "draft", id: draft.id, point: change.point, page });
         return;
       }
       if (typeof change === "string") {
@@ -182,6 +287,10 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
       <div className={styles.title}>
         <Text fw={650} size="sm">{report.title} · {report.version}</Text>
         <Text c="dimmed" size="sm" role="status">{checkStatus(report)}</Text>
+        {!!report.visual_pages?.length && <details>
+          <summary className={styles.summary}>Проверено только по изображению · {report.visual_pages.length} стр.</summary>
+          <Text size="xs" c="dimmed">Без текстового слоя · с. {report.visual_pages.join(", ")}</Text>
+        </details>}
       </div>
       <Group gap="xs">
         {!report.readonly && active && <Button variant="default" size="xs" disabled={busy || report.status === "paused"}
@@ -209,7 +318,7 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
           <Checkbox checked={consent === config.revision} disabled={busy}
             onChange={event => setConsent(event.currentTarget.checked ? config.revision! : "")}
             label={"Разрешаю досверить публичный документ без данных пациентов. Осталось страниц — " +
-              (report.pages - report.done) + (config.route === "local" ? ". Локальная модель." : ". Платные запросы через OpenRouter.")} />
+              (report.pages - report.done) + (config.route === "local" ? ". Локальная модель. " : ". Платные запросы через OpenRouter. ") + scanConsent} />
           <Group><Button size="xs" disabled={consent !== config.revision || busy}
             onClick={() => mutation.mutate("resume")}>Продолжить сверку</Button></Group>
         </> : <Text size="sm">Модель недоступна. Проверьте настройки подключения.</Text>)}
@@ -223,6 +332,18 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
           <Button size="xs" variant={decided && !failure ? "light" : "default"} disabled={busy}
             onClick={() => changeTab(true)}>Разобрано · {report.findings.length - report.pending}</Button>
         </Group>
+        {row && !failure && choices.length > 1 && <Select
+          aria-label="Перейти к замечанию" size="xs" searchable allowDeselect={false}
+          style={{ flex: "1 1 14rem", minWidth: 0, maxWidth: "23rem" }}
+          placeholder="Страница, пункт или тип" nothingFoundMessage="Нет совпадений"
+          value={row.key} disabled={busy}
+          data={choices.map((item, i) => ({
+            value: item.key,
+            label: (i + 1) + ". С. " + item.page + " · " + (item.id ? item.id + " · " : "") +
+              (item.field ? itemFields[item.field] : kinds[item.kind]),
+          }))}
+          onChange={value => { if (value) selectRow(value); }}
+        />}
         {row && !failure && <Group gap={6} wrap="nowrap">
           <ActionIcon aria-label="Предыдущее замечание" variant="default" disabled={!index || busy}
             onClick={() => selectRow(choices[index - 1].key)}><IconChevronLeft size={17} /></ActionIcon>
@@ -233,6 +354,7 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
       </Group>
       {page && end ? <div className={styles.layout}>
         <OriginalPages key={failure ? "error-" + failure : "original-" + row.key} report={report} start={page} end={end}
+          sectionPage={failure ? undefined : row.candidate?.section_page ?? row.section_page}
           loaded={n => {
             if (!failure) setLoaded(current => ({
               key: row.key, pages: current?.key === row.key ? [...current.pages, n] : [n],
@@ -242,11 +364,11 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
           <Text fw={600}>Страница {failure} не обработана</Text>
           <Text size="sm">{problems[report.failures[String(failure)]] || "Нет результата сверки."}</Text>
           {!report.readonly && <Button variant="default" disabled={busy}
-            onClick={() => mutation.mutate("draft")}>Исправить в редакторе</Button>}
+            onClick={() => mutation.mutate({ action: "draft" })}>Исправить в редакторе</Button>}
           <Button variant="light" onClick={() => setFailure(undefined)}>К замечаниям</Button>
         </Stack> : <Review key={row.key} row={row} report={report} busy={busy}
           ready={loaded?.key === row.key && loaded.pages.includes(page) && loaded.pages.includes(row.end_page ?? page)}
-          decide={mutation.mutate} edit={() => mutation.mutate("draft")} />}
+          decide={mutation.mutate} edit={point => mutation.mutate({ action: "draft", point })} />}
       </div> : <Paper p="md" withBorder>
         <Text fw={600}>{decided ? "Пока нет решений" : complete
           ? report.findings.length ? "Все замечания разобраны" : "Модель не нашла расхождений"

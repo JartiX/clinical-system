@@ -1,6 +1,7 @@
 """Сверка распознанных пунктов КР с печатным оригиналом для проверки экспертом."""
 
 import json
+import re
 from difflib import SequenceMatcher
 from typing import Literal
 from unicodedata import category
@@ -8,7 +9,7 @@ from unicodedata import category
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _MAX_QUOTES = 32
-_MAX_LENGTH = 96
+_MAX_LENGTH = 240
 
 
 class _StrictModel(BaseModel):
@@ -20,6 +21,9 @@ class Passage(_StrictModel):
     text: str = Field(pattern=r"\S", max_length=12_000)
     comment: str = Field(max_length=12_000)
     section: str = Field(pattern=r"\S", max_length=1024)
+    section_no: str | None = Field(default=None, max_length=48)
+    uur: Literal["A", "B", "C", "А", "В", "С"] | None = None
+    udd: int | None = None
 
     @field_validator("text", "comment", "section")
     @classmethod
@@ -36,7 +40,7 @@ class _Status(_StrictModel):
 
 class _Suggestion(_StrictModel):
     id: str
-    field: Literal["text", "comment", "section"]
+    field: Literal["text", "comment", "section", "section_no", "uur", "udd"]
     before: str
     after: str
 
@@ -46,6 +50,8 @@ class _Reply(_StrictModel):
     suggestions: list[_Suggestion] = Field(max_length=_MAX_QUOTES)
     needs_review: bool
     additions: list[dict] = Field(default_factory=list, max_length=8)
+    reason: Literal["boundary", "unreadable", "missing", "source", "metadata", "mismatch"] | None = None
+    quote: str | None = Field(default=None, max_length=240)
 
 
 def _index(items: list[Passage]) -> dict[str, Passage]:
@@ -82,14 +88,25 @@ needs_review: true. Контекст соседних пунктов дан то
 рекомендации, который не удалось сопоставить с переданными пунктами,
 или из-за плохой читаемости нельзя уверенно проверить страницу. Иначе false.
 Обложка, оглавление, ссылки, библиография и служебные элементы сами по себе
-не требуют ручной проверки. УУР и УДД не переданы намеренно, не считай
-их пропусками. Если видишь ОТДЕЛЬНЫЙ ПОЛНОСТЬЮ ЧИТАЕМЫЙ пропущенный пункт
+не требуют ручной проверки. Страницы без текстового слоя читай прямо с изображения.
+Не считай пропуском совпадающее продолжение предыдущего пункта. Не исправляй
+опечатки самого оригинала, оформление ссылок, переносы строк или одинаковые
+по начертанию символы. При дефекте печатной ссылки отметь source и приведи её.
+При needs_review=true укажи reason: boundary (неясная граница), unreadable
+(плохо видно), missing (пропуск), source (дефект подлинника), metadata (реквизиты)
+или mismatch (расхождение). В quote скопируй точный проблемный фрагмент до 160
+символов, если он читается. Иначе quote:null. Не придумывай пояснения.
+Если видишь ОТДЕЛЬНЫЙ ПОЛНОСТЬЮ ЧИТАЕМЫЙ пропущенный пункт
 со своими УУР и УДД, включи его в additions (до 8), без выдуманного номера.
 Формат каждого элемента {"text":"весь пункт до маркера УУР","comment":"","section_no":null,
-"section":null,"uur":null,"udd":null}. Скопируй полностью текст без маркера списка,
+"section":null,"uur":null,"udd":null,"spans_pages":false}. Скопируй полностью текст без маркера списка,
 включая отрицания, числа, ссылки, пунктуацию. Только напечатанные рядом реквизиты,
 УУР как A, B или C, УДД целое 1–5. Неизвестные реквизиты оставляй null,
-отсутствующий комментарий пустым. Не дублируй переданные пункты или их продолжения.
+отсутствующий комментарий пустым. Восстанови все видимые поля, в том числе
+комментарий и полный заголовок из нескольких строк. Раздел действует до
+следующего заголовка. Не путай уровни соседних пунктов. Если окончание, уровни
+или комментарий на втором изображении, укажи spans_pages:true.
+Не дублируй переданные пункты или их продолжения.
 Неполный пункт, сомнение в полноте или ещё одно расхождение без конкретной правки —
 needs_review: true. При полном предложении одного нового пункта флаг дополнительно
 не нужен. Верни только JSON без других полей и пояснений."""
@@ -102,7 +119,7 @@ needs_review: true. При полном предложении одного но
 Дословные новые пункты помести только в additions. Если текст вверху явно
 продолжает предыдущую страницу, не дублируй его. items и suggestions оставь пустыми.
 Формат ответа:
-{"items":[],"suggestions":[],"additions":[],"needs_review":false}
+{"items":[],"suggestions":[],"additions":[],"needs_review":false,"reason":null,"quote":null}
 Пункты для сверки (JSON):
 []"""
         )
@@ -116,7 +133,10 @@ needs_review: true. При полном предложении одного но
 id — внутренний код, он может отсутствовать на фото. Не угадывай продолжения,
 пропущенные или неразборчивые фрагменты. Для false правки запрещены.
 Сверь посимвольно text (текст), comment (комментарий), section (заголовок
-раздела без номера), только если соответствующий фрагмент виден. Проверяй
+раздела без номера), section_no (номер), uur и udd. Для трёх последних
+полей указывай полное значение before и after строками, например "2" и "3".
+Меняй их только при отчётливо видимых реквизитах именно этого пункта.
+Не добавляй выводы или сведения, которых нет в оригинале. Проверяй
 смешение кириллицы и латиницы, цифры, пробелы, знаки. Не нормализуй автоматически.
 Предложи эксперту лишь небольшие точечные исправления ошибок распознавания.
 before — дословная уникальная цитата из входного поля, включая пробелы и регистр.
@@ -128,7 +148,7 @@ after — этот же фрагмент по печатному оригина�
 Если начертания не различаются и нет доказательства ошибки, пропусти замену.
 Дай до {_MAX_QUOTES} предложений.
 При отсутствии правок верни suggestions: []. Формат ответа:
-{{"items":[{{"id":"{items[0].id}","visible":true}}],"suggestions":[{{"id":"{items[0].id}","field":"text","before":"…","after":"…"}}],"additions":[],"needs_review":false}}
+{{"items":[{{"id":"{items[0].id}","visible":true}}],"suggestions":[{{"id":"{items[0].id}","field":"text","before":"…","after":"…"}}],"additions":[],"needs_review":false,"reason":null,"quote":null}}
 Пункты для сверки (JSON):
 {data}"""
     )
@@ -141,10 +161,10 @@ def _local_change(before: str, after: str) -> bool:
         return False
     if any(category(c) in {"Cc", "Cf", "Cs"} and c not in "\r\n\t" for c in after):
         return False
-    # Ограничиваем и дописки, и переписывание фрагмента той же длины.
+    # При любом размере ошибки сохраняем связь с исходной цитатой.
     matched = sum(b.size for b in SequenceMatcher(None, before, after).get_matching_blocks())
     length = max(len(before), len(after))
-    return length - matched <= min(12, max(1, length // 3))
+    return length - matched <= max(1, length // 3)
 
 
 def _unique_keys(pairs: list[tuple]) -> dict:
@@ -166,10 +186,46 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
         raise ValueError("Нет однозначного результата сверки для каждого пункта")
 
     candidates = []
+    unresolved = []
+    unchanged = 0
     for edit in reply.suggestions:
-        if not visible.get(edit.id) or not _local_change(edit.before, edit.after):
+        if edit.before == edit.after and edit.before.strip() and visible.get(edit.id):
+            unchanged += 1
+            continue
+        if (
+            visible.get(edit.id)
+            and 0 < len(edit.before) <= _MAX_LENGTH
+            and 0 < len(edit.after) <= _MAX_LENGTH
+            and edit.before != edit.after
+            and not any(category(c).startswith("C") and c not in "\r\n\t" for c in edit.before + edit.after)
+        ):
+            unresolved.append(edit.model_dump())
+        if not visible.get(edit.id):
             continue
         source = getattr(index[edit.id], edit.field)
+        if edit.field in {"uur", "udd", "section_no"}:
+            if source is None or str(source) != edit.before or edit.before == edit.after:
+                continue
+            pattern = {"uur": "[ABCАВС]", "udd": "[1-5]", "section_no": r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,6}"}
+            if not re.fullmatch(pattern[edit.field], edit.after):
+                continue
+            if edit.field == "uur" and edit.before.translate(
+                str.maketrans("АВС", "ABC")
+            ) == edit.after.translate(str.maketrans("АВС", "ABC")):
+                continue
+            source = str(source)
+        elif edit.field == "section":
+            # Заголовок в разметке может быть оборван на переносе или относиться к предыдущему разделу.
+            if not edit.before.strip() or (edit.before != source and not _local_change(edit.before, edit.after)):
+                continue
+            if (
+                not edit.after.strip()
+                or len(edit.after) > 1024
+                or any(category(c).startswith("C") for c in edit.after)
+            ):
+                continue
+        elif not _local_change(edit.before, edit.after):
+            continue
         start = source.find(edit.before)
         # Учитываем и перекрывающиеся вхождения одной цитаты.
         if start < 0 or source.find(edit.before, start + 1) >= 0:
@@ -189,10 +245,18 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
             for b in candidates
         )
     ]
+    unresolved = [
+        edit
+        for edit in unresolved
+        if not any(all(suggestion[key] == value for key, value in edit.items()) for suggestion in suggestions)
+    ]
     return {
         "suggestions": suggestions,
         "unmatched": [key for key in index if not visible[key]],
-        "discarded": len(reply.suggestions) - len(suggestions),
-        "needs_review": reply.needs_review,
+        "discarded": len(reply.suggestions) - len(suggestions) - unchanged,
+        "needs_review": reply.needs_review or bool(reply.reason),
+        **({"reason": reply.reason} if reply.reason else {}),
+        **({"quote": reply.quote} if reply.quote else {}),
+        **({"review_suggestions": unresolved} if unresolved else {}),
         **({"additions": reply.additions} if reply.additions else {}),
     }
