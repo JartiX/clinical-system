@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Loader, Modal, Paper, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Button, Group, Loader, Menu, Modal, Paper, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconDownload } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -7,13 +7,18 @@ import { plural } from "../../lib/format";
 import { downloadEdition, getHistory, historyKey, publicationDate, type GuidelinePublication } from "./guidelineDocuments";
 import styles from "./GuidelineEditor.module.css";
 
-type ExportProps = { editionId: string; code: string; format: "csv" | "json" };
+type ExportProps = { editionId: string; code: string; format: "csv" | "json"; menu?: boolean };
 
-export function ExportEdition({ editionId, code, format }: ExportProps) {
+export function ExportEdition({ editionId, code, format, menu = false }: ExportProps) {
   const download = useMutation({
     mutationFn: () => downloadEdition(editionId, code, format),
     onError: (error) => notifications.show({ color: "red", message: error.message }),
   });
+  if (menu) return (
+    <Menu.Item leftSection={<IconDownload size={15} />} disabled={download.isPending} onClick={() => download.mutate()}>
+      Скачать {format.toUpperCase()}
+    </Menu.Item>
+  );
   return (
     <Button
       variant="default"

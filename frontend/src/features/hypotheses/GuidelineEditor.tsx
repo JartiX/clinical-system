@@ -1,19 +1,19 @@
 import {
-  Alert, Badge, Button, Checkbox, Group, Modal, Paper, Progress, Stack, Tabs, Text, Textarea, TextInput, Title,
+  Alert, Badge, Button, Checkbox, Group, Menu, Modal, Paper, Progress, Stack, Tabs, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconArrowLeft, IconChevronLeft, IconChevronRight, IconDeviceFloppy, IconDownload } from "@tabler/icons-react";
+import { IconArrowLeft, IconChevronLeft, IconChevronRight, IconDeviceFloppy, IconDots, IconDownload, IconMinus, IconPlus } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useSearchParams } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { plural } from "../../lib/format";
 import { useIsCompact, useIsMobile } from "../../lib/useIsMobile";
-import { DocumentDifferences, DocumentFields, Difference, ItemDifferences, ItemFields, ItemReading, OriginalPdf, RemovedItems, useOriginalPdf } from "./GuidelineFields";
+import { DocumentDifferences, DocumentFields, Difference, EditsPreview, ItemDifferences, ItemFields, ItemReading, OriginalPdf, RemovedItems, useOriginalPdf } from "./GuidelineFields";
 import { GuidelinePointList } from "./GuidelinePointList";
 import type { Guideline } from "./board";
 import {
-  changedItemFields, documentDifferences, documentErrors, downloadWorkingCopy, draftsKey, getEdition, getHistory,
+  changedItemFields, documentDifferences, documentErrors, documentFieldKeys, downloadWorkingCopy, draftsKey, getEdition, getHistory,
   historyKey, publicationDate, publishEdition, saveDraft, type EditSession, type GuidelineDocument, type GuidelineItem,
 } from "./guidelineDocuments";
 import styles from "./GuidelineEditor.module.css";
@@ -28,7 +28,7 @@ type Props = {
 
 const editorTitles = {
   import: "Вычитка новой редакции",
-  edit: "Исправление действующей редакции",
+  edit: "Исправить пункт",
   restore: "Сверка для восстановления",
 };
 
@@ -43,10 +43,19 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const [reason, setReason] = useState(seed.reason);
   const [reviewed, setReviewed] = useState(() => new Set(seed.reviewed_ids));
   const [draft, setDraft] = useState(seed.draft);
-  const [dirty, setDirty] = useState(seed.kind === "import" && !seed.draft);
-  const [pointId, setPointId] = useState(initialPoint ?? seed.document.items[0]?.id ?? "");
+  const [savedCopy, setSavedCopy] = useState({ doc, reason, reviewed });
+  const editing = seed.kind === "edit";
+  const [pointId, setPointId] = useState(() => {
+    if (initialPoint) return initialPoint;
+    if (seed.draft && editing) {
+      const diff = documentDifferences(seed.document, seed.original);
+      const firstChange = seed.document.items.find(({ id }) => diff.updated.has(id) || diff.added.has(id));
+      if (firstChange) return firstChange.id;
+    }
+    return seed.document.items[0]?.id ?? "";
+  });
   const [tab, setTab] = useState<Tab>(seed.kind === "restore" ? "compare" : "fields");
-  const [panel, setPanel] = useState<"points" | "item">(initialPoint ? "item" : "points");
+  const [panel, setPanel] = useState<"points" | "item">(initialPoint || editing ? "item" : "points");
   const [stage, setStage] = useState<Stage>("workspace");
   const [action, setAction] = useState<ItemAction | null>(null);
   const [newId, setNewId] = useState("");
@@ -93,6 +102,22 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     || restoring && seed.previous === seed.source_edition;
   const stale = Boolean(publicationChanged || wrongEdition);
   const canEdit = !restoring;
+  const dirty = Boolean(seed.kind === "import" && !draft) || (
+    reason.trim() !== savedCopy.reason.trim() ||
+    !restoring && (
+      reviewed.size !== savedCopy.reviewed.size || [...reviewed].some(id => !savedCopy.reviewed.has(id)) ||
+      doc !== savedCopy.doc && (
+        doc.items.length !== savedCopy.doc.items.length ||
+        documentFieldKeys.some(field => doc[field] !== savedCopy.doc[field]) ||
+        doc.items.some((item, index) => {
+          const saved = savedCopy.doc.items[index];
+          return item !== saved && (item.id !== saved.id || changedItemFields(item, saved).length > 0);
+        })
+      )
+    )
+  );
+  const changedSource = canEdit && (doc.source_file !== original.source_file ||
+    doc.pages !== original.pages || editing && doc.version !== original.version);
 
   const saveCurrent = async () => {
     if (seed.kind === "restore") throw new Error("Восстановление можно только опубликовать.");
@@ -113,7 +138,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     mutationFn: saveCurrent,
     onSuccess: ({ id, version, updated_at }) => {
       setDraft({ id, version, updated_at });
-      setDirty(false);
+      setSavedCopy({ doc, reason, reviewed });
       setStage("workspace");
       void client.invalidateQueries({ queryKey: draftsKey });
       notifications.show({ color: "teal", message: "Черновик сохранён" });
@@ -133,7 +158,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       const saved = draft && dirty ? await saveCurrent() : draft;
       if (saved && saved.version !== draft?.version) {
         setDraft(saved);
-        setDirty(false);
+        setSavedCopy({ doc, reason, reviewed });
         void client.invalidateQueries({ queryKey: draftsKey });
       }
       return publishEdition({
@@ -149,7 +174,6 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       });
     },
     onSuccess: (result) => {
-      setDirty(false);
       const refreshed = client.invalidateQueries({ queryKey: ["guidelines"] });
       void client.invalidateQueries({ queryKey: ["patient"] });
       void client.invalidateQueries({ queryKey: draftsKey });
@@ -177,6 +201,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const closeEditor = () => {
     if (pending) return;
     if (navigationBlocked) blocker.reset();
+    else if (stage !== "workspace") setStage("workspace");
     else if (dirty) setStage("leave");
     else close();
   };
@@ -197,7 +222,6 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
 
   function changeDocument(fields: Partial<GuidelineDocument>, affected: string[] = []) {
     setDoc((current) => ({ ...current, ...fields }));
-    setDirty(true);
     setVerified(false);
     if (affected.length) {
       setReviewed((current) => {
@@ -227,7 +251,6 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
 
   function markReviewed(ids: string[]) {
     setReviewed((current) => new Set([...current, ...ids]));
-    if (!restoring) setDirty(true);
   }
 
   function addPoint() {
@@ -276,24 +299,38 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const linkedItems = active ? doc.items.filter((item) => item.continues === active.id) : [];
   const invalidId = newId !== "" && (!/^K[0-9]{1,10}$/.test(newId.trim().toUpperCase()) ||
     doc.items.some((item) => item.id === newId.trim().toUpperCase()));
-  const showReviewAction = active && (seed.kind !== "edit" || differences.added.has(active.id) || differences.updated.has(active.id));
+  const showReviewAction = active && (!editing || reviewCount > 1 && (
+    differences.added.has(active.id) || differences.updated.has(active.id)
+  ));
   const reviewingAllowed = !active || !errors.items.has(active.id);
   const draftConflict = save.error instanceof ApiError && save.error.status === 409;
   const publishConflict = publish.error instanceof ApiError && publish.error.status === 409;
-  const cannotPublish = pending || stale || publishConflict || draftConflict || errors.any || history.isError ||
+  const cannotPublish = changedSource || pending || stale || publishConflict || draftConflict || errors.any || history.isError ||
     (seed.kind === "import" && Boolean(seed.previous) && !previous.data) || (seed.kind === "edit" && !hasChanges);
   const currentEdition = live ? live.previous : seed.previous;
 
   function showFirstError() {
     setStage("workspace");
     if (Object.keys(errors.document).length) {
-      setTab("document");
+      setTab(editing ? "source" : "document");
       setPanel("item");
       return;
     }
     const first = errors.items.keys().next().value;
     if (first) showPoint(first);
     setTab("fields");
+  }
+
+  function beginAdd() {
+    setNewId("");
+    setAction("add");
+    setPanel("item");
+  }
+
+  function requestRemoval() {
+    setTab("fields");
+    setPanel("item");
+    setAction("remove");
   }
 
   function openCurrent() {
@@ -307,7 +344,8 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       opened
       size={visibleStage === "workspace" ? "min(1250px, 96vw)" : "xl"}
       fullScreen={mobile}
-      title={editorTitles[seed.kind]}
+      title={visibleStage === "publish" ? (restoring ? "Восстановить редакцию" : "Проверить изменения")
+        : visibleStage === "save" ? "Сохранить личный черновик" : editorTitles[seed.kind]}
       onClose={closeEditor}
       closeOnClickOutside={false}
       classNames={{ title: styles.dialogTitle, body: styles.wrap }}
@@ -336,10 +374,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         </Stack>
       ) : visibleStage === "save" || visibleStage === "publish" ? (
         <Stack gap="sm">
-          <Title order={2} size="h3">
-            {visibleStage === "save" ? "Сохранить личный черновик" : restoring ? "Восстановить редакцию" : "Опубликовать редакцию"}
-          </Title>
-          <Text size="sm">{doc.id} · {doc.title} · {doc.version}</Text>
+          <Text fw={600}>{doc.title} · {doc.version}</Text>
           {visibleStage === "save" ? (
             <Text size="sm" c="dimmed">Черновик доступен из раздела «Мои черновики». Он сохраняет правки и отметки сверки.</Text>
           ) : (
@@ -352,13 +387,16 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                   ].filter(Boolean).join(" · ")
                   : `Будет опубликовано ${plural(doc.items.length, "пункт", "пункта", "пунктов")}.`}
               </Text>
-              {reviewCount > 0 && reviewedCount < reviewCount && (
+              {editing && <EditsPreview doc={doc} original={original} differences={differences} />}
+              {reviewCount > (editing ? 1 : 0) && reviewedCount < reviewCount && (
                 <Alert color="orange" title="Остались пункты без отметки о сверке">
                   {plural(reviewCount - reviewedCount, "пункт", "пункта", "пунктов")} без отметки.
                   Вернитесь к редактору для проверки или подтвердите ниже, что сверили весь материал по подлиннику.
                 </Alert>
               )}
-              {seed.previous && <Alert color="blue">Прежние публикации и ссылки сохранятся. Гипотезы со ссылками на прежнюю редакцию потребуют пересмотра.</Alert>}
+              {seed.previous && <Text size="sm" c="dimmed">
+                Прежняя редакция останется в истории. Гипотезы со ссылками на неё потребуется пересмотреть.
+              </Text>}
               {lost.length > 0 && (
                 <Alert color="orange" title={`Из действующей редакции уйдут пункты · ${lost.length}`}>
                   <Text size="sm" className={styles.lost}>{lost.map((item) => item.id + " (с. " + item.page + ")").join(", ")}</Text>
@@ -369,7 +407,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
           )}
           <Textarea
             label={visibleStage === "publish" ? "Причина публикации" : "Заметка о правках"}
-            description={visibleStage === "save" ? "Необязательно. Без данных пациентов." : "Кратко опишите изменения, без данных пациентов."}
+            description={visibleStage === "save" ? "Необязательно. Без данных пациентов." : "Кратко опишите правку без данных пациентов. Не менее трёх символов."}
             placeholder={visibleStage === "publish" ? "Например, исправлен разрыв в заголовке по подлиннику" : undefined}
             disabled={pending}
             required={visibleStage === "publish"}
@@ -380,7 +418,6 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
             value={reason}
             onChange={(event) => {
               setReason(event.currentTarget.value);
-              setDirty(true);
               setVerified(false);
             }}
           />
@@ -390,7 +427,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
           ) : (
             <Checkbox disabled={pending} checked={verified} onChange={(event) => setVerified(event.currentTarget.checked)}
               label={seed.kind === "edit"
-                ? "Я сверил правки с подлинником и подтвердил сохранение клинического смысла."
+                ? "Я сверил правки с оригиналом. Клинический смысл сохранён."
                 : "Я сверил все пункты с подлинником и подтвердил сохранение клинического смысла."} />
           )}
           {(visibleStage === "save" ? save.error : publish.error) && (
@@ -413,7 +450,28 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         </Stack>
       ) : (
         <Stack gap="md">
-          <Paper withBorder p="md" className={styles.summary}>
+          {editing ? (
+            <div className={styles.editHeader}>
+              <div className={styles.summaryTitle}>
+                <Text fw={650}>{doc.title}</Text>
+                <Text c="dimmed" size="sm">{doc.version} · Сверьте текст с оригиналом</Text>
+              </div>
+              {draft && <Text size="xs" c="dimmed">{dirty ? "Есть несохранённые правки" : "Черновик сохранён"}</Text>}
+              <Menu position="bottom-end" withinPortal>
+                <Menu.Target>
+                  <Button size="xs" variant="default" leftSection={<IconDots size={16} />}>Ещё</Button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Item leftSection={<IconPlus size={16} />} onClick={beginAdd}>Добавить пункт</Menu.Item>
+                  <Menu.Item leftSection={<IconDownload size={16} />} onClick={() => downloadWorkingCopy(doc)}>Скачать рабочий JSON</Menu.Item>
+                  {doc.items.length > 1 && <Menu.Item color="red" leftSection={<IconMinus size={16} />}
+                    onClick={requestRemoval}>
+                    Убрать пункт {active.id}
+                  </Menu.Item>}
+                </Menu.Dropdown>
+              </Menu>
+            </div>
+          ) : <Paper withBorder p="md" className={styles.summary}>
             <Stack gap="xs">
               <Group justify="space-between" align="start" gap="xs">
                 <div className={styles.summaryTitle}>
@@ -425,9 +483,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
               <Text size="sm">
                 {restoring
                   ? "Проверьте прежнюю редакцию и сравните её с действующей. Восстановление будет записано в историю публикаций."
-                  : seed.kind === "edit"
-                    ? "Исправляйте ошибки распознавания по подлиннику, сохраняя клинический смысл. Сверьте изменённые пункты."
-                    : "Сверьте все пункты с подлинником. Исправляйте только то, что расходится с оригиналом."}
+                  : "Сверьте все пункты с подлинником. Исправляйте только то, что расходится с оригиналом."}
               </Text>
               <Group gap="sm">
                 <Text size="xs" c="dimmed">
@@ -437,7 +493,16 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 {draft && <Text size="xs" c="dimmed">Сохранено {publicationDate(draft.updated_at)}</Text>}
               </Group>
             </Stack>
-          </Paper>
+          </Paper>}
+          {changedSource && (
+            <Alert color="orange" title="В черновике изменены сведения об оригинале">
+              <Text size="sm">Чтобы сохранить правки пунктов, верните исходные сведения. Если это другой документ, скачайте рабочую копию и загрузите её как новую редакцию.</Text>
+              <Stack my="xs"><DocumentDifferences doc={doc} original={original} restore={false} /></Stack>
+              <Button size="xs" variant="default" onClick={() => changeDocument({
+                source_file: original.source_file, pages: original.pages, version: editing ? original.version : doc.version,
+              })}>Вернуть сведения об оригинале</Button>
+            </Alert>
+          )}
           {(stale || draftConflict || publishConflict) && (
             <Alert color="orange" title={stale ? "Действующая публикация изменилась" : "Черновик изменился"}>
               <Stack gap="xs">
@@ -468,7 +533,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
               <GuidelinePointList items={doc.items} activeId={active?.id ?? ""} open={showPoint}
                 updated={differences.updated} added={differences.added} reviewed={reviewed} errorIds={errorIds} disabled={pending}
                 reviewChangesOnly={seed.kind === "edit"}
-                add={canEdit ? () => { setNewId(""); setAction("add"); setPanel("item"); } : undefined} />
+                add={seed.kind === "import" ? beginAdd : undefined} />
             </aside>
             <section className={styles.itemPanel}>
               <Stack gap="sm">
@@ -504,17 +569,29 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                           onClick={() => showPoint(doc.items[index + 1].id)}><IconChevronRight size={19} /></Button>
                       </Group>
                     </Group>
+                    {action === "remove" && (
+                      <Alert color="orange" title={`Убрать пункт ${active.id} из редакции?`}>
+                        <Text size="sm">
+                          {linkedItems.length > 0 ? "Связь с этим пунктом будет снята у продолжений: " + linkedItems.map((item) => item.id).join(", ") + "."
+                            : "Пункт будет исключён из новой публикации."}
+                        </Text>
+                        <Group gap="xs" mt="xs">
+                          <Button size="xs" color="red" onClick={removePoint}>Убрать пункт</Button>
+                          <Button size="xs" variant="default" onClick={() => setAction(null)}>Отмена</Button>
+                        </Group>
+                      </Alert>
+                    )}
                     <Tabs value={tab} onChange={(value) => { setTab((value ?? "fields") as Tab); setAction(null); }} keepMounted={false}>
                       <Tabs.List className={styles.tabs}>
                         <Tabs.Tab value="fields">{restoring ? "Текст" : "Правка"}</Tabs.Tab>
                         <Tabs.Tab value="compare">{restoring ? "Сравнение" : "До и после"}</Tabs.Tab>
-                        <Tabs.Tab value="source">Подлинник</Tabs.Tab>
-                        <Tabs.Tab value="document">Документ</Tabs.Tab>
+                        <Tabs.Tab value="source">Оригинал</Tabs.Tab>
+                        {!editing && <Tabs.Tab value="document">Документ</Tabs.Tab>}
                       </Tabs.List>
                       <Tabs.Panel value="fields" pt="sm">
                         {restoring ? <ItemReading item={active} /> : (
-                          <Stack gap="sm">
-                            <ItemFields item={active} document={doc} change={changeItem} errors={errors.items.get(active.id)} disabled={pending} />
+                          <ItemFields key={active.id} item={active} document={doc} change={changeItem}
+                            errors={errors.items.get(active.id)} disabled={pending}>
                             {headingTargets.length > 0 && (
                               <Paper withBorder p="sm">
                                 <Stack gap="xs">
@@ -549,7 +626,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                                 </Stack>
                               </Paper>
                             )}
-                          </Stack>
+                          </ItemFields>
                         )}
                       </Tabs.Panel>
                       <Tabs.Panel value="compare" pt="sm">
@@ -571,11 +648,14 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                         </Stack>
                       </Tabs.Panel>
                       <Tabs.Panel value="source" pt="sm">
-                        <OriginalPdf file={file} setFile={setFile} checked={pdf} doc={doc} item={active} />
+                        <Stack gap="sm">
+                          {editing && <DocumentFields doc={doc} change={changeDocument} errors={errors.document} disabled={pending} importing={false} />}
+                          <OriginalPdf file={file} setFile={setFile} checked={pdf} doc={doc} item={active} />
+                        </Stack>
                       </Tabs.Panel>
                       <Tabs.Panel value="document" pt="sm">
                         <Stack gap="sm">
-                          {canEdit ? <DocumentFields doc={doc} change={changeDocument} errors={errors.document} disabled={pending} canChangeVersion={seed.kind === "import"} />
+                          {canEdit ? <DocumentFields doc={doc} change={changeDocument} errors={errors.document} disabled={pending} importing />
                             : differences.fields.length > 0
                               ? <DocumentDifferences doc={doc} original={original} restore />
                               : <Text size="sm" c="dimmed">Сведения о документе совпадают с действующей редакцией.</Text>}
@@ -605,27 +685,15 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                             ))}
                           </Group>
                         )}
-                        {action === "remove" ? (
-                          <Alert color="orange" title={`Убрать пункт ${active.id} из редакции?`}>
-                            <Text size="sm">
-                              {linkedItems.length > 0 ? "Связь с этим пунктом будет снята у продолжений: " + linkedItems.map((item) => item.id).join(", ") + "."
-                                : "Пункт будет исключён из новой публикации."}
-                            </Text>
-                            <Group gap="xs" mt="xs">
-                              <Button size="xs" color="red" onClick={removePoint}>Убрать пункт</Button>
-                              <Button size="xs" variant="default" onClick={() => setAction(null)}>Отмена</Button>
-                            </Group>
-                          </Alert>
-                        ) : (
+                        {action !== "remove" && (
                           <Group justify="space-between" gap="xs">
                             {showReviewAction && (reviewed.has(active.id) ? (
                               <Button size="xs" color="teal" variant="light" onClick={() => {
                                 setReviewed((current) => { const next = new Set(current); next.delete(active.id); return next; });
-                                if (!restoring) setDirty(true);
                               }}>Сверен · снять отметку</Button>
                             ) : <Button size="xs" variant="light" disabled={!reviewingAllowed} onClick={() => markReviewed([active.id])}>Отметить как сверенный</Button>)}
-                            {canEdit && doc.items.length > 1 && (
-                              <Button size="xs" variant="subtle" color="red" onClick={() => setAction("remove")}>Убрать пункт</Button>
+                            {seed.kind === "import" && doc.items.length > 1 && (
+                              <Button size="xs" variant="subtle" color="red" onClick={requestRemoval}>Убрать пункт</Button>
                             )}
                           </Group>
                         )}
@@ -642,16 +710,21 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
             </Alert>
           )}
           <Group className={styles.footer} justify="space-between" gap="xs">
-            <Button size="sm" variant="subtle" leftSection={<IconDownload size={16} />} onClick={() => downloadWorkingCopy(doc)}>
+            {editing ? (
+              <Text size="sm" c="dimmed" aria-live="polite">
+                {changedCount ? "Правки · " + plural(changedCount, "пункт", "пункта", "пунктов")
+                  : differences.fields.length ? "Изменены сведения о документе" : "Пока нет изменений"}
+              </Text>
+            ) : <Button size="sm" variant="subtle" leftSection={<IconDownload size={16} />} onClick={() => downloadWorkingCopy(doc)}>
               Скачать рабочий JSON
-            </Button>
-            <Group gap="xs">
+            </Button>}
+            <Group gap="xs" className={styles.footerActions}>
               {canEdit && (
-                <Button size="sm" variant="default" leftSection={<IconDeviceFloppy size={16} />} disabled={errors.any || draftConflict}
+                <Button size="sm" variant="default" leftSection={<IconDeviceFloppy size={16} />} disabled={errors.any || draftConflict || changedSource || !dirty}
                   onClick={() => { setConsent(false); setStage("save"); }}>Сохранить черновик</Button>
               )}
               <Button size="sm" disabled={cannotPublish} onClick={() => { setVerified(false); setStage("publish"); }}>
-                {restoring ? "К восстановлению" : "К публикации"}
+                {restoring ? "К восстановлению" : editing ? "Проверить изменения" : "К публикации"}
               </Button>
             </Group>
           </Group>

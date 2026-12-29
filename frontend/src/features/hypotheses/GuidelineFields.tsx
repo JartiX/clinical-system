@@ -1,10 +1,12 @@
 import {
-  Alert, Anchor, Badge, Button, FileInput, Group, NumberInput, Pagination, Paper, Select, SimpleGrid, Stack, Text, Textarea, TextInput,
+  Anchor, Badge, Button, FileInput, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Text, Textarea, TextInput, UnstyledButton,
 } from "@mantine/core";
-import { IconExternalLink } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { IconChevronDown, IconExternalLink } from "@tabler/icons-react";
+import { type ReactNode, useEffect, useId, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
+import { plural } from "../../lib/format";
 import {
-  changedItemFields, documentFieldKeys, documentFields, itemFields, joinedHeading,
+  changedItemFields, type documentDifferences, documentFieldKeys, documentFields, itemFields, joinedHeading,
   type GuidelineDocument, type GuidelineItem,
 } from "./guidelineDocuments";
 import styles from "./GuidelineEditor.module.css";
@@ -15,87 +17,150 @@ type ItemFieldsProps = {
   change: (fields: Partial<GuidelineItem>) => void;
   errors?: Partial<Record<keyof GuidelineItem, string>>;
   disabled: boolean;
+  children?: ReactNode;
 };
 
-export function ItemFields({ item, document, change, errors, disabled }: ItemFieldsProps) {
+// Дополнительные поля не занимают место, пока эксперт правит только текст пункта.
+function DetailSection({ label, preview, children, invalid = false }: {
+  label: string;
+  preview?: string;
+  children: ReactNode;
+  invalid?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const open = invalid || expanded;
+  // После исправления ошибки оставляем поля открытыми, чтобы не потерять фокус при вводе.
+  useEffect(() => { if (invalid) setExpanded(true); }, [invalid]);
+  return (
+    <div className={styles.detail}>
+      <UnstyledButton type="button" className={styles.detailToggle} aria-expanded={open}
+        aria-controls={id} aria-label={label} aria-disabled={invalid} onClick={() => { if (!invalid) setExpanded(!open); }}>
+        <IconChevronDown size={16} aria-hidden />
+        <span className={styles.detailLabel}>{label}</span>
+        {!open && preview && <span className={styles.detailValue}>{preview}</span>}
+      </UnstyledButton>
+      <div id={id} hidden={!open}>
+        {open && <Stack gap="sm" pb="sm">{children}</Stack>}
+      </div>
+    </div>
+  );
+}
+
+export function ItemFields({ item, document, change, errors, disabled, children }: ItemFieldsProps) {
   const index = document.items.indexOf(item);
   const joined = joinedHeading(item.section);
   const uurOptions = ["A", "B", "C", ...(/[АВС]/.test(item.uur) ? [item.uur] : [])];
+  const heading = [item.section_no, item.section].filter(Boolean).join(" ");
+  const levels = [
+    item.uur && "УУР " + item.uur,
+    item.udd ? "УДД " + item.udd : "",
+    item.continues && "Продолжает " + item.continues,
+  ].filter(Boolean).join(" · ");
   return (
-    <Stack gap="sm">
-      <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
-        <TextInput label="Номер раздела" description="По оглавлению документа" value={item.section_no} disabled={disabled}
-          error={errors?.section_no} onChange={(event) => change({ section_no: event.currentTarget.value })} />
-        <NumberInput label="Страница PDF" value={item.page || ""} disabled={disabled}
-          description={`От 1 до ${document.pages}`}
-          error={errors?.page} min={1} max={document.pages} clampBehavior="none" allowDecimal={false} allowNegative={false}
-          onChange={(value) => change({ page: typeof value === "number" ? value : 0 })} />
-      </SimpleGrid>
-      <Textarea label="Заголовок раздела" value={item.section} disabled={disabled} autosize minRows={2} maxRows={8}
-        error={errors?.section} onChange={(event) => change({ section: event.currentTarget.value })} />
-      {joined !== item.section && (
-        <Group align="center" gap="xs">
-          <Text size="xs" c="dimmed">Возможен разрыв после первой буквы заголовка.</Text>
-          <Button size="xs" variant="light" disabled={disabled} onClick={() => change({ section: joined })}>Соединить букву</Button>
-        </Group>
-      )}
-      {item.source_section && item.source_section !== item.section && (
-        <details className={styles.reference}>
-          <summary>Заголовок после распознавания</summary>
-          <Text size="sm" className={styles.preserved} mt={4}>{item.source_section}</Text>
-        </details>
-      )}
+    <Stack gap="xs">
       <Textarea label="Текст пункта" value={item.text} disabled={disabled} autosize minRows={5} maxRows={16}
-        error={errors?.text} onChange={(event) => change({ text: event.currentTarget.value })} />
-      <Textarea label="Комментарий" value={item.comment} disabled={disabled} autosize minRows={2} maxRows={10}
-        onChange={(event) => change({ comment: event.currentTarget.value })} />
-      <SimpleGrid cols={2} spacing="sm">
-        <Select label="УУР" data={uurOptions} value={item.uur} disabled={disabled} error={errors?.uur}
-          allowDeselect={false} onChange={(value) => value && change({ uur: value })} />
-        <Select label="УДД" data={["1", "2", "3", "4", "5"]} value={String(item.udd)} disabled={disabled} error={errors?.udd}
-          allowDeselect={false} onChange={(value) => value && change({ udd: Number(value) })} />
-      </SimpleGrid>
-      <Select
-        label="Продолжение пункта"
-        description="Выберите предшествующий пункт, если этот фрагмент его продолжает."
-        placeholder="Самостоятельный пункт"
-        value={item.continues ?? null}
-        data={document.items.slice(0, index).map(({ id, page }) => ({ value: id, label: id + " · с. " + page }))}
-        error={errors?.continues}
-        searchable clearable limit={20}
-        disabled={disabled || (index === 0 && !item.continues)}
-        nothingFoundMessage="Подходящих пунктов нет"
-        onChange={(value) => change({ continues: value })}
-      />
+        classNames={{ input: styles.pointText }} error={errors?.text}
+        onChange={(event) => change({ text: event.currentTarget.value })} />
+      <div className={styles.details}>
+        <DetailSection label={item.comment ? "Комментарий к пункту" : "Добавить комментарий"}
+          preview={item.comment || "Если он есть в оригинале"}>
+          <Textarea label="Комментарий из оригинала" value={item.comment} disabled={disabled}
+            autosize minRows={2} maxRows={12} onChange={(event) => change({ comment: event.currentTarget.value })} />
+        </DetailSection>
+        <DetailSection label="Раздел и страница" preview={heading + " · с. " + item.page}
+          invalid={Boolean(errors?.section_no || errors?.section || errors?.page)}>
+          <Textarea label="Заголовок раздела" value={item.section} disabled={disabled} autosize minRows={1} maxRows={8}
+            error={errors?.section} onChange={(event) => change({ section: event.currentTarget.value })} />
+          {joined !== item.section && (
+            <Group align="center" gap="xs">
+              <Text size="xs" c="dimmed">Возможен разрыв после первой буквы заголовка.</Text>
+              <Button size="xs" variant="light" disabled={disabled} onClick={() => change({ section: joined })}>Соединить букву</Button>
+            </Group>
+          )}
+          {item.source_section && item.source_section !== item.section && (
+            <details className={styles.reference}>
+              <summary>Заголовок после распознавания</summary>
+              <Text size="sm" className={styles.preserved} mt={4}>{item.source_section}</Text>
+            </details>
+          )}
+          <SimpleGrid cols={2} spacing="sm">
+            <TextInput label="Номер раздела" value={item.section_no} disabled={disabled}
+              error={errors?.section_no} onChange={(event) => change({ section_no: event.currentTarget.value })} />
+            <NumberInput label="Страница PDF" value={item.page || ""} disabled={disabled} suffix={" из " + document.pages}
+              error={errors?.page} min={1} max={document.pages} clampBehavior="none" allowDecimal={false} allowNegative={false}
+              onChange={(value) => change({ page: typeof value === "number" ? value : 0 })} />
+          </SimpleGrid>
+          {children}
+        </DetailSection>
+        <DetailSection label="Уровни и связь пунктов" preview={levels}
+          invalid={Boolean(errors?.uur || errors?.udd || errors?.continues)}>
+          <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
+            <Select label="УУР" description="Убедительность рекомендации" data={uurOptions} value={item.uur || null}
+              disabled={disabled} error={errors?.uur} allowDeselect={false} onChange={(value) => value && change({ uur: value })} />
+            <Select label="УДД" description="Достоверность доказательств" data={["1", "2", "3", "4", "5"]}
+              value={item.udd ? String(item.udd) : null} disabled={disabled} error={errors?.udd}
+              allowDeselect={false} onChange={(value) => value && change({ udd: Number(value) })} />
+          </SimpleGrid>
+          {(index > 0 || item.continues) && <Select
+            label="Продолжение пункта"
+            description="Укажите предыдущий пункт, если этот фрагмент его продолжает."
+            placeholder="Самостоятельный пункт"
+            value={item.continues ?? null}
+            data={document.items.slice(0, index).map(({ id, page }) => ({ value: id, label: id + " · с. " + page }))}
+            error={errors?.continues} searchable clearable limit={20} disabled={disabled}
+            nothingFoundMessage="Подходящих пунктов нет" onChange={(value) => change({ continues: value })}
+          />}
+        </DetailSection>
+      </div>
     </Stack>
   );
 }
 
-export function DocumentFields({ doc, change, errors, disabled, canChangeVersion }: {
+export function DocumentFields({ doc, change, errors, disabled, importing }: {
   doc: GuidelineDocument;
   change: (fields: Partial<GuidelineDocument>) => void;
   errors: Partial<Record<keyof GuidelineDocument, string>>;
   disabled: boolean;
-  canChangeVersion: boolean;
+  importing: boolean;
 }) {
   return (
     <Stack gap="sm">
-      <Textarea label="Название рекомендации" value={doc.title} disabled={disabled} autosize minRows={1} maxRows={5}
-        error={errors.title} maxLength={512} onChange={(event) => change({ title: event.currentTarget.value })} />
-      <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
-        <Textarea label="Официальная редакция" value={doc.version}
-          disabled={disabled} readOnly={!canChangeVersion} autosize minRows={1} maxRows={3}
-          error={errors.version} maxLength={128} onChange={(event) => change({ version: event.currentTarget.value })} />
-        <NumberInput label="Страниц в оригинале" value={doc.pages || ""} disabled={disabled} error={errors.pages}
-          min={1} allowDecimal={false} allowNegative={false} onChange={(value) => change({ pages: typeof value === "number" ? value : 0 })} />
-      </SimpleGrid>
-      <Textarea label="Имя файла оригинала" value={doc.source_file} disabled={disabled} autosize minRows={1} maxRows={5}
-        error={errors.source_file} maxLength={256} onChange={(event) => change({ source_file: event.currentTarget.value })} />
+      <Text size="sm" c="dimmed">{doc.id} · {doc.version} · {doc.source_file} · {plural(doc.pages, "страница", "страницы", "страниц")}</Text>
+      <DetailSection label={importing ? "Название и редакция" : "Исправить название рекомендации"}
+        invalid={Boolean(errors.title || errors.version)}>
+        <Textarea label="Название рекомендации" value={doc.title} disabled={disabled} autosize minRows={1} maxRows={5}
+          error={errors.title} maxLength={512} onChange={(event) => change({ title: event.currentTarget.value })} />
+        {importing && <Textarea label="Официальная редакция" value={doc.version}
+          disabled={disabled} autosize minRows={1} maxRows={3}
+          error={errors.version} maxLength={128} onChange={(event) => change({ version: event.currentTarget.value })} />}
+      </DetailSection>
     </Stack>
   );
 }
 
 type FieldValue = string | number | null | undefined;
+
+// Показываем изменившийся участок, оставляя исходные символы и пробелы в тексте.
+function markedChange(value: FieldValue, other: FieldValue) {
+  if (value === "" || value == null) return "—";
+  if (typeof value !== "string" || typeof other !== "string" || value === other) return value;
+  const text = Array.from(value);
+  const previous = Array.from(other);
+  const limit = Math.min(text.length, previous.length);
+  let start = 0;
+  let end = 0;
+  while (start < limit && text[start] === previous[start]) start++;
+  while (end < limit - start && text.at(-1 - end) === previous.at(-1 - end)) end++;
+  if (start + end === text.length || start + end === 0) return value;
+  return (
+    <>
+      {text.slice(0, start).join("")}
+      <mark className={styles.changedText}>{text.slice(start, text.length - end).join("")}</mark>
+      {end > 0 && text.slice(-end).join("")}
+    </>
+  );
+}
 
 export function Difference({ label, before, after, previousLabel = "До правки", nextLabel = "После правки" }: {
   label: string;
@@ -110,11 +175,11 @@ export function Difference({ label, before, after, previousLabel = "До пра�
       <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
         <Paper withBorder p="xs" className={styles.before}>
           <Text c="dimmed" size="xs" fw={600}>{previousLabel}</Text>
-          <Text size="sm" className={styles.preserved} mt={3}>{before === "" || before == null ? "—" : before}</Text>
+          <Text size="sm" className={styles.preserved} mt={3}>{markedChange(before, after)}</Text>
         </Paper>
         <Paper withBorder p="xs" className={styles.after}>
           <Text c="dimmed" size="xs" fw={600}>{nextLabel}</Text>
-          <Text size="sm" className={styles.preserved} mt={3}>{after === "" || after == null ? "—" : after}</Text>
+          <Text size="sm" className={styles.preserved} mt={3}>{markedChange(after, before)}</Text>
         </Paper>
       </SimpleGrid>
     </Stack>
@@ -129,9 +194,9 @@ export function ItemDifferences({ item, original, restore }: { item: GuidelineIt
     <Stack gap="sm">
       {fields.map((key) => (
         <Difference
-            key={key} label={itemFields[key]}
-            before={key === "source_section" ? original?.source_section ?? original?.section : original?.[key]}
-            after={key === "source_section" ? item.source_section ?? item.section : item[key]}
+          key={key} label={itemFields[key]}
+          before={key === "source_section" ? original?.source_section ?? original?.section : original?.[key]}
+          after={key === "source_section" ? item.source_section ?? item.section : item[key]}
           previousLabel={restore ? "Действующая редакция" : undefined}
           nextLabel={restore ? "Восстанавливаемая редакция" : undefined}
         />
@@ -191,7 +256,7 @@ export function RemovedItems({ items }: { items: GuidelineItem[] }) {
           {items.slice((page - 1) * size, page * size).map((item) => (
             <Paper withBorder p="sm" key={item.id}><ItemReading item={item} /></Paper>
           ))}
-          {total > 1 && <Pagination size="sm" value={page} total={total} siblings={0} className={styles.pager} onChange={setOffset} />}
+          {total > 1 && <PageNavigation value={page} total={total} className={styles.pager} onChange={setOffset} />}
         </Stack>
       )}
     </details>
@@ -238,8 +303,8 @@ export function OriginalPdf({ file, setFile, checked, doc, item }: {
     <Stack gap="sm">
       <Paper withBorder p="sm">
         <Stack gap="xs">
-          <Text size="sm" className={styles.wrap}>Источник · {doc.source_file} · с. {item.page}</Text>
-          <FileInput label="Подлинник в PDF" description="Файл открывается на вашем устройстве." accept="application/pdf,.pdf"
+          <FileInput label={"Оригинал в PDF · с. " + item.page + " из " + doc.pages}
+            description="Можно выбрать PDF для сверки. Файл откроется только на вашем устройстве." accept="application/pdf,.pdf"
             classNames={{ input: styles.fileInput }} valueComponent={FileName} placeholder="Выберите PDF-файл"
             clearable clearButtonProps={{ "aria-label": "Убрать выбранный PDF" }}
             value={file} onChange={setFile} error={checked?.error} />
@@ -248,12 +313,46 @@ export function OriginalPdf({ file, setFile, checked, doc, item }: {
               target="_blank" rel="noopener noreferrer" className={styles.sourceLink}>
               Открыть страницу {item.page} в новой вкладке <IconExternalLink size={16} aria-hidden />
             </Anchor>
-          ) : !file && (
-            <Alert color="blue">Можно открыть подлинник на компьютере и сверить указанную страницу.</Alert>
-          )}
+          ) : null}
         </Stack>
       </Paper>
       <ItemReading item={item} label="Текст для сверки" />
+    </Stack>
+  );
+}
+
+
+export function EditsPreview({ doc, original, differences }: {
+  doc: GuidelineDocument;
+  original: GuidelineDocument;
+  differences: ReturnType<typeof documentDifferences>;
+}) {
+  const [offset, setOffset] = useState(1);
+  const items = doc.items.filter(({ id }) => differences.updated.has(id) || differences.added.has(id));
+  const size = 5;
+  const pages = Math.ceil(items.length / size);
+  const page = Math.max(1, Math.min(offset, pages));
+  return (
+    <Stack gap="sm">
+      <DocumentDifferences doc={doc} original={original} restore={false} />
+      {pages > 1 && <PageNavigation value={page} total={pages} onChange={setOffset} />}
+      {items.slice((page - 1) * size, page * size).map((item) => {
+        const before = differences.originalById.get(item.id);
+        const heading = "Пункт " + item.id + " · с. " + item.page;
+        const content = <ItemDifferences item={item} original={before} restore={false} />;
+        return items.length === 1 ? (
+          <Stack gap={4} key={item.id}>
+            <Text size="sm" c="dimmed">{heading}</Text>
+            {content}
+          </Stack>
+        ) : (
+          <details className={styles.reference} key={item.id}>
+            <summary>{heading} · {before ? changedItemFields(item, before).map((field) => itemFields[field]).join(", ") : "Добавлен"}</summary>
+            <Stack mt="xs" c="var(--mantine-color-text)">{content}</Stack>
+          </details>
+        );
+      })}
+      {differences.removed.length > 0 && <RemovedItems items={differences.removed} />}
     </Stack>
   );
 }

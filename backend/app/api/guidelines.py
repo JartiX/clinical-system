@@ -170,6 +170,10 @@ def _check_basis(db: Database, body: Draft | Import):
         return
     if canonical.version != body.document.version:
         raise HTTPException(422, "Для смены официальной редакции загрузите новый документ.")
+    if (canonical.source_file, canonical.pages) != (body.document.source_file, body.document.pages):
+        raise HTTPException(
+            422, "Имя файла и число страниц берутся из оригинала. Для другого файла загрузите новую редакцию."
+        )
     lookup = {item.id: item for item in canonical.items}
     for item in body.document.items:
         old = lookup.get(item.id)

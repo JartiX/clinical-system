@@ -76,6 +76,29 @@ def _draft(client, edit):
     return {**body, "id": saved["id"], "version": 1}
 
 
+@pytest.mark.parametrize(("field", "value"), [("source_file", "другой.pdf"), ("pages", 15), ("version", "2")])
+def test_fix_keeps_original_metadata_in_drafts_and_publications(expert, edit, field, value):
+    draft = _draft(expert, edit)
+    original = expert.get(HISTORY).json()
+    altered = {**edit["document"], field: value}
+    assert expert.post(DRAFTS, json={**draft, "document": altered}).status_code == 422
+    change = {**edit, "document": altered, "verified": True}
+    assert expert.post(IMPORT, json=change).status_code == 422
+    assert expert.get(HISTORY).json() == original
+    saved = expert.get(DRAFTS + "/" + draft["id"]).json()
+    assert saved["version"] == 1
+    assert saved["document"][field] == draft["original"][field]
+
+
+def test_correct_point_location_without_changing_original(expert, edit):
+    edit["document"]["items"][0]["page"] = 4
+    publication = _publish(expert, {**edit, "verified": True})
+    doc = expert.get(EDITIONS + publication["previous"]).json()["document"]
+    assert doc["items"][0]["page"] == 4
+    assert doc["pages"] == 7
+    assert doc["source_file"] == "пример.pdf"
+
+
 def test_edition_preserves_reference_and_restore_rejects_stale_requests(expert, edit, session):
     session.add(Patient(code="Editorial", data_class="synthetic"))
     session.commit()

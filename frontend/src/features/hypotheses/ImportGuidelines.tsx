@@ -34,6 +34,7 @@ type Props = {
 
 export function ImportGuidelines({ request, open }: Props) {
   const [opening, setOpening] = useState(0);
+  const mobile = useIsMobile();
   const close = () => open(null);
   const restart = (id: string, point?: string) => {
     setOpening((value) => value + 1);
@@ -42,11 +43,11 @@ export function ImportGuidelines({ request, open }: Props) {
   return (
     <>
       <Group gap="xs">
-        <Button size="sm" variant="default" leftSection={<IconNotebook size={17} />} onClick={() => open({ type: "drafts" })}>
-          Мои черновики
+        <Button size={mobile ? "xs" : "sm"} variant="default" leftSection={<IconNotebook size={17} />} onClick={() => open({ type: "drafts" })}>
+          {mobile ? "Черновики" : "Мои черновики"}
         </Button>
-        <Button size="sm" leftSection={<IconFilePlus size={17} />} onClick={() => open({ type: "upload" })}>
-          Загрузить редакцию
+        <Button size={mobile ? "xs" : "sm"} leftSection={<IconFilePlus size={17} />} onClick={() => open({ type: "upload" })}>
+          {mobile ? "Новая редакция" : "Загрузить редакцию"}
         </Button>
       </Group>
       {request?.type === "upload" && <Upload close={close} restart={restart} />}

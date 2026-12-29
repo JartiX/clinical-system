@@ -6,7 +6,7 @@ import {
   Checkbox,
   Group,
   Loader,
-  Pagination,
+  Menu,
   Paper,
   Select,
   Stack,
@@ -15,11 +15,13 @@ import {
   Title,
   UnstyledButton,
 } from "@mantine/core";
-import { IconBook2, IconHistory, IconPencil, IconSearch } from "@tabler/icons-react";
+import { IconArrowUp, IconBook2, IconDots, IconHistory, IconPencil, IconSearch } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { enc } from "../../api/client";
+import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
+import { useIsCompact } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
 import { term, useGuidelines, type Guideline } from "./board";
 import { ImportGuidelines, type GuidelineWorkspaceRequest } from "./ImportGuidelines";
@@ -117,6 +119,7 @@ type BrowserProps = {
   onHistory?: (item: Guideline) => void;
 };
 export function Library({ items, selected = [], onSelect, max = 100, onEdit, onHistory }: BrowserProps) {
+  const compact = useIsCompact();
   const [params, setParams] = useSearchParams();
   const passage = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -164,21 +167,27 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     setParams(next, { replace: true });
   }
   const pointLink = (id: string) => "/guidelines?point=" + enc(id) + (exactEdition ? "&edition=" + enc(exactEdition) : "");
-  function revealPassage() {
-    if (window.matchMedia("(max-width: 72em)").matches) {
-      passage.current?.focus({ preventScroll: true });
-      passage.current?.scrollIntoView({ block: "start" });
-    }
-  }
   useEffect(() => {
+    if (passage.current) passage.current.scrollTop = 0;
     if (!focus) return;
     if (focusedIndex < 0 && !exactEdition) {
       setSearch("");
       setEdition(null);
       setOffset(1);
     }
-    revealPassage();
+    const target = list.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    const panel = list.current;
+    if (panel && target) {
+      const bounds = panel.getBoundingClientRect();
+      const row = target.getBoundingClientRect();
+      if (row.top < bounds.top) panel.scrollTop -= bounds.top - row.top;
+      else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom;
+    }
   }, [focus?.id, focusedIndex, exactEdition]);
+  useEffect(() => {
+    if (list.current && !focus) list.current.scrollTop = 0;
+    if (passage.current) passage.current.scrollTop = 0;
+  }, [page, active?.id]);
   useEffect(() => {
     if (exactEdition) {
       setSearch("");
@@ -270,14 +279,13 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     </Stack>
   );
   const pager = pages > 1 && (
-    <Pagination
+    <PageNavigation
       value={page}
       total={pages}
-      size="sm"
-      siblings={0}
       onChange={(v) => {
         setOffset(v);
         if (!onSelect) showPoint();
+        else requestAnimationFrame(() => list.current?.scrollIntoView({ block: "start" }));
       }}
     />
   );
@@ -285,24 +293,27 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     return (
       <Stack gap="xs" className={styles.page}>
         {filter}
-        <div className={styles.scroll} key={page}>
+        <div className={styles.choices} ref={list} key={page}>
           {visible.map((g) => (
-            <div key={g.id} className={styles.detail}>
-              <Checkbox
-                checked={selected.includes(g.id)}
-                label={reference(g)}
-                disabled={selected.length >= max && !selected.includes(g.id)}
-                onChange={(e) =>
-                  onSelect(e.currentTarget.checked ? [...selected, g.id] : selected.filter((k) => k !== g.id))
-                }
-              />
-              <details className={styles.detail}>
-                <summary>
-                  {g.title} · {g.section_no} {g.section}
-                </summary>
+            <Paper key={g.id} withBorder className={styles.choiceItem}>
+              <label className={styles.choice}>
+                <input type="checkbox" checked={selected.includes(g.id)}
+                  disabled={selected.length >= max && !selected.includes(g.id)}
+                  onKeyDown={event => {
+                    if (event.key === "Enter") { event.preventDefault(); event.currentTarget.click(); }
+                  }}
+                  onChange={event => onSelect(event.currentTarget.checked
+                    ? [...selected, g.id] : selected.filter(k => k !== g.id))} />
+                <span>
+                  <span className={styles.choiceRef}>{reference(g)}</span>
+                  <span className={styles.choiceText}>{g.title} · {g.section_no} {g.section}</span>
+                </span>
+              </label>
+              <details className={styles.choiceDetails}>
+                <summary>Текст пункта {g.item_id}</summary>
                 <Passage item={g} />
               </details>
-            </div>
+            </Paper>
           ))}
         </div>
         {pager}
@@ -312,57 +323,71 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     <Stack className={styles.page}>
       {filter}
       {point && !focus && <Alert color="orange">Запрошенный пункт недоступен. Выберите другой из списка.</Alert>}
-      <div className={styles.split}>
-        <div className={styles.panel} key={page} ref={list} tabIndex={-1}>
-          {visible.map((g) => (
-            <UnstyledButton
-              key={g.id}
-              className={styles.item}
-              data-active={active?.id === g.id}
-              aria-pressed={active?.id === g.id}
-              onClick={() => {
-                if (g.id === point) revealPassage();
-                else showPoint(g.id);
-              }}
-            >
-              <Text size="xs" c="dimmed">
-                {!g.is_current && "Архив · "}
-                {reference(g)}
-              </Text>
-              <Text size="sm" fw={600} mt={4}>
-                {g.title}
-              </Text>
-              <Text size="sm" mt={2}>
-                {g.section_no} {g.section}
-              </Text>
-            </UnstyledButton>
-          ))}
-          <Group p="sm" justify="center">{pager}</Group>
+      <div className={styles.guideSplit}>
+        <div className={styles.guideNav}>
+          <div className={styles.guideList} ref={list} tabIndex={-1}>
+            {visible.map((g) => (
+              <UnstyledButton
+                key={g.id}
+                className={styles.item}
+                data-active={active?.id === g.id}
+                aria-pressed={active?.id === g.id}
+                onClick={() => {
+                  if (g.id !== point) showPoint(g.id);
+                }}
+              >
+                <Text size="xs" c="dimmed">
+                  {!g.is_current && "Архив · "}
+                  {reference(g)}
+                </Text>
+                <Text size="sm" fw={600} mt={4}>
+                  {g.title}
+                </Text>
+                <Text size="sm" mt={2}>
+                  {g.section_no} {g.section}
+                </Text>
+              </UnstyledButton>
+            ))}
+          </div>
+          {pager && <div className={styles.guidePages}>{pager}</div>}
         </div>
         {active && (
-          <Paper withBorder p="md" className={styles.page} ref={passage} tabIndex={-1}
+          <Paper withBorder p="md" className={styles.page + " " + styles.passage} ref={passage} tabIndex={0}
             aria-label="Текст выбранного пункта">
-            <Button className={styles.back} variant="subtle" size="xs" mb="sm" onClick={() => {
-              const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-              const target = selected ?? list.current;
-              target?.focus({ preventScroll: true });
-              target?.scrollIntoView({ block: "center" });
-            }}>К списку пунктов</Button>
-            <Group gap="xs" mb="sm">
+            <Group gap={6} mb="sm">
+              <Button className={styles.back} variant="subtle" size="xs" px={6} leftSection={<IconArrowUp size={14} />} onClick={() => {
+                const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+                const target = selected ?? list.current;
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView({ block: "center" });
+              }}>К списку</Button>
               {onEdit && active.is_current && (
                 <Button variant="light" size="xs" leftSection={<IconPencil size={15} />} onClick={() => onEdit(active)}>
                   Исправить
                 </Button>
               )}
-              {onHistory && (
-                <Button variant="default" size="xs" leftSection={<IconHistory size={15} />} onClick={() => onHistory(active)}>
-                  История публикаций
-                </Button>
-              )}
-              {active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="csv" />}
-              {onEdit && active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="json" />}
+              {compact ? <Menu position="bottom-end">
+                <Menu.Target>
+                  <Button size="xs" variant="default" px={8} leftSection={<IconDots size={16} />}>Ещё</Button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  {onHistory && <Menu.Item leftSection={<IconHistory size={15} />} onClick={() => onHistory(active)}>
+                    История публикаций
+                  </Menu.Item>}
+                  {active.edition_id && <ExportEdition menu editionId={active.edition_id} code={active.guideline_id} format="csv" />}
+                  {onEdit && active.edition_id && <ExportEdition menu editionId={active.edition_id} code={active.guideline_id} format="json" />}
+                </Menu.Dropdown>
+              </Menu> : <>
+                {onHistory && (
+                  <Button variant="default" size="xs" leftSection={<IconHistory size={15} />} onClick={() => onHistory(active)}>
+                    История публикаций
+                  </Button>
+                )}
+                {active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="csv" />}
+                {onEdit && active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="json" />}
+              </>}
             </Group>
-            <Passage item={active} />
+            <Passage key={active.id} item={active} />
             {continuationRoot && (
               <Anchor
                 component={Link}

@@ -1,6 +1,7 @@
-import { Badge, Button, Group, Pagination, Select, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { Badge, Button, Group, Select, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { IconPlus, IconSearch } from "@tabler/icons-react";
-import { useDeferredValue, useRef, useState } from "react";
+import { useDeferredValue, useLayoutEffect, useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
 import { term } from "./board";
 import { joinedHeading, type GuidelineItem } from "./guidelineDocuments";
@@ -26,6 +27,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
   const [filter, setFilter] = useState("all");
   const [offset, setOffset] = useState<number | null>(null);
   const searchCache = useRef(new WeakMap<GuidelineItem, string>());
+  const list = useRef<HTMLDivElement>(null);
   const query = useDeferredValue(search);
   const words = term(query).split(/\s+/).filter(Boolean);
   function containsWords(item: GuidelineItem) {
@@ -49,6 +51,15 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
   const pages = Math.ceil(matches.length / pageSize);
   const viewedIndex = matches.findIndex((item) => item.id === activeId);
   const page = Math.max(1, Math.min(pages, offset ?? (Math.floor(viewedIndex / pageSize) + 1)));
+  useLayoutEffect(() => {
+    const box = list.current;
+    const active = box?.querySelector('[aria-current="true"]');
+    if (!active || !box) return;
+    const bounds = box.getBoundingClientRect();
+    const row = active.getBoundingClientRect();
+    if (row.top < bounds.top) box.scrollTop -= bounds.top - row.top;
+    else if (row.bottom > bounds.bottom) box.scrollTop += row.bottom - bounds.bottom;
+  }, [page, activeId, viewedIndex]);
   const filters = [
     { value: "all", label: "Все пункты" },
     { value: "changed", label: "Пункты с правками" },
@@ -88,7 +99,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
         </Stack>
       </div>
       {matches.length ? (
-        <div className={styles.pointList}>
+        <div className={styles.pointList} key={page} ref={list}>
           {matches.slice((page - 1) * pageSize, page * pageSize).map((item) => (
             <UnstyledButton
               key={item.id}
@@ -112,7 +123,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
           ))}
         </div>
       ) : <Text size="sm" c="dimmed" px="sm" pb="sm">Нет пунктов с такими условиями поиска.</Text>}
-      {pages > 1 && <Pagination value={page} total={pages} size="sm" siblings={0} boundaries={1}
+      {pages > 1 && <PageNavigation value={page} total={pages}
         className={styles.pager} onChange={setOffset} />}
     </Stack>
   );
