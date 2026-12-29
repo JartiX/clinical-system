@@ -21,6 +21,7 @@ export type ProposalStatus = keyof typeof statuses;
 export type DecisionStatus = Exclude<ProposalStatus, "pending">;
 
 export type Concept = {
+  extension: boolean;
   fact_type: string;
   code: string | null;
   label: string;
@@ -40,6 +41,13 @@ export type Proposal = {
   reviewed_by: string | null;
   created_at: string;
   reviewed_at: string | null;
+  version: number;
+  updated_at: string | null;
+  updated_by: string | null;
+  edited_by: string | null;
+  line?: number | null;
+  import_id?: string | null;
+  target_id?: string | null;
 };
 
 type Terminology = { terms: Concept[]; proposals: Proposal[] };
@@ -53,6 +61,7 @@ export const useTerminology = (enabled = true) => useQuery({
 export function refreshTerminology(client: QueryClient) {
   return Promise.all([
     client.invalidateQueries({ queryKey: terminologyKey }),
+    client.invalidateQueries({ queryKey: ["terminology-imports"] }),
     client.invalidateQueries({ queryKey: keys.vocabulary }),
   ]);
 }

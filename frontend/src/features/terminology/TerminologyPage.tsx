@@ -9,7 +9,9 @@ import { ApiError, enc, http } from "../../api/client";
 import { formatDateTime, nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
+import { EditTerm } from "./EditTerm";
 import { ProposalForm } from "./Proposal";
+import { CsvWorkspace } from "./CsvWorkspace";
 import {
   conceptKey, conceptMatches, factTypeLabel, factTypeOptions, icd10Pattern, normalizeIcd10, refreshTerminology,
   statuses, terminologyUrl, useTerminology, type Concept, type DecisionStatus, type Proposal,
@@ -34,6 +36,8 @@ export function TerminologyPage() {
   const [proposalPage, setProposalPage] = useState(1);
   const [form, setForm] = useState<{ concept?: Concept } | null>(null);
   const [decision, setDecision] = useState<Decision | null>(null);
+  const pending = glossary.data?.proposals.filter(item => item.status === "pending").length ?? 0;
+  const [batchId, setBatchId] = useState<string | null>(null);
 
   return (
     <Stack className={styles.page} gap="md">
@@ -47,15 +51,16 @@ export function TerminologyPage() {
         )}
       </Group>
       <Text size="sm" c="dimmed">
-        Понятия и синонимы, которые система использует при извлечении фактов. Новые записи проверяет эксперт.
+        Понятия и синонимы, которые система использует при извлечении фактов. Новые записи проверяет эксперт. Откройте понятие, чтобы посмотреть источник и версии его дополнений.
       </Text>
 
       <Tabs value={tab} onChange={setTab}>
         <Tabs.List>
           <Tabs.Tab value="concepts">Понятия</Tabs.Tab>
-          <Tabs.Tab value="proposals">Предложения</Tabs.Tab>
+          <Tabs.Tab value="proposals">Предложения{pending > 0 && " · " + pending}</Tabs.Tab>
+          {role !== "admin" && <Tabs.Tab value="csv">Импорт и экспорт CSV</Tabs.Tab>}
         </Tabs.List>
-        {glossary.isError ? (
+        {tab !== "csv" && (glossary.isError ? (
           <Alert color="red" title="Не удалось загрузить словарь" mt="md">
             {glossary.error.message}
             <Button size="xs" mt="xs" display="block" loading={glossary.isFetching}
@@ -66,15 +71,22 @@ export function TerminologyPage() {
         ) : (
           <>
             <Tabs.Panel value="concepts" pt="md">
-              <ConceptList concepts={glossary.data.terms}
+              <ConceptList concepts={glossary.data.terms} entries={glossary.data.proposals}
+                revoke={role === "expert" ? item => setDecision({ proposal: item, status: "revoked" }) : undefined}
                 proposeAlias={role === "admin" ? undefined : concept => setForm({ concept })} />
             </Tabs.Panel>
             <Tabs.Panel value="proposals" pt="md">
               <ProposalList proposals={glossary.data.proposals} status={proposalStatus} setStatus={setProposalStatus}
                 page={proposalPage} setPage={setProposalPage}
+                openBatch={id => { setBatchId(id); setTab("csv"); }}
                 decide={role === "expert" ? setDecision : undefined} />
             </Tabs.Panel>
           </>
+        ))}
+        {role !== "admin" && (
+          <Tabs.Panel value="csv" pt="md">
+            <CsvWorkspace active={tab === "csv"} expert={role === "expert"} batchId={batchId} setBatchId={setBatchId} />
+          </Tabs.Panel>
         )}
       </Tabs>
       {form && (
@@ -89,7 +101,14 @@ export function TerminologyPage() {
   );
 }
 
-function ConceptList({ concepts, proposeAlias }: { concepts: Concept[]; proposeAlias?: (concept: Concept) => void }) {
+function ConceptList({ concepts, entries, proposeAlias, revoke }: {
+  concepts: Concept[]; entries: Proposal[]; proposeAlias?: (concept: Concept) => void; revoke?: (entry: Proposal) => void;
+}) {
+  const [detail, setDetail] = useState<Concept | null>(null);
+  const mobile = useIsMobile();
+  const current = detail && concepts.find(c => c.code === detail.code && c.fact_type === detail.fact_type);
+  const related = current ? entries.filter(e => e.status === "approved" && e.code === current.code &&
+    e.fact_type === current.fact_type && e.label === current.label).sort((a,b) => Number(!!a.alias) - Number(!!b.alias)) : [];
   const [query, setQuery] = useState("");
   const [type, setType] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -121,41 +140,82 @@ function ConceptList({ concepts, proposeAlias }: { concepts: Concept[]; proposeA
             <div className={styles.row} key={conceptKey(item)}>
               <Stack gap={4}>
                 <Text fw={600}>{item.label}</Text>
+                {item.extension && <Badge variant="light" color="teal" size="xs">Добавлено экспертом</Badge>}
                 <Text size="sm" c="dimmed">{[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}</Text>
                 {!!item.aliases?.length && <Text size="sm" c="dimmed">Синонимы: {item.aliases.join(", ")}</Text>}
               </Stack>
-              {proposeAlias && (
-                <Button size="xs" variant="subtle" leftSection={<IconPlus size={14} />}
-                  onClick={() => proposeAlias(item)}>Предложить синоним</Button>
-              )}
+              <Group gap={4}>
+                <Button variant="light" size="xs" onClick={() => setDetail(item)}>Открыть</Button>
+                {proposeAlias && (
+                  <Button size="xs" variant="subtle" leftSection={<IconPlus size={14} />}
+                    onClick={() => proposeAlias(item)}>Предложить синоним</Button>
+                )}
+              </Group>
             </div>
           ))}
         </Paper>
       )}
       {totalPages > 1 && <Pagination total={totalPages} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+      {detail && <Modal opened size="lg" fullScreen={mobile} title="Карточка понятия" onClose={() => setDetail(null)}
+        closeButtonProps={{ "aria-label": "Закрыть" }}>
+        {current ? <Stack style={{ overflowWrap: "anywhere" }}>
+          <Stack gap={4}>
+            <Title order={4}>{current.label}</Title>
+            <Text size="sm">{[factTypeLabel(current.fact_type), current.code, current.unit].filter(Boolean).join(" · ")}</Text>
+            <Text size="sm" c="dimmed">{current.extension
+              ? "Дополнение к базовому словарю. Эксперт может изменить формулировку или отозвать запись."
+              : "Базовое понятие из поставки. Его код и правила распознавания защищены. Варианты написания можно предложить как синонимы."}</Text>
+          </Stack>
+          {related.map(row => (
+            <Paper key={row.id} withBorder p="sm">
+              <Stack gap="xs">
+                <Group gap="xs">
+                  <Badge variant="light">{row.alias ? "Синоним" : "Понятие"}</Badge>
+                  <Text c="dimmed" size="xs">{row.import_id ? "CSV · строка " + row.line : "Ручной ввод"}</Text>
+                </Group>
+                {row.alias && <Text fw={600}>{row.alias}</Text>}
+                <Text size="xs" c="dimmed">Утвердил(а) {row.reviewed_by} · {formatDateTime(row.reviewed_at)}</Text>
+                <Group gap="xs">
+                  <EditTerm entry={row} />
+                  {revoke && <Button variant="subtle" color="red" size="xs" onClick={() => revoke(row)}>Отозвать</Button>}
+                </Group>
+              </Stack>
+            </Paper>
+          ))}
+          {!current.aliases.length && <Text size="sm" c="dimmed">Дополнительных синонимов пока нет.</Text>}
+          {proposeAlias && <Button variant="light" onClick={() => proposeAlias(current)}>Предложить синоним</Button>}
+        </Stack> : <Alert color="orange">Эта запись больше не действует. История сохранена в предложениях.</Alert>}
+      </Modal>}
     </Stack>
   );
 }
 
-function ProposalList({ proposals, status, setStatus, page, setPage, decide }: {
+function ProposalList({ proposals, status, setStatus, page, setPage, decide, openBatch }: {
   proposals: Proposal[];
   status: string | null;
   setStatus: (value: string | null) => void;
   page: number;
   setPage: (value: number) => void;
   decide?: (decision: Decision) => void;
+  openBatch: (id: string) => void;
 }) {
-  const matching = proposals.filter(item => !status || item.status === status);
+  const [search, setSearch] = useState("");
+  const matching = proposals.filter(item => (!status || item.status === status) &&
+    nameKey([item.label, item.alias, item.code, item.created_by, item.reviewed_by, item.updated_by].join(" ")).includes(nameKey(search)));
   const totalPages = Math.ceil(matching.length / pageSize);
   const currentPage = Math.min(page, Math.max(1, totalPages));
   return (
     <Stack>
-      <Select label="Статус" placeholder="Все статусы" w={{ base: "100%", sm: 240 }}
+      <div className={styles.filters}>
+      <TextInput label="Поиск по предложениям" placeholder="Название, код или автор" value={search}
+        leftSection={<IconSearch size={16} />} onChange={e => { setSearch(e.currentTarget.value); setPage(1); }} />
+      <Select label="Статус" placeholder="Все статусы"
         data={Object.entries(statuses).map(([value, { label }]) => ({ value, label }))}
         value={status} clearable onChange={value => {
           setStatus(value);
           setPage(1);
         }} />
+      </div>
       <Text size="sm" c="dimmed" role="status">
         {matching.length
           ? plural(matching.length, "предложение", "предложения", "предложений")
@@ -177,11 +237,14 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide }: {
                   {[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}
                 </Text>
                 <Text size="xs" c="dimmed">Предложил(а) {item.created_by} · {formatDateTime(item.created_at)}</Text>
+                <EditTerm entry={item} />
                 {item.reviewed_by && (
                   <Text size="xs" c="dimmed">Решение: {item.reviewed_by} · {formatDateTime(item.reviewed_at)}</Text>
                 )}
               </Stack>
-              {decide && (
+              {item.import_id ? (
+                <Button size="xs" variant="subtle" onClick={() => openBatch(item.import_id!)}>Партия № {item.import_id.slice(0, 8)} · строка {item.line}</Button>
+              ) : decide && (
                 <Group gap="xs">
                   {item.status === "pending" && (
                     <>
@@ -217,6 +280,7 @@ function DecisionDialog({ decision: { proposal, status }, close }: { decision: D
   const decide = useMutation({
     mutationFn: () => http.post(terminologyUrl + "/" + enc(proposal.id) + "/decision", {
       status,
+      version: proposal.version,
       code: requiresCode ? diagnosisCode : undefined,
     }),
     onSuccess: () => {
@@ -243,7 +307,7 @@ function DecisionDialog({ decision: { proposal, status }, close }: { decision: D
             <Alert color="orange">
               {proposal.alias
                 ? "Синоним перестанет использоваться при новых запусках извлечения."
-                : "Понятие и его синонимы перестанут использоваться при новых запусках извлечения."}
+                : "Понятие и его синонимы перестанут использоваться при новых запусках извлечения. Ожидающие синонимы этого источника будут отклонены."}
             </Alert>
           )}
           {requiresCode && (

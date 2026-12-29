@@ -59,6 +59,65 @@
   white-space: normal;
 }
 
+.csvTools {
+  padding-bottom: var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.csvExport {
+  margin-inline-start: auto;
+}
+
+.csvIntro {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.csvHeader {
+  max-width: 100%;
+  align-self: flex-start;
+  white-space: normal;
+}
+
+.csvDrop {
+  pointer-events: none;
+  min-height: 3rem;
+}
+
+.csvDrop svg {
+  color: var(--mantine-primary-color-filled);
+  flex: none;
+}
+
+.csvFile {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.csvLine {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.csvLine + .csvLine {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.csvSelection {
+  background-color: var(--mantine-color-indigo-light);
+}
+
+.csvTools :global(.mantine-Button-root) {
+  max-width: 100%;
+}
+
+.csvTools :global(.mantine-Button-label) {
+  white-space: normal;
+}
+
 @media (max-width: 62em) {
   .row {
     flex-direction: column;
@@ -72,5 +131,13 @@
 @media (max-width: 48em) {
   .filters {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .csvExport {
+    margin-inline-start: 0;
+  }
+
+  .csvLine {
+    padding-inline: var(--mantine-spacing-sm);
   }
 }

@@ -9,6 +9,7 @@ import { useState, type ReactNode } from "react";
 import { http } from "../../api/client";
 import { formatDateTime } from "../../lib/format";
 import { useIsCompact, useIsMobile } from "../../lib/useIsMobile";
+import { downloadCsv } from "../terminology/csv";
 import { Account, NewPassword } from "./Account";
 import { roles, useUser, type User } from "./session";
 import { auditColumns, gatewayColumns, type Audit, type Gateway } from "./logs";
@@ -37,6 +38,7 @@ export function AdminPage() {
               <Tabs.Tab value="gateway" aria-label="Вызовы шлюза" leftSection={!mobile && <IconActivity size={17} />}>
                 {mobile ? "Шлюз" : "Вызовы шлюза"}
               </Tabs.Tab>
+              <Tabs.Tab value="terminology">Справочники</Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="users">
               <Records<User> name="users" action={
@@ -54,6 +56,7 @@ export function AdminPage() {
                   <Button size="xs" variant="default" onClick={() => setDialog(u)}>Изменить</Button>],
               ]} />
             </Tabs.Panel>
+            <Tabs.Panel value="terminology"><DictionarySummary /></Tabs.Panel>
             <Tabs.Panel value="audit">
               <Records<Audit> name="audit" columns={auditColumns} cursor={event => event.id} />
             </Tabs.Panel>
@@ -188,5 +191,37 @@ function UserDialog({ user, close }: { user?: User; close: () => void }) {
         </Stack>
       </form>
     </Modal>
+  );
+}
+
+function DictionarySummary() {
+  const { data, error, refetch } = useQuery({
+    queryKey: ["admin", "terminology"],
+    queryFn: () => http.get<{ terms: number; aliases: number; imports: number; pending: number }>("/api/admin/terminology"),
+  });
+  const download = useMutation({
+    mutationFn: (kind: "export" | "parts") => downloadCsv(kind, true),
+  });
+  return (
+    <Paper withBorder p="md" maw={760}>
+      <Stack gap="sm">
+        <Title order={3} size="h4">Клинический словарь</Title>
+        {error ? <Alert color="red">{error.message}</Alert> : !data ? <Loader size="sm" /> : (
+          <Text size="sm">Понятий — {data.terms} · Синонимов — {data.aliases} · Партий — {data.imports} · На проверке — {data.pending}</Text>
+        )}
+        <Text size="sm" c="dimmed">
+          Выгрузка включает действующие понятия и синонимы. Для восстановления истории и решений нужна резервная копия базы.
+          Клинические изменения утверждает психиатр-эксперт.
+        </Text>
+        <Group>
+          <Button size="sm" disabled={download.isPending} loading={download.isPending && download.variables === "export"}
+            onClick={() => download.mutate("export")}>Выгрузить CSV</Button>
+          <Button size="sm" variant="light" disabled={download.isPending} loading={download.isPending && download.variables === "parts"}
+            onClick={() => download.mutate("parts")}>CSV по частям (ZIP)</Button>
+          <Button size="sm" variant="default" onClick={() => void refetch()}>Обновить</Button>
+        </Group>
+        {download.error && <Alert color="red">{download.error.message}</Alert>}
+      </Stack>
+    </Paper>
   );
 }

@@ -30,7 +30,7 @@ export function bindSession(id: string, expired: () => void) {
   session = { id, expired };
 }
 
-async function request<T>(url: string, method: string, data?: unknown): Promise<T> {
+async function fetchResponse(url: string, method: string, data?: unknown): Promise<Response> {
   const headers = new Headers({ "X-Requested-With": "XMLHttpRequest" });
   if (session) headers.set("X-User-Id", session.id);
   if (data !== undefined && !(data instanceof FormData)) headers.set("Content-Type", "application/json");
@@ -39,7 +39,16 @@ async function request<T>(url: string, method: string, data?: unknown): Promise<
     throw new Error("Сервер недоступен. Проверьте соединение и повторите попытку.");
   });
   if (response.status === 401) session?.expired();
-  return parse<T>(response);
+  return response;
+}
+
+async function request<T>(url: string, method: string, data?: unknown): Promise<T> {
+  return parse<T>(await fetchResponse(url, method, data));
+}
+
+async function getBlob(url: string): Promise<Blob> {
+  const response = await fetchResponse(url, "GET");
+  return response.ok ? response.blob() : parse<never>(response);
 }
 
 export const http = {
@@ -48,6 +57,7 @@ export const http = {
   put: <T>(url: string, body: unknown) => request<T>(url, "PUT", body),
   patch: <T>(url: string, body: unknown) => request<T>(url, "PATCH", body),
   postForm: <T>(url: string, form: FormData) => request<T>(url, "POST", form),
+  getBlob,
 };
 
 export const enc = encodeURIComponent;
