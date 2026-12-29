@@ -92,19 +92,34 @@ export const previewTableNames = (files: File[], dataClass: string) => {
   return http.postForm<{ tables: TableNames[] }>("/api/tables/names", form);
 };
 
-export const checkFiles = (code: string, files: { name: string; sha256: string }[]) =>
-  http.post<{ conflicts: NameConflict[] }>(`/api/patients/${enc(code)}/files/check`, { files });
+export const checkFiles = (code: string, files: { name: string; sha256: string }[], existing: boolean) =>
+  http.post<{ conflicts: NameConflict[]; revision: string }>(
+    `/api/patients/${enc(code)}/files/check`, { files, expected_existing: existing },
+  );
+
+type UploadRequest = {
+  code: string;
+  files: File[];
+  dataClass: string;
+  aliases: string[];
+  separate: string[];
+  existing: boolean;
+  revision?: string;
+};
 
 export function useUploadFiles() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (args: { code: string; files: File[]; dataClass: string; aliases: string[]; separate: string[] }) => {
+    mutationFn: async (args: UploadRequest) => {
       const form = new FormData();
+      form.append("expected_existing", String(args.existing));
       if (args.dataClass === "deidentified") {
         const packet = await readPrivatePackage(args.code, args.files);
         packet.files.forEach((f) => form.append("files", f));
         form.append("privacy_approval", packet.approval);
       } else if (args.dataClass === "synthetic") {
+        if (!args.revision) throw new Error("Повторите проверку файлов перед загрузкой.");
+        form.append("checked_revision", args.revision);
         args.files.forEach((f) => form.append("files", f));
         args.separate.forEach((name) => form.append("separate", name));
         args.aliases.forEach((name) => form.append("aliases", name));

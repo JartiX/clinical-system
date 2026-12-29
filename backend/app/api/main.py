@@ -24,8 +24,10 @@ from ..files import FileActionError, delete_file, list_files, restore_file, retr
 from ..ingest.pipeline import (
     IncomingFile,
     IngestError,
+    UploadChanged,
     find_name_conflicts,
     ingest_files,
+    upload_revision,
 )
 from ..ingest.questionnaires import can_confirm, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
@@ -301,12 +303,17 @@ class FileFingerprint(BaseModel):
 
 class FilesCheck(BaseModel):
     files: list[FileFingerprint]
+    expected_existing: bool | None = None
 
 
 @app.post("/api/patients/{code}/files/check")
 def check_files(code: str, body: FilesCheck, session: SessionDep) -> dict:
     """Перед загрузкой: какие файлы совпадают по имени с уже загруженными, но отличаются содержимым."""
-    return {"conflicts": find_name_conflicts(session, code, [(f.name, f.sha256) for f in body.files])}
+    patient_id = session.scalar(select(Patient.id).where(Patient.code == code).with_for_update())
+    if body.expected_existing is not None and body.expected_existing != (patient_id is not None):
+        raise HTTPException(409, "Список карт изменился. Проверьте код пациента и назначение файлов.")
+    files = [(f.name, f.sha256) for f in body.files]
+    return {"conflicts": find_name_conflicts(session, code, files), "revision": upload_revision(session, code, files)}
 
 
 @app.post("/api/tables/names")
@@ -345,6 +352,8 @@ def upload_files(
     session: SessionDep,
     files: Annotated[list[UploadFile], File(description="файлы пациента")],
     data_class: Annotated[str, Form()],
+    expected_existing: Annotated[bool | None, Form()] = None,
+    checked_revision: Annotated[str | None, Form(pattern="^[a-f0-9]{64}$")] = None,
     privacy_approval: Annotated[str | None, Form()] = None,
     aliases: Annotated[list[str] | None, Form(description="имена пациента в опросниках, по одному в поле")] = None,
     separate: Annotated[list[str] | None, Form(description="файлы, которые сохранить отдельно при совпадении имени")] = None,
@@ -354,6 +363,8 @@ def upload_files(
     if session.info["account"].role == "expert" and data_class != "synthetic":
         raise HTTPException(403, "Эксперту доступны только синтетические данные")
     incoming = [IncomingFile(f.filename or "без_имени", f.file.read()) for f in files]
+    if len({item.name for item in incoming}) != len(incoming):
+        raise HTTPException(422, "В одной загрузке имена файлов должны различаться. Загрузите их по очереди.")
     if data_class == "deidentified":
         if not privacy_approval or aliases or separate:
             raise HTTPException(422, "Нужен подтверждённый пакет без дополнительных имён")
@@ -372,7 +383,12 @@ def upload_files(
             content=get_content(),
             separate=set(separate or ()),
             background=True,
+            expected_existing=expected_existing,
+            checked_revision=checked_revision,
         )
+    except UploadChanged as e:
+        session.rollback()
+        raise HTTPException(409, str(e)) from e
     except (IngestError, ContentError) as e:
         session.rollback()
         raise HTTPException(422, str(e)) from e

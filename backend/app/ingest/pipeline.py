@@ -6,6 +6,7 @@
 """
 
 import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,6 +38,10 @@ class IngestError(ValueError):
     pass
 
 
+class UploadChanged(IngestError):
+    """Состав карты изменился после выбора назначения или сверки имён."""
+
+
 @dataclass
 class IncomingFile:
     name: str
@@ -48,7 +53,8 @@ def _now() -> datetime:
 
 
 def get_or_create_patient(
-    session: Session, code: str, data_class: str, aliases: list[str], content: Content
+    session: Session, code: str, data_class: str, aliases: list[str], content: Content,
+    *, expected_existing: bool | None = None,
 ) -> Patient:
     if data_class not in content.codes("data_class"):
         raise IngestError(f"класс данных '{data_class}' нет в справочнике")
@@ -57,12 +63,17 @@ def get_or_create_patient(
     ):
         raise IngestError("укажите код пациента до 128 символов без разделителей пути")
     # Две первые загрузки одной карты могут прийти одновременно.
-    session.execute(
-        insert(Patient).values(code=code, data_class=data_class, aliases=sorted(set(aliases)))
-        .on_conflict_do_nothing(index_elements=[Patient.code])
-    )
+    if expected_existing is not True:
+        created = session.scalar(
+            insert(Patient).values(code=code, data_class=data_class, aliases=sorted(set(aliases)))
+            .on_conflict_do_nothing(index_elements=[Patient.code]).returning(Patient.id)
+        )
+        if expected_existing is False and created is None:
+            raise UploadChanged("Карта с таким кодом уже создана. Проверьте назначение файлов.")
     patient = session.scalars(select(Patient).where(Patient.code == code).with_for_update()
-                              .execution_options(populate_existing=True)).one()
+                              .execution_options(populate_existing=True)).one_or_none()
+    if patient is None:
+        raise UploadChanged("Выбранная карта больше недоступна. Обновите список карт.")
     if patient.data_class != data_class:
         raise IngestError(
             f"пациент {code} уже хранится с классом данных '{patient.data_class}', "
@@ -265,6 +276,19 @@ def find_name_conflicts(session: Session, patient_code: str, files: list[tuple[s
     return conflicts
 
 
+def upload_revision(session: Session, code: str, files: list[tuple[str, str]]) -> str:
+    """Привязать решение о совпадении имён к проверенным файлам и версиям в карте."""
+    names = {name for name, _ in files}
+    stored = session.execute(
+        select(SourceFile.id, SourceFile.status)
+        .join(Patient, Patient.id == SourceFile.patient_id)
+        .where(Patient.code == code, SourceFile.file_name.in_(names))
+        .order_by(SourceFile.id)
+    )
+    data = [code, sorted(files), [(str(key), status) for key, status in stored]]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
 def _file_report(draft: FileDraft) -> dict:
     return {
         "file": draft.file_name,
@@ -289,6 +313,8 @@ def ingest_files(
     content: Content | None = None,
     separate: set[str] | None = None,
     background: bool = False,
+    expected_existing: bool | None = None,
+    checked_revision: str | None = None,
 ) -> IngestionRun:
     """separate — имена файлов, которые при совпадении имени сохраняются отдельным
     документом, а не новой версией прежнего."""
@@ -298,7 +324,13 @@ def ingest_files(
     separate = separate or set()
     aliases = aliases or []
     batch = session.begin_nested()
-    patient = get_or_create_patient(session, patient_code, data_class, aliases, content)
+    patient = get_or_create_patient(
+        session, patient_code, data_class, aliases, content, expected_existing=expected_existing
+    )
+    if checked_revision is not None:
+        current = upload_revision(session, patient_code, [(f.name, hashlib.sha256(f.data).hexdigest()) for f in files])
+        if current != checked_revision:
+            raise UploadChanged("Файлы в карте изменились. Повторите проверку совпадающих имён.")
 
     run = IngestionRun(id=uuid.uuid4(), patient_id=patient.id, agent=agent, status="running")
     session.add(run)
