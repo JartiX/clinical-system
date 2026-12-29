@@ -142,6 +142,9 @@ def merge_proposals(candidates, proposals):
                     {"start": proposal["start"], "end": proposal["end"]},
                 ]
         for item in matches:
+            if issue := proposal.get("quality_issue"):
+                item.setdefault("quality_issue", issue)
+                item.setdefault("review_reason", "meaning")
             if proposal.get("negation_scope") == "frequency" and item.get("model_suggestion"):
                 item["negation_scope"] = "frequency"
             if proposal.get("uncertain") and not item.get("uncertain"):
@@ -167,7 +170,7 @@ def _collect(doc, candidates, values, evidence_map, report):
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
-        for key_name in ("model_subject", "model_suggestion", "negation_scope", "alias_candidate"):
+        for key_name in ("model_subject", "model_suggestion", "negation_scope", "alias_candidate", "quality_issue"):
             if key_name in value:
                 existing[key_name] = value[key_name]
         for src in sources:
@@ -391,8 +394,12 @@ def _extract_patient(
                 # При локальном перерасчёте и сбое маршрута не утрачиваем основания для проверки.
                 retained = {
                     k: prior.value[k]
-                    for k in ("model_suggestion", "model_subject", "negation_scope", "alias_candidate")
+                    for k in ("model_suggestion", "model_subject", "negation_scope", "alias_candidate", "quality_issue")
                     if k in prior.value and k not in candidate
+                    and not (
+                        k == "quality_issue" and prior.value[k] == "not_repeated"
+                        and candidate.get("source_method") == "model"
+                    )
                     and (k != "alias_candidate" or (
                         not candidate.get("code") and candidate.get("subject", "patient") == "patient"
                         and candidate.get("review_reason") != "subject"

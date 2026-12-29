@@ -11,6 +11,43 @@ from app.ingest.pipeline import IncomingFile, ingest_files
 from app.models import Fact, FactSource, Patient, SourceFile
 
 
+def test_missing_term_only_after_full_repeat(session, content, monkeypatch):
+    source = "Слышится шелест в ушах."
+    run = ingest_files(
+        session, "TEST-R", [IncomingFile("запись.txt", source.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    item = {
+        "label": "шелест в ушах", "term_candidate": "шелест в ушах", "term_position": source.index("шелест"),
+        "fact_type": "symptom", "author": "patient", "precision": "unknown", "start": 0, "end": len(source),
+        "source_method": "model", "review_reason": "meaning", "subject": "patient",
+    }
+    results = [item]
+    monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: (results, 0))
+
+    def run_again(**options):
+        extract_patient(session, patient, **options)
+        (fact,) = load_facts(session, patient.id)
+        assert fact.sources[0].quote == source
+        return fact
+
+    first = run_again(use_model=True)
+    results.clear()
+    assert run_again().id == first.id
+    assert run_again(use_model=True, model_documents=set()).id == first.id
+    missing = run_again(use_model=True)
+    assert missing.version == first.version + 1 and missing.value["quality_issue"] == "not_repeated"
+    assert run_again().id == run_again(use_model=True).id == missing.id
+    results.append(item)
+    returned = run_again(use_model=True)
+    assert returned.version == missing.version + 1 and "quality_issue" not in returned.value
+    results.clear()
+    missing = run_again(use_model=True)
+    confirmed = review_fact(session, missing.id, Review(status="confirmed", reviewer="Врач", verified_context=True))
+    assert "quality_issue" not in confirmed.value and run_again(use_model=True).id == confirmed.id
+
+
 @pytest.fixture
 def shared_fact(session, content, monkeypatch):
     files = [

@@ -220,6 +220,7 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
             literal = novel if novel is not None else alias
             action_evidence = attrs.pop("action_evidence", None)
             scope = attrs.pop("negation_scope", None)
+            issue = attrs.pop("quality_issue", None)
             if subject not in ("patient", "other", "unclear") or (
                 literal is not None and (not isinstance(literal, str) or not literal.strip())
             ):
@@ -371,6 +372,8 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
             discarded += 1
             continue
         value.setdefault("review_reason", "meaning")
+        if issue in ("incomplete", "denial", "action", "meaning", "date", "dose", "author"):
+            value["quality_issue"] = issue
         if scope:
             value["negation_scope"] = scope
         if literal is not None:

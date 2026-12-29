@@ -377,11 +377,13 @@ def test_removing_a_model_response_does_not_remove_a_new_term(client, engine, mo
     work(engine)
     answer = {"extractions": [_item("symptom", quote, "шум в ушах")]}
     monkeypatch.setattr(Gateway, "complete", lambda *_: json.dumps(answer, ensure_ascii=False))
-    for _ in range(2):
+    for version, issue in [(1, None), (2, "not_repeated"), (2, "not_repeated")]:
         client.post(BASE + "/extract", json={"use_model": True}).raise_for_status()
         work(engine)
         (item,) = client.get(URL).json()["facts"]
-        assert item["version"] == 1 and item["status"] == "unconfirmed"
+        assert item["version"] == version and item["status"] == "unconfirmed"
+        assert item.get("quality_issue") == issue
+        assert item["term_candidate"] == "шум в ушах" and item["sources"][0]["quote"] == quote
         answer["extractions"] = []
     assert not client.get(URL + "?verified_only=true").json()["facts"]
     client.post("/api/facts/" + item["id"] + "/review", json={"status": "rejected"}).raise_for_status()

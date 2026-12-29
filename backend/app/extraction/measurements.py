@@ -187,6 +187,9 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
         if value["cmp"]:
             fields["comparator"] = value["cmp"]
     tail = text[value.end() :]
+    if kind == "lab" and re.match(r"\s*\+", tail):
+        # Градация вида «2+» не равна количественному результату 2.
+        return None
     after = term.unit_pattern.match(tail.lstrip(" |"))
     if after:
         if unit and unit != normalized_unit(after[0]):

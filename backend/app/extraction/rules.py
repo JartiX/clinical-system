@@ -675,6 +675,9 @@ def _read_clause(
             if conditional_event(clause[: hit.start], clause[hit.end :]):
                 uncertain = True
                 fields["review_reason"] = "meaning"
+                fields["quality_issue"] = "condition"
+            elif re.search(r"\b(?:направлен[аоы]?|направление)\s+на\s+$", clause[: hit.start]):
+                fields.update(review_reason="meaning", quality_issue="action")
             elif actions:
                 pending = any(item.intent == "prescription" for item in actions)
                 fields["intent"] = "prescription" if pending else "actual"

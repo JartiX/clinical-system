@@ -40,7 +40,21 @@ def test_conditional_recommendation_and_event_in_history():
     (history,) = _facts("При обострении носил бандаж.")
     assert plan["uncertain"] and plan.get("intent") != "actual"
     assert plan["review_reason"] == "meaning"
+    assert plan["quality_issue"] == "condition"
     assert not history["uncertain"]
+    assert "quality_issue" not in history
+
+
+def test_referral_is_not_confirmation_of_admission():
+    (event,) = _facts("Направлен на госпитализацию для обследования.")
+    assert event.get("intent") != "actual" and event["review_reason"] == "meaning"
+    assert event["quality_issue"] == "action"
+
+
+def test_lab_grade_is_not_a_number():
+    assert not _facts("Билирубин: 2+")
+    (lab,) = _facts("Общий билирубин 2 мкмоль/л")
+    assert lab["amount"] == 2
 
 
 def test_parenthetical_alias_keeps_one_dose_and_distinct_intakes_survive():

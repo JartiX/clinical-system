@@ -205,9 +205,13 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
                 if code:
                     value.update(code=code, label=label, dictionary_match=True)
     value.pop("model_suggestion", None)
+    if {"fact_type", "label"}.intersection(decision.changes):
+        # Синоним из старого извлечения мог относиться к другому понятию.
+        value.pop("alias_candidate", None)
     if value.get("code") or decision.status == "rejected":
         value.pop("alias_candidate", None)
     value.pop("model_subject", None)
+    value.pop("quality_issue", None)
     value.pop("negation_scope", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
@@ -381,9 +385,24 @@ def reconcile(
 
     def retain_sources(fact, allowed):
         retain = fact.confirmation_status != "unconfirmed" and not fact.value.get("derived")
+        protected = fact.value.get("term_candidate") or fact.value.get("requested_review") or (
+            fact.value.get("source_method") == "model" and fact.value.get("quality_issue")
+        )
+        # Отсутствие при полной повторной обработке не заменяет решение врача.
+        # При недоступной модели, частичном ответе и локальном пересчёте сравнения нет.
+        missed = (
+            fact.confirmation_status == "unconfirmed"
+            and fact.is_current
+            and fact.logical_key not in values
+            and fact.value.get("source_method") == "model"
+            and protected
+            and fact.sources
+            and all(s.fragment_id in allowed and s.fragment_id not in keep_failed
+                    and s.fragment_id not in keep_model for s in fact.sources)
+        )
         if fact.value.get("term_candidate") and fact.logical_key in values and not retain:
             return
-        if fact.value.get("term_candidate") or fact.value.get("requested_review"):
+        if protected:
             # При повторном извлечении отсутствие предложения не заменяет решение врача.
             retain = True
         for src in fact.sources:
@@ -393,7 +412,10 @@ def reconcile(
                 or (fact.value["source_method"] == "model" and src.fragment_id in keep_model)
             ):
                 evidence_map[fact.logical_key][source_key(src)] = src
-                values.setdefault(fact.logical_key, fact.value)
+                value = fact.value
+                if missed:
+                    value = {"quality_issue": "not_repeated", "review_reason": "meaning", **value}
+                values.setdefault(fact.logical_key, value)
 
     returned = active.intersection(restored_sources)
     for key, fact in previous.items():
@@ -426,6 +448,7 @@ def reconcile(
             and prior.confirmation_status == "unconfirmed"
             and (
                 value.get("review_reason") != prior.value.get("review_reason")
+                or value.get("quality_issue") != prior.value.get("quality_issue")
                 or value.get("subject") != prior.value.get("subject")
                 or value.get("model_suggestion") != prior.value.get("model_suggestion")
                 or value.get("model_subject") != prior.value.get("model_subject")

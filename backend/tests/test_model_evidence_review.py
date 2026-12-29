@@ -23,7 +23,7 @@ def _read(text, quote, term, kind="symptom", **attrs):
     return model_candidates(doc, gateway)
 
 
-@pytest.mark.parametrize("title", ["голова не болит", "голова болит"])
+@pytest.mark.parametrize("title", ["голова не болит", "голова болит", "голова"])
 def test_direct_denial_is_reviewable_without_suggesting_a_negated_term(title):
     quote = "У меня голова не болит"
     text = f"Пациент: {quote}. Долго не могу заснуть."
@@ -92,3 +92,11 @@ def test_actual_event_with_condition_is_kept():
     quote = "При болях обратился в дежурный стационар"
     (item,), discarded = _read(quote, quote, "дежурный стационар", "event")
     assert not discarded and item["review_reason"] == "meaning"
+
+
+@pytest.mark.parametrize("issue", ["meaning", "incomplete", "произвольный текст"])
+def test_issue_is_only_a_known_review_hint(issue):
+    quote = "Звенит в ушах по вечерам"
+    (item,), discarded = _read(quote, quote, "Звенит в ушах", quality_issue=issue)
+    assert not discarded and item["review_reason"] == "meaning"
+    assert item.get("quality_issue") == (issue if issue in ("meaning", "incomplete") else None)

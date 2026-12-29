@@ -235,13 +235,16 @@ def validate_attributes(
         # Отрицание может быть вынесено в атрибут. Нужна точная исходная фраза.
         if (
             kind == "symptom" and fields.negated and scope == "denied" and not assertion
-            and not alias_target and _fold(novel) not in _fold(quote)
+            and not alias_target
         ):
             _, body = speaker(_fold(quote))
             denied = body.strip(" .").removeprefix("у меня ")
-            if _denied_pain(denied, quote) != _fold(novel):
-                raise ValueError()
-            novel = denied
+            # Иногда возвращается только название части тела без самого признака.
+            if _fold(novel) not in text or denied in {f"{_fold(novel)} не болит", f"{_fold(novel)} не болят"}:
+                symptom = _denied_pain(denied, quote)
+                if _fold(novel) not in {symptom, denied.split()[0]}:
+                    raise ValueError()
+                novel = denied
         literal = _literal_term(
             fields,
             quote,

@@ -33,6 +33,7 @@ import {
   factDate,
   methods,
   needsComparison,
+  qualityIssues,
   statuses,
   summary,
   types,
@@ -84,7 +85,8 @@ export function Flags({ fact }: { fact: Fact }) {
       )}
       {fact.review_reason && (
         <Badge color="orange" variant="light">
-          {fact.review_reason === "subject" ? "О ком речь?" : "Сверить смысл"}
+          {fact.review_reason === "subject" ? "О ком речь?"
+            : (fact.quality_issue && qualityIssues[fact.quality_issue]?.[0]) || "Сверить смысл"}
         </Badge>
       )}
     </Group>
@@ -162,11 +164,13 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
       {fact.term_candidate && !fact.code && fact.status !== "rejected" && (
         <Alert color="violet" title="Выражение из источника без кода">
           Проверьте тип и смысл фразы. Решение по этой карте и публикация в общем словаре независимы.
-          {fact.review_reason === "subject" || (fact.subject && fact.subject !== "patient") ? (
+          {fact.quality_issue && fact.status === "unconfirmed" ? (
+            <Text size="sm" mt="xs">Сначала проверьте формулировку в карте. Затем её можно предложить для словаря.</Text>
+          ) : fact.review_reason === "subject" || (fact.subject && fact.subject !== "patient") ? (
             <Text size="sm" mt="xs">Сначала проверьте, о ком говорится в тексте.</Text>
           ) : showRelated && (
             <Group mt="xs">
-              <TermProposal factType={fact.fact_type} label={fact.term_candidate} unit={fact.unit}
+              <TermProposal factType={fact.fact_type} label={fact.status === "corrected" ? fact.label : fact.term_candidate} unit={fact.unit}
                 aliasCandidate={fact.alias_candidate} />
               <Anchor component={Link} to="/terminology" size="sm">Открыть словарь</Anchor>
             </Group>
@@ -178,7 +182,8 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
         <Alert color="orange">
           {fact.review_reason === "subject"
             ? "Возможно, речь о другом человеке. Проверьте, к кому относится фраза."
-            : "Проверьте, подтверждает ли цитата предложенную интерпретацию."}{" "}
+            : (fact.quality_issue && qualityIssues[fact.quality_issue]?.[1]) ||
+              "Проверьте, подтверждает ли цитата предложенную интерпретацию."}{" "}
           До проверки запись исключена из расчётов, курсов и противоречий.
           {fact.model_subject && (
             <Text size="sm" mt="xs">
@@ -234,6 +239,7 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
       {fact.model_suggestion && (
         <Alert color="blue" title="Уточнение модели · требуется проверка">
           {[
+            fact.model_suggestion.label && `Формулировка «${fact.model_suggestion.label}»`,
             fact.model_suggestion.negated === undefined
               ? null
               : fact.model_suggestion.negated ? "Модель считает, что факт отрицается" : "Модель считает, что факт утверждается",
