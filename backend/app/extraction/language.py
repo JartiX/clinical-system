@@ -7,7 +7,7 @@ from functools import lru_cache
 from ..config import settings
 from ..content import get_content
 from ..morphology import analyzer
-from .catalog import terms
+from .catalog import base_terms
 
 
 @lru_cache
@@ -60,7 +60,7 @@ def person_cases(word: str) -> frozenset[str]:
     if not (main.tag.POS == "NOUN" and main.tag.animacy == "anim" or main.normal_form == "знакомый"):
         return frozenset()
     # Аббревиатуры показателей иногда совпадают со словоформой имени.
-    if any(term.pattern.fullmatch(word) for term in terms()):
+    if any(term.pattern.fullmatch(word) for term in base_terms()):
         return frozenset()
     return frozenset(p.tag.case for p in forms if p.normal_form == main.normal_form)
 

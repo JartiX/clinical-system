@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..extraction.windows import windows
 from ..model_gateway import route_for
 from ..models import Document, IngestionRun, Patient
 from .courses import summarize
@@ -22,7 +23,36 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         )
         .limit(1)
     )
-    states = list(session.scalars(text_documents(patient.id).with_only_columns(Document.extraction_status)))
+    route = route_for(patient.data_class)
+    plan = []
+    query = text_documents(patient.id)
+    if route and not verified_only:
+        states = []
+        # Не загружаем все тексты одновременно, особенно при фоновом опросе длинных карт.
+        for row in session.execute(
+            query.with_only_columns(
+                Document.id,
+                Document.extraction_status,
+                Document.model_cursor,
+                Document.title,
+                Document.doc_date,
+                Document.text,
+            ).execution_options(yield_per=10)
+        ):
+            states.append(row.extraction_status)
+            plan.append(
+                {
+                    "id": str(row.id),
+                    "title": row.title,
+                    "date": row.doc_date,
+                    "parts": sum(1 for _ in windows(row.text)),
+                    "processed": row.model_cursor,
+                    "total": len(row.text),
+                    "failed": row.extraction_status == "model_failed",
+                }
+            )
+    else:
+        states = list(session.scalars(query.with_only_columns(Document.extraction_status)))
     items = [as_dict(f) for f in load_facts(session, patient.id)]
     comparisons = compare_records(session, patient.id, items)
     if verified_only:
@@ -47,7 +77,10 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "failed": states.count("failed") + states.count("model_failed"),
         "model_failed": states.count("model_failed"),
         "documents": len(states),
-        "model_available": bool(route_for(patient.data_class)),
+        "model_available": bool(route),
+        "model_route": ("local" if route.local else "synthetic") if route else None,
+        "model_limit": settings.model_max_calls,
+        "model_plan": plan,
         "queued": queued is not None,
         "last_run": {"status": latest.status, "report": latest.report} if latest else None,
     }

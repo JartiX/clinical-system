@@ -85,7 +85,9 @@ def corrected_value(original: dict, changes: dict) -> dict:
         elif code and fixed["code"] and code != fixed["code"]:
             raise ValueError("Проверьте соответствие названия и кода")
     if fixed["fact_type"] != "medication":
-        fixed.update(action=None, dose=None, frequency=None)
+        fixed.update(action=None, dose=None)
+        if fixed["fact_type"] not in {"symptom","event"}:
+            fixed["frequency"] = None
         if fixed["fact_type"] != "event":
             fixed["intent"] = None
     else:

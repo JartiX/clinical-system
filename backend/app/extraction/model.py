@@ -9,7 +9,7 @@ from threading import get_ident
 from ..config import settings
 from ..facts.schema import Fields
 from ..model_gateway import Gateway, GatewayError
-from .catalog import terms
+from .catalog import Term, terms
 from .dates import find_time_mentions
 from .language import (
     boundaries,
@@ -23,6 +23,7 @@ from .language import language as _language
 from .measurements import invalid_observation, study_lines, study_scopes
 from .model_context import (
     Assertion,
+    check_scope,
     quoted_frequency,
     resolve_assertion,
     subject_evidence,
@@ -30,12 +31,18 @@ from .model_context import (
 from .rules import (
     _DOSE_RE,
     _FREQUENCY,
+    Match,
+    _actions,
     _dose,
     _fold,
     _matches,
+    _medication_fields,
+    _negated,
     extract,
     normalize_candidate,
 )
+from .term_text import term_name, valid_unit
+from .windows import SIZE, Window, windows
 
 
 @lru_cache
@@ -60,7 +67,6 @@ def _examples():
     ]
 
 
-@lru_cache
 def _catalog():
     return {(term.fact_type, term.label): term.code for term in terms()}
 
@@ -74,15 +80,43 @@ def _annotate(text, when, doc_type, gateway: Gateway):
             for prompt in batch_prompts:
                 yield [types.ScoredOutput(score=1.0, output=gateway.complete(prompt))]
 
-    catalog = "\n".join(f"{kind}: {name}" for kind, name in _catalog())
+    # В запросе только базовые понятия и подходящие к этому фрагменту утверждённые дополнения.
+    folded = _fold(text)
+    entries = []
+    for term in terms():
+        if term.extension and not term.pattern.search(folded):
+            continue
+        aliases = [alias for alias in term.aliases if _fold(alias) in folded]
+        hint = " (в тексте: " + ", ".join(aliases) + ")" if aliases else ""
+        entries.append(f"{term.fact_type}: {term.label}{hint}")
+    catalog = "\n".join(entries)
+    # Отбираем близкие примеры, оставляя место новым формулировкам. Сам текст карты
+    # в справочник и примеры не попадает.
+    examples = [
+        e
+        for e in _examples()
+        if not any(
+            (x.attributes or {}).get("new_term") and _matches(_fold(x.attributes["new_term"]))
+            for x in e.extractions
+        )
+    ]
+    if len(examples) > 20:
+        vocab = set(re.findall(r"\w+", folded))
+
+        def relevance(example):
+            words = set(re.findall(r"\w+", _fold(example.text)))
+            new = any((x.attributes or {}).get("new_term") for x in example.extractions)
+            return new, len(words & vocab)
+
+        examples = sorted(examples, key=relevance, reverse=True)[:20]
     return lx.extract(
         text,
         model=Proxy(),
-        examples=_examples(),
+        examples=examples,
         use_schema_constraints=False,
         fetch_urls=False,
         fence_output=False,
-        max_char_buffer=5000,
+        max_char_buffer=SIZE,
         batch_length=1,
         max_workers=1,
         show_progress=False,
@@ -117,7 +151,27 @@ def _annotate(text, when, doc_type, gateway: Gateway):
             "Дату указывай только при наличии в цитате. Причину, дозу и режим (frequency) приводи дословно. "
             "Сохраняй нестандартный режим приёма словами источника, даже если он стоит до препарата. "
             "Не подменяй режим разовой датой, дозой или целью приёма. "
-            "Неизвестные свойства опускай. Отделяй назначения от приёма. Возвращай label из списка. "
+            "Неизвестные свойства опускай. Для известных понятий возвращай label из списка. "
+            "Отдельно проверь, нет ли пропущенных выражений вне словаря. Для явно названного нового "
+            "симптома, события, препарата или показателя цитируй целое предложение с начала. Верни тот же тип, label и new_term — "
+            "одну и ту же короткую дословную фразу из цитаты без имени, дозы, числа, даты и кода. "
+            "Не используй new_term для понятий из списка и для пересказов известного симптома. "
+            "Для нового измерения обязательны число и единица из цитаты. Для нового препарата приводи "
+            "только явное действие и дозу из этой же фразы. Для нестандартного описания приёма "
+            "передай action_evidence — точную часть цитаты с глаголом действия и отрицанием. "
+            "Покупка, наличие, стоимость или план сами по себе не подтверждают фактический приём. "
+            "Не извлекай персональные сведения. "
+            "Никаких собственных диагнозов или назначений. Диагноз допускается только как буквальное "
+            "упоминание из справочника в источнике, не как интерпретация. Не добавляй коды. "
+            "Отдельно проверь смысл отрицания для каждого факта во всей реплике. Верни negated и "
+            "negation_scope: affirmed — факт утверждается, denied — отрицается сам факт, "
+            "frequency — ограничена частота приёма, симптома или события (дословное поле frequency), "
+            "other — отрицание относится к другой части фразы, unclear — неясно (uncertain=true). "
+            "Только denied означает negated=true. Отличай отсутствие симптома от отрицания возможности "
+            "действия, например сна, и от нерегулярности. При наличии признака с ограничением частоты "
+            "не отрицай признак. Сопоставь каждое утверждение с его собственной фразой. "
+            "Для каждого утверждения нужна дословная ПОЛНАЯ фраза, "
+            "не отрезай её начало, продолжение или ограничение. Не заполняй пробелы по догадке. "
             f"Вид документа {doc_type}, дата {when or 'неизвестна'}.\n{catalog}"
         ),
     )
@@ -177,6 +231,65 @@ def _check_measurement(fields, terms, text, dates):
     raise ValueError()
 
 
+def _literal_term(
+    fields: Fields, quote: str, literal: str, existing: list[Match], action_evidence: str | None
+) -> Match:
+    """Незнакомые формулировки остаются некодированными предложениями внутри карты."""
+    if (
+        not isinstance(literal, str)
+        or _fold(literal) != _fold(fields.label)
+        or term_name(literal) != literal
+        or fields.fact_type == "diagnosis"
+        or len(quote) > 600
+        or (
+            fields.fact_type in {"medication", "measurement"}
+            and any(hit.term.fact_type == fields.fact_type for hit in existing)
+        )
+        or _matches(_fold(literal))
+        or _actions(_fold(literal))
+        or _DOSE_RE.search(_fold(literal))
+    ):
+        raise ValueError()
+    matches = list(re.finditer(r"(?<!\w)" + re.escape(_fold(literal)) + r"(?!\w)", _fold(quote)))
+    if len(matches) != 1 or "\n" in quote or "?" in quote:
+        raise ValueError()
+    pos = matches[0]
+    if any(item.start < pos.end() and item.end > pos.start() for item in existing):
+        raise ValueError()
+    text = _fold(quote)
+    unit = None
+    if fields.fact_type == "measurement":
+        if fields.amount is None or not fields.unit or not valid_unit(fields.unit) or fields.negated:
+            raise ValueError()
+        unit = re.compile(r"\s*" + re.escape(_fold(fields.unit)) + r"(?![\w/²³^]|\s*[/^])")
+        # Число и единица обязаны следовать за именно этим названием.
+        if not re.match(
+            r"[\s:=—–-]*\d+(?:[.,]\d+)?\s*" + re.escape(_fold(fields.unit)) + r"(?![\w/²³^]|\s*[/^])",
+            text[pos.end() :],
+        ):
+            raise ValueError()
+    hit = Match(Term(fields.fact_type, None, literal, unit_pattern=unit), pos.start(), pos.end())
+    if fields.fact_type == "medication":
+        actions = _actions(text)
+        if fields.action == "not_taking":
+            fields.negated = True
+        if fields.action not in {None, "mention"} and not (action_evidence and not actions):
+            if len(actions) != 1 or actions[0].action != fields.action:
+                raise ValueError()
+            if actions[0].intent != "context" and fields.intent and fields.intent != actions[0].intent:
+                raise ValueError()
+        local, _ = _medication_fields(
+            text, hit, [hit], actions, fields.author, _negated(text, [hit], 0), None, []
+        )
+        if fields.negated != local["negated"] and (actions or not action_evidence):
+            raise ValueError()
+        if len(list(_DOSE_RE.finditer(text))) > 1 or _language()["allergy_context"].search(text):
+            raise ValueError()
+    elif fields.fact_type == "event" and fields.intent is not None:
+        raise ValueError()
+    return hit
+
+
 def _validate_attributes(
     fields: Fields,
     quote: str,
@@ -185,24 +298,56 @@ def _validate_attributes(
     context: list[dict],
     assertion: Assertion | None = None,
     frequency: str | None = None,
+    novel: str | None = None,
+    scope: str | None = None,
+    action_evidence: str | None = None,
 ) -> dict:
     """Проверить опорные значения и явные противоречия без требования распознать каждую фразу правилами."""
     kind = fields.fact_type
     code, label = normalize_candidate(kind, fields.label)
-    if (kind, label) not in _catalog() or (fields.code is not None and fields.code != code):
-        raise ValueError()
     text = _fold(quote)
     terms = _matches(text)
-    if (terms or kind in {"medication", "measurement", "diagnosis"}) and not any(
-        t.term.fact_type == kind and t.term.code == code for t in terms
-    ):
-        raise ValueError()
+    if action_evidence is not None:
+        if not (
+            kind == "medication"
+            and scope
+            and fields.action in {"taking", "not_taking", "stop", "start", "change"}
+            and fields.intent in {None, "actual"}
+            and isinstance(action_evidence, str)
+            and 2 <= len(action_evidence) <= 140
+            and quote.count(action_evidence) == 1
+        ):
+            raise ValueError()
+        if (assertion and _fold(action_evidence) not in assertion.text) or not re.search(
+            r"(?<!\w)" + re.escape(action_evidence) + r"(?!\w)", quote
+        ):
+            raise ValueError()
+        from ..morphology import analyzer
+
+        if not any(
+            analyzer().parse(word)[0].tag.POS == "VERB"
+            for word in re.findall(r"[а-яё]+", action_evidence.lower())
+        ):
+            raise ValueError()
+    if novel is not None:
+        if kind in {"symptom", "event"} and scope is None:
+            raise ValueError()
+        if assertion or code or (kind, label) in _catalog() or fields.code is not None:
+            raise ValueError()
+        terms = [_literal_term(fields, quote, novel, terms, action_evidence)]
+        novel = quote[terms[0].start : terms[0].end]
+        label = novel
+    else:
+        if (kind, label) not in _catalog() or (fields.code is not None and fields.code != code):
+            raise ValueError()
+        if (terms or kind in {"medication", "measurement", "diagnosis"}) and not any(
+            t.term.fact_type == kind and t.term.code == code for t in terms
+        ):
+            raise ValueError()
     if assertion:
         text = assertion.text
         context = [item for item in context if item["end"] > assertion.start]
-    if kind != "medication" and (
-        fields.dose is not None or fields.action is not None or frequency is not None
-    ):
+    if kind != "medication" and (fields.dose is not None or fields.action is not None):
         raise ValueError()
     if kind not in {"medication", "event"} and fields.intent is not None:
         raise ValueError()
@@ -216,6 +361,12 @@ def _validate_attributes(
     related = [item for item in context if item["fact_type"] == kind and item.get("code") == code]
     details = {}
     if kind == "medication":
+        if (
+            (fields.intent == "prescription" or fields.action == "prescribed")
+            and not any(item.get("intent") == "prescription" for item in related)
+            and not any(action.intent == "prescription" for action in _actions(text))
+        ):
+            raise ValueError()
         fields.action = fields.action or "mention"
         intent = {
             "taking": "actual",
@@ -247,8 +398,10 @@ def _validate_attributes(
             remainder = _FREQUENCY.sub(" ", remainder)
             if not re.search(r"[а-яa-z]{3,}", remainder):
                 raise ValueError()
-        if frequency is not None:
-            details["frequency"] = quoted_frequency(frequency, text, terms)
+    if frequency is not None:
+        if kind not in {"medication", "symptom", "event"}:
+            raise ValueError()
+        details["frequency"] = quoted_frequency(frequency, text, terms, scope, kind)
     dates = find_time_mentions(
         text,
         anchor,
@@ -266,7 +419,13 @@ def _validate_attributes(
     if kind == "measurement":
         fields.code = code
         _check_measurement(fields, terms, text, dates)
-    if not assertion and terms and not related and (kind != "measurement" or fields.negated):
+    if (
+        novel is None
+        and not assertion
+        and terms
+        and not related
+        and (kind != "measurement" or fields.negated)
+    ):
         raise ValueError()
     # Число может относиться к другому анализу, дате или предыдущей дозе.
     # Сопоставляем весь набор свойств с одним упоминанием, включая окружающее отрицание.
@@ -297,10 +456,31 @@ def _validate_attributes(
         and not item.get("comparator")
     ]
     if related and not compatible:
-        raise ValueError()
+        # Расхождение в смысле — повод показать две версии одной цитаты. Менять
+        # назначение, диагноз, число или роль в таком предложении нельзя.
+        if not (scope and len(related) == 1 and not assertion and not fields.uncertain):
+            raise ValueError()
+        local = related[0]
+        if (
+            fields.author != local["author"]
+            or fields.negated == local.get("negated", False)
+            or (fields.dose and fields.dose != local.get("dose"))
+            or (fields.date and fields.date.isoformat() != local.get("date"))
+            or any((fields.reason, frequency))
+            or local.get("uncertain")
+        ):
+            raise ValueError()
+        if kind == "medication":
+            if {fields.action, local.get("action")} != {"taking", "not_taking"}:
+                raise ValueError()
+        elif kind not in {"symptom", "event"}:
+            raise ValueError()
+        details["_polarity_start"] = local["start"]
 
     result = fields.model_dump(mode="json", exclude_none=True)
     result.update(details)
+    if novel is not None:
+        result.update(term_candidate=novel, review_reason="meaning")
     if assertion:
         result["_assertion_start"] = assertion.start
     if not related or assertion:
@@ -323,16 +503,13 @@ def _validate_attributes(
                 result["_enrich_start"] = item["start"]
         if item.get("action") == "mention" and fields.action != "mention":
             result["review_reason"] = "meaning"
+            if action_evidence and item["author"] == fields.author:
+                result["_interpret_start"] = item["start"]
     return result
 
 
-def model_candidates(
-    doc, gateway: Gateway, local_candidates: list[dict] | None = None
-) -> tuple[list[dict], int]:
-    if doc.data_class != gateway.data_class:
-        raise GatewayError("blocked")
+def _request(doc, text: str, gateway: Gateway):
     from absl import logging
-    from langextract.core.data import AlignmentStatus
 
     # В отладочном режиме библиотека записывает запрос и ответ целиком.
     # Фильтр касается только текущего потока на время однопоточного извлечения.
@@ -345,7 +522,7 @@ def model_candidates(
     for logger in loggers:
         logger.addFilter(other_thread)
     try:
-        result = _annotate(doc.text, doc.doc_date, doc.doc_type, gateway)
+        result = _annotate(text, doc.doc_date, doc.doc_type, gateway)
     except GatewayError:
         raise
     except Exception:  # noqa: BLE001 — граница сторонней библиотеки
@@ -354,6 +531,24 @@ def model_candidates(
     finally:
         for logger in loggers:
             logger.removeFilter(other_thread)
+    return result.extractions or []
+
+
+class InterruptedExtraction(GatewayError):
+    """Успешные части можно сохранить, даже когда следующий запрос недоступен."""
+
+    def __init__(self, reason: str, cursor: int, items: list[dict], discarded: int):
+        super().__init__(reason)
+        self.cursor = cursor
+        self.items = items
+        self.discarded = discarded
+
+
+def model_candidates(
+    doc, gateway: Gateway, local_candidates: list[dict] | None = None
+) -> tuple[list[dict], int]:
+    if doc.data_class != gateway.data_class:
+        raise GatewayError("blocked")
     items, discarded = [], 0
     lines = study_lines(_fold(doc.text))
     scopes = study_scopes(lines)
@@ -368,20 +563,50 @@ def model_candidates(
                 ambiguous_spans.append((offset, offset + len(line)))
         offset += len(line)
     if local_candidates is None:
-        local_candidates = extract(doc.text, doc.doc_date, doc.doc_type) if result.extractions else []
-    for hit in result.extractions or []:
+        local_candidates = extract(doc.text, doc.doc_date, doc.doc_type)
+    cursor = getattr(doc, "model_cursor", 0) or 0
+    for window in windows(doc.text, cursor):
+        text = doc.text[window.start : window.end]
+        if not text.strip():
+            continue
+        try:
+            if len(getattr(gateway, "calls", ())) >= settings.model_max_calls:
+                raise GatewayError("limit")
+            hits = _request(doc, text, gateway)
+        except GatewayError as exc:
+            raise InterruptedExtraction(str(exc), window.cursor, items, discarded) from None
+        found, rejected = _validate_window(
+            doc, window, hits, local_candidates, blocked_spans, ambiguous_spans
+        )
+        items.extend(found)
+        discarded += rejected
+    return items, discarded
+
+
+def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans, ambiguous_spans):
+    from langextract.core.data import AlignmentStatus
+
+    items, discarded = [], 0
+    for hit in hits:
         pos = hit.char_interval
         if (
             not pos
             or hit.alignment_status != AlignmentStatus.MATCH_EXACT
             or pos.start_pos is None
             or pos.end_pos is None
-            or not 0 <= pos.start_pos < pos.end_pos <= len(doc.text)
-            or doc.text[pos.start_pos : pos.end_pos] != hit.extraction_text
+        ):
+            discarded += 1
+            continue
+        start, end = window.start + pos.start_pos, window.start + pos.end_pos
+        if end <= window.cursor:
+            continue
+        if (
+            not window.contains(start, end)
+            or doc.text[start:end] != hit.extraction_text
             or doc.text.find(hit.extraction_text) != doc.text.rfind(hit.extraction_text)
-            or any(a < pos.end_pos and b > pos.start_pos for a, b in blocked_spans)
-            or (pos.start_pos and doc.text[pos.start_pos - 1].isalnum() and hit.extraction_text[0].isalnum())
-            or (doc.text[pos.end_pos : pos.end_pos + 1].isalnum() and hit.extraction_text[-1].isalnum())
+            or any(a < end and b > start for a, b in blocked_spans)
+            or (start and doc.text[start - 1].isalnum() and hit.extraction_text[0].isalnum())
+            or (doc.text[end : end + 1].isalnum() and hit.extraction_text[-1].isalnum())
         ):
             discarded += 1
             continue
@@ -391,6 +616,9 @@ def model_candidates(
             preceding = attrs.pop("subject_context", None)
             assertion = attrs.pop("assertion", None)
             frequency = attrs.pop("frequency", None)
+            novel = attrs.pop("new_term", None)
+            action_evidence = attrs.pop("action_evidence", None)
+            scope = attrs.pop("negation_scope", None)
             if subject not in ("patient", "other", "unclear"):
                 raise ValueError()
             precision = attrs.pop("precision", "day" if attrs.get("date") else "unknown")
@@ -398,24 +626,23 @@ def model_candidates(
                 raise ValueError()
             fields = Fields.model_validate({**attrs, "fact_type": hit.extraction_class})
             if fields.fact_type == "measurement":
-                left = doc.text.rfind("\n", 0, pos.start_pos) + 1
-                right = doc.text.find("\n", pos.end_pos)
+                left = doc.text.rfind("\n", 0, start) + 1
+                right = doc.text.find("\n", end)
                 if invalid_observation(_fold(doc.text[left : right if right >= 0 else None])):
                     raise ValueError()
             if doc.doc_type in {"informant_interview", "informant_record"} and fields.author == "patient":
                 raise ValueError()
-            link = resolve_assertion(doc, pos.start_pos, pos.end_pos, assertion, fields)
-            local_subject = (
-                "patient" if link else _check_context(doc.text, pos.start_pos, pos.end_pos, fields)
-            )
+            check_scope(scope, fields, frequency)
+            link = resolve_assertion(doc, start, end, assertion, fields, scope)
+            local_subject = "patient" if link else _check_context(doc.text, start, end, fields)
             if local_subject == "other":
                 raise ValueError()
-            if any(a < pos.end_pos and b > pos.start_pos for a, b in ambiguous_spans):
+            if any(a < end and b > start for a, b in ambiguous_spans):
                 local_subject = "unclear"
             context = [
                 item
                 for item in local_candidates
-                if item["start"] < pos.end_pos and pos.start_pos < item["end"] and not item.get("derived")
+                if item["start"] < end and start < item["end"] and not item.get("derived")
             ]
             value = _validate_attributes(
                 fields,
@@ -425,13 +652,47 @@ def model_candidates(
                 context,
                 link,
                 frequency,
+                novel,
+                scope,
+                action_evidence,
             )
+            if (novel is not None or scope is not None or action_evidence is not None) and not link:
+                # Полная фраза нужна, чтобы модель не отрезала отрицание, владельца или вопрос.
+                left = max(doc.text.rfind(c, 0, start) for c in "\n.!?;") + 1
+                right = re.search(r"[.!?;](?!\d)|\n", doc.text[end:])
+                tail = (
+                    ""
+                    if doc.text[end - 1] in ".!;"
+                    else doc.text[end : end + right.start()]
+                    if right
+                    else doc.text[end:]
+                )
+                _, prefix = speaker(_fold(doc.text[left:start]))
+                if prefix.strip(" —–-\t") or tail.strip(" .\t"):
+                    raise ValueError()
+                if novel is not None and (subject == "other" or preceding is not None):
+                    raise ValueError()
+                full = _fold(doc.text[left:end])
+                if (
+                    novel is not None
+                    and doc.doc_type == "interview_transcript"
+                    and fields.author != "patient"
+                    and not speaker(full)[0]
+                    and not reported_author(full)
+                ):
+                    raise ValueError()
+                if needs_antecedent(_fold(hit.extraction_text), fields.author):
+                    local_subject = "unclear"
             if preceding is not None:
                 quote = _fold(hit.extraction_text)
                 if _language()["first_person"].search(quote) or _language()["new_subject"].match(quote):
                     raise ValueError()
-                span = subject_evidence(doc.text, pos.start_pos, preceding)
-                if link or any(a < span["end"] and b > span["start"] for a, b in blocked_spans):
+                span = subject_evidence(doc.text, start, preceding)
+                if (
+                    span["start"] < window.start
+                    or link
+                    or any(a < span["end"] and b > span["start"] for a, b in blocked_spans)
+                ):
                     raise ValueError()
                 if not (third_party_reference(_fold(preceding)) or needs_antecedent(quote, fields.author)):
                     raise ValueError()
@@ -447,6 +708,11 @@ def model_candidates(
         except (ValueError, TypeError):
             discarded += 1
             continue
-        value.update(start=pos.start_pos, end=pos.end_pos, source_method="model")
+        value.setdefault("review_reason", "meaning")
+        if scope:
+            value["negation_scope"] = scope
+        if novel is not None:
+            value["term_position"] = start + hit.extraction_text.index(value["term_candidate"])
+        value.update(start=start, end=end, source_method="model")
         items.append(value)
     return items, discarded

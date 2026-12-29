@@ -71,10 +71,20 @@ def fact_key(value: dict, document_key: str) -> str:
             parts[field] = value[field]
     if not parts["date"] or parts["precision"] != "day":
         parts["document"] = document_key
-    for field in ("measurement_position", "subject_position"):
+    for field in ("measurement_position", "subject_position", "term_position"):
         if field in value:
             parts["document"] = document_key
             parts[field] = value[field]
+    if "term_position" in value:
+        # Публикация термина не создаёт вторую запись рядом с уже проверенной цитатой.
+        from ..extraction.catalog import term_key
+
+        parts = {
+            "document": document_key,
+            "term_position": value["term_position"],
+            "literal": term_key(value.get("term_candidate") or value["term_literal"]),
+            "fact_type": value["fact_type"],
+        }
     body = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()
     return "extracted:" + hashlib.sha256(body).hexdigest()
 
@@ -173,10 +183,20 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
             raise ValueError("Подтвердите смысл цитаты и её принадлежность пациенту")
         value.pop("review_reason")
         value["subject"] = "patient"
-    if decision.changes:
-        value = corrected_value(value, decision.changes)
+    if decision.changes or value.get("term_candidate") and decision.status != "rejected":
+        from ..extraction.catalog import active_catalog
+        from ..extraction.rules import normalize_candidate
+
+        with active_catalog(session):
+            if decision.changes:
+                value = corrected_value(value, decision.changes)
+            if value.get("term_candidate") and not value.get("code"):
+                code, label = normalize_candidate(value["fact_type"], value["label"])
+                if code:
+                    value.update(code=code, label=label, dictionary_match=True)
     value.pop("model_suggestion", None)
     value.pop("model_subject", None)
+    value.pop("negation_scope", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
         id=uuid.uuid4(),
@@ -340,6 +360,11 @@ def reconcile(
 
     def retain_sources(fact, allowed):
         retain = fact.confirmation_status != "unconfirmed" and not fact.value.get("derived")
+        if fact.value.get("term_candidate") and fact.logical_key in values and not retain:
+            return
+        if fact.value.get("term_candidate"):
+            # При повторном извлечении отсутствие предложения не заменяет решение врача.
+            retain = True
         for src in fact.sources:
             if src.fragment_id in allowed and (
                 src.fragment_id in keep_failed
@@ -383,6 +408,13 @@ def reconcile(
                 or value.get("subject") != prior.value.get("subject")
                 or value.get("model_suggestion") != prior.value.get("model_suggestion")
                 or value.get("model_subject") != prior.value.get("model_subject")
+                or value.get("negation_scope") != prior.value.get("negation_scope")
+                or value.get("dictionary_match") != prior.value.get("dictionary_match")
+                or value.get("term_candidate") != prior.value.get("term_candidate")
+                or ("term_position" in value and any(
+                    value.get(field) != prior.value.get(field)
+                    for field in ("code", "label", "negated", "uncertain", "author", "date", "precision", "dose", "action", "frequency", "reason", "unit", "amount")
+                ))
             )
         )
         corrected_input = prior and value.get("calculation") == "bazett" and (

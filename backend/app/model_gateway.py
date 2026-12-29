@@ -66,7 +66,9 @@ def _unique_keys(pairs):
     return result
 
 
-def _content(response: httpx.Response, *, suggestions: bool = False, comparison: bool = False) -> str:
+def _content(
+    response: httpx.Response, *, suggestions: bool = False, comparison: bool = False, links: bool = False
+) -> str:
     choice = response.json(object_pairs_hook=_unique_keys)["choices"][0]
     message = choice["message"]
     if choice.get("finish_reason", "stop") != "stop" or message.get("refusal"):
@@ -74,9 +76,13 @@ def _content(response: httpx.Response, *, suggestions: bool = False, comparison:
     result = message["content"]
     if not isinstance(result, str):
         raise TypeError()
-    if (suggestions or comparison) and len(result) > 65536:
+    if len(result) > 65536:
         raise ValueError()
     parsed = json.loads(result, object_pairs_hook=_unique_keys)
+    if links:
+        if not isinstance(parsed, dict) or set(parsed) != {"links"} or not isinstance(parsed["links"], list):
+            raise ValueError()
+        return result
     if comparison:
         if not isinstance(parsed, dict) or set(parsed) != {"assessment", "first", "second"}:
             raise ValueError()
@@ -111,7 +117,9 @@ class Gateway:
     data_class: str
     calls: list[dict] = field(default_factory=list)
 
-    def complete(self, prompt: str, *, suggestions: bool = False, comparison: bool = False) -> str:
+    def complete(
+        self, prompt: str, *, suggestions: bool = False, comparison: bool = False, links: bool = False
+    ) -> str:
         # Проверяем маршрут заново у самой границы передачи. URL из документов не открываем.
         if (
             not self.route
@@ -138,7 +146,9 @@ class Gateway:
         if self.route.key:
             headers["Authorization"] = "Bearer " + self.route.key.get_secret_value()
         try:
-            with httpx.Client(timeout=settings.model_timeout, trust_env=False, follow_redirects=False) as client:
+            with httpx.Client(
+                timeout=settings.model_timeout, trust_env=False, follow_redirects=False
+            ) as client:
                 response = client.post(self.route.url, json=payload, headers=headers)
                 response.raise_for_status()
                 # Для нового тарифа локальная оценка прокси может равняться нулю.
@@ -153,10 +163,12 @@ class Gateway:
                     and math.isfinite(float(cost))
                 ):
                     entry["cost_usd"] = cost
-                result = _content(response, suggestions=suggestions, comparison=comparison)
+                result = _content(response, suggestions=suggestions, comparison=comparison, links=links)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            raise GatewayError("unavailable" if status in {408, 429} or status >= 500 else "refused") from None
+            raise GatewayError(
+                "unavailable" if status in {408, 429} or status >= 500 else "refused"
+            ) from None
         except httpx.HTTPError:
             raise GatewayError("unavailable") from None
         except (

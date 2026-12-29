@@ -30,12 +30,14 @@ from ..ingest.pipeline import (
 from ..ingest.questionnaires import can_confirm, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
+from .context_links import router as links_router
 from .facts import router as facts_router
 from .guidelines import router as guideline_router
 from .hypotheses import router as hypotheses_router
 from .measurements import router as measurement_router
 from .repetitions import router as repetitions_router
 from .suggestions import router as suggestions_router
+from .terminology import router as terminology_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
 app = FastAPI(
@@ -61,6 +63,8 @@ async def validation_error(request, exc):
     # Стандартный ответ проверки содержит исходные поля, в том числе пароли.
     if request.url.path.startswith(("/api/auth/", "/api/admin/")):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля и роль пользователя"})
+    if request.url.path.startswith("/api/terminology"):
+        return JSONResponse(status_code=422, content={"detail": "Проверьте поля словаря"})
     return await request_validation_exception_handler(request, exc)
 
 
@@ -72,6 +76,8 @@ app.include_router(hypotheses_router)
 app.include_router(measurement_router)
 app.include_router(repetitions_router)
 app.include_router(suggestions_router)
+app.include_router(terminology_router)
+app.include_router(links_router)
 
 
 def _patient(session: Session, code: str) -> Patient:
@@ -366,7 +372,7 @@ def patient_runs(code: str, session: SessionDep) -> list[dict]:
             "kind": r.kind,
             "report": clinical_report(r.report) if r.kind in {
                 "fact_review", "extraction", "hypothesis", "suggestion", "measurement_review",
-                "comparison_review", "comparison_assist"
+                "comparison_review", "comparison_assist", "context_assist"
             } else None,
             "agent": r.agent,
             "title": r.report.get("title"),

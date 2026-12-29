@@ -19,7 +19,9 @@ from .pipeline import extract_patient
 logger = logging.getLogger(__name__)
 
 
-def enqueue(session: Session, patient: Patient, *, use_model=False, retry_only=False, agent="local"):
+def enqueue(
+    session: Session, patient: Patient, *, use_model=False, retry_only=False, agent="local", selected=None
+):
     lock_patient(session, patient.id)
     if use_model and not route_for(patient.data_class):
         raise ValueError("Для этого класса данных не настроен разрешённый шлюз")
@@ -27,6 +29,15 @@ def enqueue(session: Session, patient: Patient, *, use_model=False, retry_only=F
     if retry_only:
         query = query.where(Document.extraction_status == "model_failed")
     document_ids = sorted(str(i) for i in session.scalars(query)) if use_model else []
+    if selected is not None:
+        if (
+            not use_model
+            or not selected
+            or len(set(selected)) != len(selected)
+            or not set(selected).issubset(document_ids)
+        ):
+            raise ValueError("Выбранные документы изменились. Обновите карту.")
+        document_ids = sorted(set(selected))
     if retry_only and not document_ids:
         raise ValueError("Нет документов для повторной обработки")
     if use_model and not document_ids:
@@ -89,7 +100,9 @@ def run_next(session: Session) -> bool:
                 model_documents=set(options.get("document_ids", [])),
             )
             run.report = {**report, "attempt": attempt}
-            retry_ids = sorted(doc["id"] for doc in report["failed_documents"] if doc["reason"] == "unavailable")
+            retry_ids = sorted(
+                doc["id"] for doc in report["failed_documents"] if doc["reason"] == "unavailable"
+            )
             retry = bool(retry_ids)
     except Exception as exc:  # noqa: BLE001 — неисправное задание не должно останавливать очередь
         logger.error("Ошибка обработки задания %s (%s)", run.id, type(exc).__name__)

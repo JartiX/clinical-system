@@ -20,12 +20,15 @@ from ..facts.repository import (
 )
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..models import Document, Fact, IngestionRun, Patient
-from .model import model_candidates
+from .catalog import active_catalog, catalog_revision
+from .model import InterruptedExtraction, model_candidates
 from .rules import derive_bmi, derive_qtc, extract, observation_codes
 
 
 def _same_mention(item, candidate):
     """Повтор того же упоминания не должен заново открывать отклонённый факт."""
+    if not item.get("code") and item["label"].casefold() != candidate["label"].casefold():
+        return False
     if item["fact_type"] != candidate["fact_type"] or item.get("code") != candidate.get("code"):
         return False
     if not (item["start"] < candidate["end"] and candidate["start"] < item["end"]):
@@ -52,6 +55,32 @@ def merge_proposals(candidates, proposals):
         assertion = proposal.pop("_assertion_start", None)
         enrich = proposal.pop("_enrich_start", None)
         context = proposal.pop("_subject_evidence", None)
+        polarity = proposal.pop("_polarity_start", None)
+        interpretation = proposal.pop("_interpret_start", None)
+        if polarity is not None or interpretation is not None:
+            targets = [
+                item
+                for item in candidates
+                if item["start"] == (polarity if polarity is not None else interpretation)
+                and item.get("code") == proposal.get("code")
+                and item["fact_type"] == proposal["fact_type"]
+                and item["author"] == proposal["author"]
+            ]
+            if len(targets) == 1 and not context and proposal.get("subject", "patient") == "patient":
+                target = targets[0]
+                target.setdefault("review_reason", "meaning")
+                change = {"negated": proposal["negated"]}
+                if proposal["fact_type"] == "medication":
+                    change["action"] = proposal["action"]
+                if interpretation is not None:
+                    change.update(intent=proposal["intent"])
+                    for name in ("frequency", "dose", "reason"):
+                        if proposal.get(name) and not target.get(name):
+                            change[name] = proposal[name]
+                target["model_suggestion"] = change
+                target["negation_scope"] = proposal.get("negation_scope")
+                _add_span(target, {"start": proposal["start"], "end": proposal["end"]})
+            continue
         matches = [
             item
             for item in candidates
@@ -77,6 +106,9 @@ def merge_proposals(candidates, proposals):
             if proposal["subject"] == "other":
                 continue
         if not matches:
+            # Диагноз допускается только как уже найденная запись в источнике.
+            if proposal["fact_type"] == "diagnosis":
+                continue
             candidates.append(proposal)
         elif (
             len(matches) == 1
@@ -93,13 +125,15 @@ def merge_proposals(candidates, proposals):
             if addition:
                 if "date" in addition:
                     addition["precision"] = proposal["precision"]
-                item["model_suggestion"] = addition
+                item["model_suggestion"] = {**item.get("model_suggestion", {}), **addition}
                 item["review_reason"] = item.get("review_reason") or "meaning"
                 item["evidence"] = [
                     *(item.get("evidence") or [{"start": item["start"], "end": item["end"]}]),
                     {"start": proposal["start"], "end": proposal["end"]},
                 ]
         for item in matches:
+            if proposal.get("negation_scope") == "frequency" and item.get("model_suggestion"):
+                item["negation_scope"] = "frequency"
             if proposal.get("uncertain") and not item.get("uncertain"):
                 item.setdefault("review_reason", "meaning")
 
@@ -123,7 +157,7 @@ def _collect(doc, candidates, values, evidence_map, report):
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
-        for key_name in ("model_subject", "model_suggestion"):
+        for key_name in ("model_subject", "model_suggestion", "negation_scope"):
             if key_name in value:
                 existing[key_name] = value[key_name]
         for src in sources:
@@ -198,7 +232,11 @@ def _bind_occurrences(doc, candidates, previous):
 def _subject_key(doc, candidate, previous):
     """У одинаковых утверждений о разных людях должны быть разные решения."""
     key = fact_key(candidate, doc.logical_key)
-    if "measurement_position" in candidate or (not previous and candidate.get("review_reason") != "subject"):
+    if (
+        "term_position" in candidate
+        or "measurement_position" in candidate
+        or (not previous and candidate.get("review_reason") != "subject")
+    ):
         return key
     position = candidate["start"]
     separate = fact_key({**candidate, "subject_position": position}, doc.logical_key)
@@ -219,7 +257,12 @@ def _subject_key(doc, candidate, previous):
     return key
 
 
-def extract_patient(
+def extract_patient(session: Session, patient: Patient, **options) -> dict:
+    with active_catalog(session):
+        return _extract_patient(session, patient, **options)
+
+
+def _extract_patient(
     session: Session,
     patient: Patient,
     *,
@@ -236,6 +279,7 @@ def extract_patient(
     if use_model and not route:
         raise ValueError("Для этого класса данных не настроен разрешённый шлюз")
     gateway = Gateway(route, patient.data_class) if use_model else None
+    revision = catalog_revision() if use_model else None
     docs = list(session.scalars(text_documents(patient.id).options(selectinload(Document.fragments))))
     if retry_only and run is None and not any(doc.extraction_status == "model_failed" for doc in docs):
         raise ValueError("Нет документов для повторной обработки")
@@ -268,25 +312,56 @@ def extract_patient(
             keep_failed.update(fr.id for fr in doc.fragments)
             continue
         _bind_occurrences(doc, candidates, previous)
+        local_count = len(candidates)
         retry = doc.extraction_status == "model_failed"
         # У запроса есть фиксированный состав. Новые и изменённые документы в него не входят.
         requested = gateway and (model_documents is None or str(doc.id) in model_documents)
         if not retry or requested:
             doc.extraction_status = "done"
         if requested and (not retry_only or retry):
+            if not retry_only:
+                doc.model_cursor = 0
+                doc.model_catalog = None
+            elif doc.model_cursor:
+                # Предыдущие части уже сохранены и не участвуют в повторном вызове.
+                keep_model.update(fr.id for fr in doc.fragments)
             try:
+                if doc.model_cursor and doc.model_catalog != revision:
+                    # Не тратим бюджет на повтор с начала без явного выбора врача.
+                    raise GatewayError("catalog_changed")
                 from_model, rejected = model_candidates(doc, gateway, candidates)
             except GatewayError as exc:
+                if isinstance(exc, InterruptedExtraction):
+                    doc.model_cursor = exc.cursor
+                    doc.model_catalog = revision if exc.cursor else None
+                    report["rejected"] += exc.discarded
+                    merge_proposals(candidates, exc.items)
                 doc.extraction_status = "model_failed"
                 report["model_failed"] += 1
-                report["failed_documents"].append({"id": str(doc.id), "reason": str(exc)})
+                report["failed_documents"].append(
+                    {
+                        "id": str(doc.id),
+                        "reason": str(exc),
+                        "processed": doc.model_cursor,
+                        "total": len(doc.text),
+                    }
+                )
             else:
+                doc.model_cursor = 0
+                doc.model_catalog = None
                 report["rejected"] += rejected
                 merge_proposals(candidates, from_model)
+            report["model_parts"] = len(gateway.calls)
         else:
             keep_model.update(fr.id for fr in doc.fragments)
         if doc.extraction_status == "model_failed":
             keep_model.update(fr.id for fr in doc.fragments)
+        if requested:
+            report["model_added"] = report.get("model_added", 0) + len(candidates) - local_count
+            report["model_refined"] = report.get("model_refined", 0) + sum(
+                bool(item.get("model_subject") or item.get("model_suggestion"))
+                for item in candidates[:local_count]
+            )
         for candidate in candidates:
             prior = previous.get(_subject_key(doc, candidate, previous))
             if (
@@ -304,7 +379,7 @@ def extract_patient(
                 # При локальном перерасчёте и сбое маршрута не утрачиваем основания для проверки.
                 retained = {
                     k: prior.value[k]
-                    for k in ("model_suggestion", "model_subject")
+                    for k in ("model_suggestion", "model_subject", "negation_scope")
                     if k in prior.value and k not in candidate
                 }
                 if retained:

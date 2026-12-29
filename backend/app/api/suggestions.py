@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_session
+from ..extraction.catalog import active_catalog
 from ..facts.repetitions import compare_records
 from ..facts.repository import as_dict, load_facts, lock_patient
 from ..hypotheses.repository import Conflict
@@ -60,7 +61,8 @@ def suggest(code: str, body: Selection, db: Database):
     try:
         facts, items = selected(db, patient, fact_ids, body.guideline_ids)
         _check_repeated_evidence(db, patient, fact_ids)
-        prompt, records = prepare(facts, items)
+        with active_catalog(db):
+            prompt, records = prepare(facts, items)
     except Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

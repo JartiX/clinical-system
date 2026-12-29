@@ -13,6 +13,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -143,6 +144,8 @@ class Document(Base):
     data_class: Mapped[str] = mapped_column(String(32))
     # pending | done | failed | model_failed — локальные ошибки отделяем от ошибок шлюза
     extraction_status: Mapped[str] = mapped_column(String(32), default="pending")
+    model_cursor: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    model_catalog: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
 
     patient: Mapped[Patient] = relationship(back_populates="documents")
@@ -290,3 +293,33 @@ class HypothesisRevision(Base):
     decision: Mapped[dict] = mapped_column(JSONB)
     # При физическом удалении файла не блокируем удаление факта и не дублируем цитату.
     source_ids: Mapped[dict] = mapped_column(JSONB)
+
+
+class TerminologyProposal(Base):
+    """Пополнение общего словаря, связанное только с участниками проверки."""
+
+    __tablename__ = "terminology_proposal"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected', 'revoked')",
+            name="ck_terminology_status",
+        ),
+        CheckConstraint(
+            "fact_type IN ('diagnosis', 'symptom', 'event', 'medication', 'measurement')",
+            name="ck_terminology_fact_type",
+        ),
+        Index("ix_terminology_proposal_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    fact_type: Mapped[str] = mapped_column(String(16))
+    label: Mapped[str] = mapped_column(String(120))
+    code: Mapped[str | None] = mapped_column(String(128))
+    unit: Mapped[str | None] = mapped_column(String(32))
+    alias: Mapped[str | None] = mapped_column(String(120))
+    target_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("terminology_proposal.id"))
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_by: Mapped[str] = mapped_column(String(64))
+    reviewed_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

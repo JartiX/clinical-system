@@ -30,7 +30,7 @@ class Assertion:
     narrative_anchor: date | None
 
 
-def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
+def _check_reply(fields: Fields, topic: str, reply: str, question: bool, scope: str | None = None):
     """Короткое «да» относится только к одному прямому вопросу без отрицания."""
     rules = _language()
     if question and (_NEGATIVE.search(topic) or re.search(r"\b(?:или|либо)\b", topic)):
@@ -43,10 +43,12 @@ def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
         raise ValueError()
     if fields.action == "not_taking":
         fields.negated = True
-    negative = bool(_NEGATIVE.search(reply))
-    if negative != fields.negated:
+    # Короткий ответ без разбора модели поддерживаем для прежних форматов.
+    if not scope and bool(_NEGATIVE.search(reply)) != fields.negated:
         raise ValueError()
     if fields.fact_type == "symptom":
+        if question and scope and len(reply.split()) > 1:
+            return
         if not question or not re.search(r"\b(?:да|нет|есть|быва\w*|был\w*|отрицаю|отсутству\w*)\b", reply):
             raise ValueError()
         return
@@ -70,7 +72,7 @@ def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
         and (
             re.match(r"(?:да|нет)\b", reply)
             or (
-                not negative
+                not fields.negated
                 and fields.dose
                 and re.match(r"(?:только\s+)?по\s+", reply)
                 and _DOSE_RE.search(reply)
@@ -86,7 +88,9 @@ def _check_reply(fields: Fields, topic: str, reply: str, question: bool):
         raise ValueError()
 
 
-def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: Fields) -> Assertion | None:
+def resolve_assertion(
+    doc, start: int, end: int, assertion: str | None, fields: Fields, scope: str | None = None
+) -> Assertion | None:
     """Проверить дословную вторую фразу. Не переносить на неё автора, дозу и дату вопроса."""
     quote = doc.text[start:end]
     if (
@@ -151,7 +155,7 @@ def resolve_assertion(doc, start: int, end: int, assertion: str | None, fields: 
         raise ValueError()
     if _language()["allergy_context"].search(topic) or (not question and _NEGATIVE.search(topic)):
         raise ValueError()
-    _check_reply(fields, topic, reply, question)
+    _check_reply(fields, topic, reply, question, scope)
     dates = find_time_mentions(topic, doc.doc_date)
     anchor = None
     if re.search(r"\b(?:через|спустя)\b", reply):
@@ -183,13 +187,39 @@ def subject_evidence(text: str, start: int, context: str) -> dict:
     return {"start": left, "end": end}
 
 
-def quoted_frequency(value: str, text: str, terms: list) -> str:
-    """Предлагать нестандартный режим только дословно и для одного препарата."""
+def quoted_frequency(
+    value: str, text: str, terms: list, scope: str | None = None, kind: str = "medication"
+) -> str:
+    """Модель объясняет частоту, сервер сверяет источник и единственность привязки."""
     if not isinstance(value, str) or not 1 <= len(value) <= 128:
         raise ValueError()
     phrase = _fold(value)
-    if sum(t.term.fact_type == "medication" for t in terms) != 1:
+    if sum(t.term.fact_type == kind for t in terms) > 1:
         raise ValueError()
+    if scope:
+        matches = list(re.finditer(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text))
+        if (
+            len(matches) != 1
+            or _matches(phrase)
+            or _actions(phrase)
+            or _DOSE_RE.search(phrase)
+            or not any(c.isalpha() for c in phrase)
+            or "\n" in phrase
+            or phrase == text
+        ):
+            raise ValueError()
+        # Не допускаем обрезку исходного выражения до другого режима.
+        if any(
+            m.start() < matches[0].end()
+            and matches[0].start() < m.end()
+            and not (matches[0].start() <= m.start() and m.end() <= matches[0].end())
+            for m in _FREQUENCY.finditer(text)
+        ):
+            raise ValueError()
+        return text[matches[0].start() : matches[0].end()]
+    if kind != "medication" or sum(t.term.fact_type == kind for t in terms) != 1:
+        raise ValueError()
+    # Совместимость с более ранним форматом, не содержащим интерпретации.
     known = list(_FREQUENCY.finditer(text))
     if known:
         if [m[0] for m in known] != [phrase]:
@@ -210,3 +240,23 @@ def quoted_frequency(value: str, text: str, terms: list) -> str:
     if find_time_mentions(phrase, None) or _language()["uncertainty"].search(text):
         raise ValueError()
     return phrase
+
+
+def check_scope(scope: str | None, fields: Fields, frequency: str | None):
+    """Проверить согласованность полей ответа. Область отрицания определяет модель."""
+    if scope is None:
+        return
+    if scope not in ("affirmed", "denied", "frequency", "other", "unclear"):
+        raise ValueError()
+    if "negated" not in fields.model_fields_set or fields.negated != (scope == "denied"):
+        raise ValueError()
+    if scope == "frequency" and (
+        fields.fact_type not in {"medication", "event", "symptom"}
+        or not frequency
+        or (fields.fact_type == "medication" and fields.action != "taking")
+    ):
+        raise ValueError()
+    if scope == "unclear" and not fields.uncertain:
+        raise ValueError()
+    if fields.action == "not_taking" and scope != "denied":
+        raise ValueError()

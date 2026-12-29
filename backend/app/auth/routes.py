@@ -209,7 +209,7 @@ def gateway(
                item->>'cost_usd' AS cost_usd, item->>'model' AS model, item->>'status' AS status,
                item->'elapsed_ms' AS elapsed_ms
         FROM ingestion_run CROSS JOIN LATERAL jsonb_array_elements(report->'model_calls') AS item
-        WHERE kind IN ('extraction', 'suggestion', 'comparison_assist')
+        WHERE kind IN ('extraction', 'suggestion', 'comparison_assist', 'context_assist')
         ORDER BY item->>'at' DESC, id LIMIT :limit OFFSET :offset
     """),
         {"limit": limit, "offset": offset},

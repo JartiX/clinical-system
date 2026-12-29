@@ -1,0 +1,42 @@
+"""Перекрывающиеся отрывки с абсолютными позициями в неизменной версии документа."""
+
+import re
+from dataclasses import dataclass
+
+SIZE = 5000
+OVERLAP = 900
+_BREAKS = (re.compile(r"\n+"), re.compile(r"[.!?;]\s+"), re.compile(r"\s+"))
+
+
+@dataclass(frozen=True)
+class Window:
+    start: int
+    cursor: int
+    end: int
+
+    def contains(self, start: int, end: int) -> bool:
+        # Вторая копия старой цитаты — только контекст. Пересечение границы принадлежит
+        # следующему запросу, в котором видны и начало, и окончание утверждения.
+        return self.start <= start < end <= self.end and end > self.cursor
+
+
+def _edge(text: str, left: int, right: int, *, last: bool) -> int:
+    for splitter in _BREAKS:
+        matches = list(splitter.finditer(text, left, right))
+        if matches:
+            return matches[-1 if last else 0].end()
+    return right if last else left
+
+
+def windows(text: str, cursor: int = 0):
+    """Сначала ищем границу абзаца, затем предложения и слова. Гарантируем продвижение."""
+    while cursor < len(text):
+        start = (
+            _edge(text, max(0, cursor - OVERLAP - 300), cursor - OVERLAP, last=False)
+            if cursor > OVERLAP
+            else 0
+        )
+        limit = start + SIZE
+        end = len(text) if limit >= len(text) else _edge(text, limit - 800, limit, last=True)
+        yield Window(start, cursor, end)
+        cursor = end

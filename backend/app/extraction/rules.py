@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
-from .catalog import Term
+from .catalog import Term, term_key
 from .catalog import terms as _terms
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
 from .language import (
@@ -189,14 +189,33 @@ def _matches(clause: str) -> list[Match]:
             matches.remove(related)
             matches.append(
                 Match(
-                    Term("diagnosis", code, related.term.label),
+                    Term(
+                        "diagnosis",
+                        code,
+                        related.term.label,
+                        extension=related.term.extension
+                        or bool(
+                            related.term.aliases
+                            and term_key(clause[related.start : related.end])
+                            in {term_key(a) for a in related.term.aliases}
+                        ),
+                    ),
                     min(related.start, match.start()),
                     max(related.end, match.end()),
                 )
             )
         elif term or _language()["diagnosis_heading"].search(clause[: match.start()]):
             matches.append(
-                Match(Term("diagnosis", code, term.label if term else code), match.start(), match.end())
+                Match(
+                    Term(
+                        "diagnosis",
+                        code,
+                        term.label if term else code,
+                        extension=bool(term and term.extension),
+                    ),
+                    match.start(),
+                    match.end(),
+                )
             )
     candidates = sorted(matches, key=lambda hit: (-(hit.end - hit.start), hit.start))
     selected = []
@@ -468,7 +487,7 @@ def _measurement_fields(
         r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*|рост|вес|имт)\b)[а-яa-z%µμ]", tail
     ):
         return None
-    unit = term.unit
+    unit = None if term.unit_requires_match else term.unit
     if unit_match:
         unit = normalized_unit(unit_match[0])
         if unit.startswith(("балл", "из")) or term.calculation == "bmi":
@@ -595,6 +614,16 @@ def _read_clause(
         elif term.fact_type == "event" and actions:
             pending = any(item.intent == "prescription" for item in actions)
             fields["intent"] = "prescription" if pending else "actual"
+        literal = clause[hit.start : hit.end]
+        if literal and (
+            term.extension or (term.aliases and term_key(literal) in {term_key(a) for a in term.aliases})
+        ):
+            fields.update(
+                review_reason="meaning",
+                dictionary_match=True,
+                term_literal=literal,
+                term_position=start + hit.start,
+            )
         if quote_start < start:
             fields["evidence"] = [
                 {"start": quote_start, "end": context_source["end"]},
@@ -642,6 +671,8 @@ def _read_clause(
                 measurement_position=span["start"],
                 evidence=[{"start": start, "end": start + hit.end}, span],
             )
+            if fields.get("dictionary_match"):
+                extra.update(dictionary_match=True, review_reason="meaning")
             _append_fact(facts, base, extra)
     return facts
 
