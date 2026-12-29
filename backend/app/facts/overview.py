@@ -5,10 +5,12 @@ from sqlalchemy.orm import Session
 
 from ..assistant.hints import pending_count
 from ..config import settings
+from ..extraction.catalog import active_catalog
 from ..extraction.windows import windows
 from ..model_gateway import route_for
 from ..models import Document, IngestionRun, Patient
 from .courses import summarize
+from .model_fields import model_limits
 from .repetitions import compare_records
 from .repository import as_dict, load_facts, text_documents
 
@@ -54,12 +56,21 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
             )
     else:
         states = list(session.scalars(query.with_only_columns(Document.extraction_status)))
-    items = [as_dict(f) for f in load_facts(session, patient.id)]
+    facts = load_facts(session, patient.id)
+    items = [as_dict(f) for f in facts]
+    if not verified_only and any(f.confirmation_status in {"confirmed", "corrected"} for f in facts):
+        with active_catalog(session):
+            limits = model_limits(facts)
+        for item in items:
+            if reason := limits.get(item["id"]):
+                item["model_limit_reason"] = reason
     comparisons = compare_records(session, patient.id, items)
     if verified_only:
         # Повторный расчёт исключает влияние непроверенных назначений на границы курсов.
         items = [f for f in items if f["status"] in {"confirmed", "corrected"} and not f.get("review_reason")]
-    items.sort(key=lambda i: (i.get("date") or "9999", i["sources"][0]["doc_id"], i["start"], i["label"]))
+    items.sort(key=lambda i: (
+        i.get("date") or "9999", i["sources"][0]["doc_id"] if i["sources"] else "", i["start"], i["label"]
+    ))
     latest = session.scalar(
         select(IngestionRun)
         .where(
@@ -70,10 +81,11 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         .order_by(IngestionRun.finished_at.desc())
         .limit(1)
     )
+    summary = summarize(items, gap_days=settings.course_gap_days)
     return {
         "facts": items,
         "comparisons": comparisons if not verified_only else [],
-        **summarize(items, gap_days=settings.course_gap_days),
+        **summary,
         "pending": states.count("pending"),
         "failed": states.count("failed") + states.count("model_failed"),
         "model_failed": states.count("model_failed"),

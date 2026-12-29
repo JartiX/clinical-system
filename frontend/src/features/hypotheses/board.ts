@@ -65,6 +65,16 @@ export const initialDecision = (): Decision => ({
 export function values(record: Decision): Decision {
   return Object.fromEntries(Object.keys(initialDecision()).map((k) => [k, record[k as keyof Decision]])) as Decision;
 }
+export function hasChanges(value: Decision, base: Decision = initialDecision()): boolean {
+  return (Object.keys(initialDecision()) as (keyof Decision)[]).some((key) => {
+    const next = value[key];
+    const prev = base[key];
+    if (Array.isArray(next) && Array.isArray(prev)) {
+      return next.length !== prev.length || next.some((id) => !prev.includes(id));
+    }
+    return typeof next === "string" && typeof prev === "string" && next.trim() !== prev.trim();
+  });
+}
 export const endpoint = (code: string) => "/api/patients/" + enc(code) + "/hypotheses";
 export const useBoard = (code: string) =>
   useQuery({

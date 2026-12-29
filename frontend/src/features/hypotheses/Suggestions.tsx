@@ -1,10 +1,11 @@
-import { Alert, Button, Group, Modal, Paper, Stack, Text, Title } from "@mantine/core";
+import { Alert, Anchor, Button, Group, Modal, Paper, Stack, Text, Title } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { http } from "../../api/client";
+import { Link } from "react-router-dom";
+import { enc, http } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { type Decision, endpoint, type Guideline, initialDecision } from "./board";
-import { Arguments, EvidencePicker, type Observation } from "./Evidence";
+import { Arguments, eligibleForSuggestion, EvidencePicker, type Observation } from "./Evidence";
 import { Attached, Library } from "./Guidelines";
 import styles from "./Workspace.module.css";
 
@@ -28,7 +29,21 @@ export function Suggestions({
   const { data: previous } = useQuery<Reply | null>({
     queryKey: pendingKey, initialData: null, enabled: false, gcTime: Infinity,
   });
-  const [selection, setSelection] = useState(initialDecision);
+  const selectionKey = ["suggestionSelection", code];
+  const { data: previousSelection } = useQuery<Decision>({
+    queryKey: selectionKey, initialData: initialDecision, enabled: false, gcTime: Infinity,
+  });
+  const [selection, setLocal] = useState(previousSelection);
+  const setSelection = (next: Decision) => {
+    if (request.isPending) return;
+    setLocal(next);
+    client.setQueryData(selectionKey, next);
+  };
+  const staleFacts = selection.pro.filter((id) => !evidence.some((row) => row.id === id && eligibleForSuggestion(row)));
+  const archived = selection.guideline_ids.some((id) => !items.some((item) => item.id === id && item.is_current));
+  const repeats = evidence.filter(row => selection.pro.includes(row.id))
+    .flatMap(row => (row.fact?.comparisons ?? []).filter(group => group.decision !== "separate").map(group => group.id));
+  const duplicate = repeats.find((key, index) => repeats.indexOf(key) !== index);
   const request = useMutation({
     mutationFn: () =>
       http.post<Reply>(endpoint(code) + "/suggest", {
@@ -86,14 +101,30 @@ export function Suggestions({
         ) : (
           <>
             <Text size="sm">
-              Выберите до 20 проверенных фактов и до 8 пунктов. Модель получит коды и значения, относительные сроки и
-              тексты выбранных рекомендаций. Цитаты из карты и комментарии врача останутся в системе.
+              Выберите проверенные факты и пункты рекомендаций нажатием на карточки.
+              Модель сопоставит только ваш выбор и предложит до шести вариантов для проверки.
+              Диагноз она не ставит. Решение принимает врач.
             </Text>
-            <fieldset disabled={request.isPending} style={{ padding: 0, minWidth: 0, border: 0 }}>
+            <fieldset disabled={request.isPending} inert={request.isPending} style={{ padding: 0, minWidth: 0, border: 0 }}>
               <Stack>
-                <Title order={4}>Факты · {selection.pro.length}</Title>
+                <Title order={4}>Факты и анкеты</Title>
+                {!!staleFacts.length && (
+                  <Alert color="orange">
+                    Выбранные основания больше недоступны для модели · {staleFacts.length}.
+                    <Button size="xs" variant="subtle" onClick={() =>
+                      setSelection({ ...selection, pro: selection.pro.filter((id) => !staleFacts.includes(id)) })
+                    }>Снять недоступные</Button>
+                  </Alert>
+                )}
                 <EvidencePicker evidence={evidence} decision={selection} onChange={setSelection} suggest />
+                {duplicate && <Alert color="orange">
+                  Выбраны записи, которые могут описывать одно событие. Оставьте одну или{" "}
+                  <Anchor inherit component={Link} to={"/patients/" + enc(code) + "/facts?comparison=" + enc(duplicate)}>
+                    сверьте их в разделе «Повторы»
+                  </Anchor>. Выбор сохранится в этой вкладке.
+                </Alert>}
                 <Title order={4}>Рекомендации</Title>
+                {archived && <Alert color="orange">Снимите ссылки на архивные или недоступные пункты.</Alert>}
                 <Library
                   items={items}
                   selected={selection.guideline_ids}
@@ -110,9 +141,17 @@ export function Suggestions({
               </Stack>
             </fieldset>
             {(request.error || result?.error) && <Alert color="red">{request.error?.message ?? result?.error}</Alert>}
+            <Text size="sm" c="dimmed">
+              Модель получит коды и значения, относительные сроки и тексты выбранных пунктов.
+              Цитаты из карты и комментарии врача останутся в системе.
+            </Text>
+            <Text size="sm" aria-live="polite">
+              Выбрано фактов · {selection.pro.length} из 20. Пунктов · {selection.guideline_ids.length} из 8.
+              {duplicate && " Сначала сверьте повтор или снимите одно из совпадающих оснований."}
+            </Text>
             <Group>
               <Button
-                disabled={!selection.pro.length || !selection.guideline_ids.length}
+                disabled={!selection.pro.length || !selection.guideline_ids.length || !!staleFacts.length || archived || !!duplicate}
                 loading={request.isPending}
                 onClick={() => request.mutate()}
               >

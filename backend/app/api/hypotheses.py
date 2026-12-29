@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_session
 from ..facts.repository import lock_patient
-from ..hypotheses.repository import Conflict, board, guidelines, save
+from ..hypotheses.repository import Conflict, board, guidelines, same_decision, save
 from ..models import Patient
 
 router = APIRouter(prefix="/api", tags=["Гипотезы и клинические рекомендации"])
@@ -131,7 +131,7 @@ def import_hypotheses(code: str, body: Handover, db: Database):
         item = imported.model_dump(mode="json")
         if any(set(item[k]) - set(row[k]) for k in ("pro", "contra", "guideline_ids")):
             raise HTTPException(422, "Новые основания добавьте через редактор после проверки источников")
-        if any(item[k] != row[k] for k in item):
+        if not same_decision(item, {k: row[k] for k in item}):
             changes.append(item)
     return {"drafts": changes, "unchanged": len(body.hypotheses) - len(changes)}
 

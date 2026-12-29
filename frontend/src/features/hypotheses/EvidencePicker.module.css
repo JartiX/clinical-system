@@ -1,0 +1,29 @@
+.list {
+  scroll-margin-block-start: 5rem;
+  min-width: 0;
+}
+
+.card[data-selectable] {
+  cursor: pointer;
+}
+
+.card[data-selectable]:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+
+.card[data-selected] {
+  background-color: var(--active);
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: inset 3px 0 var(--mantine-primary-color-filled);
+}
+
+.card:has(input:focus-visible) {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+
+.source {
+  margin-block-start: var(--mantine-spacing-xs);
+  padding-inline-start: var(--mantine-spacing-sm);
+  border-inline-start: 2px solid var(--stroke);
+}

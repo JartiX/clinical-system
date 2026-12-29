@@ -28,6 +28,7 @@ import {
   type Hypothesis,
   type Revision,
   type Guideline,
+  hasChanges,
   initialDecision,
   statusLabels,
   term,
@@ -172,7 +173,8 @@ function Board({ code }: { code: string }) {
   const measurements = useMeasurements(code);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<string | null>(null);
-  const [editorId, edit] = useState<string | null>(null);
+  const [editor, edit] = useState<{ id: string; initial: Draft } | null>(null);
+  const editorId = editor?.id;
   const [suggest, setSuggest] = useState(false);
   const { data: pending } = useQuery<{ suggestions: Decision[] } | null>({
     queryKey: ["suggestions", code], enabled: false, initialData: null, gcTime: Infinity,
@@ -187,7 +189,7 @@ function Board({ code }: { code: string }) {
   const update = (id: string, draft: Draft | null) => {
     client.setQueryData<Record<string, Draft>>(key, (prev) => {
       const next = { ...prev };
-      if (draft) next[id] = draft;
+      if (draft && hasChanges(draft.value, draft.base)) next[id] = draft;
       else delete next[id];
       return next;
     });
@@ -202,14 +204,13 @@ function Board({ code }: { code: string }) {
       x.toString(16).padStart(2, "0"),
     ).join("");
     const target = record?.id ?? "draft-" + requestId;
-    if (!drafts[target])
-      update(target, {
-        base: record,
-        requestId,
-        value:
-          initial ?? (record ? values(record) : { ...initialDecision(), pro: selectedFact ? [selectedFact.id] : [] }),
-      });
-    edit(target);
+    const draft = drafts[target] ?? {
+      base: record,
+      requestId,
+      value: initial ?? (record ? values(record) : { ...initialDecision(), pro: selectedFact ? [selectedFact.id] : [] }),
+    };
+    if (!drafts[target] && hasChanges(draft.value, draft.base)) update(target, draft);
+    edit({ id: target, initial: draft });
   };
   const stale = data.filter((row) => row.needs_review);
   const rows = data.filter(
@@ -218,7 +219,7 @@ function Board({ code }: { code: string }) {
       term([h.title, h.description, h.rationale, h.next_step, h.missing, h.author].join(" ")).includes(term(search)),
   );
   const current = rows.find((row) => row.id === id) ?? rows[0];
-  const draft = editorId ? drafts[editorId] : undefined;
+  const draft = editor?.initial;
   const error = board.error || overview.error || library.error || measurements.error;
   const reload = () => {
     void board.refetch();
@@ -264,13 +265,13 @@ function Board({ code }: { code: string }) {
           <Button size="sm" variant="default" component={Link} to="/guidelines" leftSection={<IconBook2 size={16} />}>
             Рекомендации
           </Button>
-        {(overview.data.model_available || pending) && (
+          {(overview.data.model_available || pending) && (
             <Button
               variant="light"
               onClick={() => setSuggest(true)}
-            disabled={!pending && (!evidence.length || !items.some((g) => g.is_current))}
+              disabled={!pending && (!evidence.length || !items.some((g) => g.is_current))}
             >
-            Предложения модели{pending && " · " + pending.suggestions.length}
+              Предложения модели{pending && " · " + pending.suggestions.length}
             </Button>
           )}
           <Button leftSection={<IconPlus size={16} />} onClick={() => open()}>
@@ -300,7 +301,7 @@ function Board({ code }: { code: string }) {
           </Text>
           {Object.entries(drafts).map(([k, d]) => (
             <Group key={k} mt="xs" gap="xs">
-              <Anchor size="sm" component="button" ta="left" onClick={() => edit(k)}>
+              <Anchor size="sm" component="button" ta="left" onClick={() => edit({ id: k, initial: d })}>
                 {d.value.title || "Без названия"}
               </Anchor>
               <Text size="xs" c="dimmed">

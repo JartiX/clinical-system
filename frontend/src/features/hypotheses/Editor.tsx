@@ -19,7 +19,7 @@ import { ApiError, enc, http } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { Arguments, EvidencePicker, type Observation } from "./Evidence";
 import { Attached, Library } from "./Guidelines";
-import { endpoint, statusLabels, values, type Decision, type Hypothesis, type Guideline, type Status } from "./board";
+import { endpoint, hasChanges, statusLabels, values, type Decision, type Hypothesis, type Guideline, type Status } from "./board";
 import styles from "./Workspace.module.css";
 
 export type Draft = { base?: Hypothesis; value: Decision; requestId?: string };
@@ -40,7 +40,9 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
   // Поля формы должны меняться синхронно с вводом. Уведомления кэша приходят позже.
   const [draft, setDraft] = useState(initial);
   const { base, value } = draft;
+  const changed = hasChanges(value, base);
   const [discard, setDiscard] = useState(false);
+  const [replace, setReplace] = useState(false);
   const [showFacts, setShowFacts] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
   const save = useMutation({
@@ -62,6 +64,8 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
   const patch = (change: Partial<Decision>) => {
     if (save.isPending) return;
     save.reset();
+    setDiscard(false);
+    setReplace(false);
     const next = { ...draft, value: { ...value, ...change } };
     setDraft(next);
     update(next);
@@ -79,6 +83,14 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
     (accept && (!value.pro.length || !value.guideline_ids.length));
   const closeEditor = () => {
     if (!save.isPending) close();
+  };
+  const loadCurrent = () => {
+    if (!current) return;
+    const next = { base: current, value: values(current) };
+    setDraft(next);
+    update(next);
+    save.reset();
+    setReplace(false);
   };
   return (
     <Modal
@@ -205,7 +217,7 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
           )}
           {duplicate && (
             <Alert color="orange">
-              Появилась новая версия гипотезы. Ваша правка осталась в черновике.
+              Появилась новая версия гипотезы. {changed && "Ваша правка осталась в черновике."}
               <Button
                 size="xs"
                 variant="default"
@@ -213,17 +225,18 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
                 display="block"
                 h="auto"
                 styles={{ label: { whiteSpace: "normal", paddingBlock: 6 } }}
-                onClick={() => {
-                  if (current) {
-                    const next = { base: current, value: values(current) };
-                    setDraft(next);
-                    update(next);
-                    save.reset();
-                  }
-                }}
+                disabled={!current || replace}
+                onClick={() => changed ? setReplace(true) : loadCurrent()}
               >
                 Открыть новую версию без моих правок
               </Button>
+              {replace && <Stack mt="xs" gap="xs">
+                <Text size="sm">При открытии новой версии ваш черновик будет удалён. Продолжить?</Text>
+                <Group gap="xs">
+                  <Button size="xs" variant="default" onClick={() => setReplace(false)}>Оставить черновик</Button>
+                  <Button size="xs" color="red" variant="light" onClick={loadCurrent}>Удалить и открыть новую версию</Button>
+                </Group>
+              </Stack>}
             </Alert>
           )}
           {save.error && (
@@ -234,20 +247,20 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
           )}
           <Group gap="xs">
             <Button
-              disabled={!!missing || stale || duplicate || save.isPending}
+              disabled={!changed || !!missing || stale || duplicate || save.isPending}
               loading={save.isPending}
               onClick={() => save.mutate()}
             >
               Сохранить гипотезу
             </Button>
             <Button variant="default" disabled={save.isPending} onClick={closeEditor}>
-              В черновики
+              {changed ? "В черновики" : "Закрыть"}
             </Button>
-            <Button variant="subtle" color="red" disabled={save.isPending} onClick={() => setDiscard(true)}>
+            <Button variant="subtle" color="red" disabled={!changed || save.isPending} onClick={() => setDiscard(true)}>
               Отменить правки
             </Button>
           </Group>
-          {discard && (
+          {discard && changed && (
             <Alert color="orange">
               Удалить несохранённые изменения?
               <Group gap="xs" mt="sm">
@@ -268,7 +281,9 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
             </Alert>
           )}
           <Text c="dimmed" size="xs">
-            Черновик доступен в этой вкладке до перезагрузки или выхода. В карту попадёт только сохранённая версия.
+            {changed
+              ? "Черновик доступен в этой вкладке до перезагрузки или выхода. В карту попадёт только сохранённая версия."
+              : "Изменений нет. При закрытии черновик не появится."}
           </Text>
         </Stack>
       </fieldset>

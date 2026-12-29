@@ -4,8 +4,8 @@ import re
 
 from sqlalchemy.orm import object_session
 
+from ..extraction.catalog import Term, terms
 from ..extraction.measurements import reference_status
-from ..extraction.rules import _code_term
 from ..ingest.questionnaires import can_confirm
 from ..instruments import scoring_key, standard_maxima
 from ..models import Fact
@@ -66,10 +66,20 @@ def checked_measurement(fact: Fact, term) -> dict:
     return result
 
 
-def safe_fact(fact: Fact, first) -> dict:
+def _term_index() -> dict[tuple[str, str], Term]:
+    result = {}
+    for term in terms():
+        if term.code:
+            result.setdefault((term.fact_type, term.code), term)
+    return result
+
+
+def _checked_fields(fact: Fact, index: dict[tuple[str, str], Term]) -> dict:
     # Не берём даже подпись из карты: после коррекции в ней возможен любой текст.
-    term = _code_term(fact.fact_type, fact.code)
-    if not term or not term.code:
+    if fact.value.get("subject", "patient") != "patient" or fact.value.get("review_reason"):
+        raise ValueError("Уточните, к кому относится запись")
+    term = index.get((fact.fact_type, fact.code))
+    if not term:
         raise ValueError("Для предложений выберите факты с кодами из клинического справочника")
     item = {
         "type": term.fact_type,
@@ -87,8 +97,6 @@ def safe_fact(fact: Fact, first) -> dict:
             r"[0-9]{1,5}(?:[.,][0-9]{1,4})? (?:мг|мкг|г|мл|таб[.]|капс[.])(?:/сут)?", dose
         ):
             item["dose"] = dose
-    if when := exact_day(fact):
-        item["day"] = (when - first).days
     for field, permitted in (
         ("author", ("clinician", "patient", "informant", "unknown")),
         ("intent", ("prescription", "actual", "mention")),
@@ -99,7 +107,26 @@ def safe_fact(fact: Fact, first) -> dict:
     return item
 
 
+def model_limits(facts: list[Fact]) -> dict[str, str]:
+    """Причины недоступности до выбора. При отправке поля проверяются повторно."""
+    catalog = _term_index()
+    limits = {}
+    for fact in facts:
+        if fact.confirmation_status not in {"confirmed", "corrected"}:
+            continue
+        try:
+            _checked_fields(fact, catalog)
+        except ValueError as exc:
+            limits[str(fact.id)] = str(exc)
+    return limits
+
+
 def fact_records(facts: dict[str, Fact]) -> dict[str, dict]:
     """Дни отсчитываются от первой точной даты только среди выбранных врачом фактов."""
     first = min((day for fact in facts.values() if (day := exact_day(fact))), default=None)
-    return {key: safe_fact(fact, first) for key, fact in facts.items()}
+    catalog = _term_index()
+    records = {key: _checked_fields(fact, catalog) for key, fact in facts.items()}
+    for key, fact in facts.items():
+        if when := exact_day(fact):
+            records[key]["day"] = (when - first).days
+    return records

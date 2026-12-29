@@ -74,6 +74,7 @@ export interface Fact extends Fields {
   model_subject?: "patient" | "other" | "unclear";
   date_origin?: string;
   batch_eligible?: boolean;
+  model_limit_reason?: string;
   review_reason?: "subject" | "meaning";
   subject?: "patient" | "other" | "unclear";
   id: string;

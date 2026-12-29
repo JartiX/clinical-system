@@ -59,6 +59,7 @@ def verified_facts(db: Session, patient: Patient) -> list[Fact]:
         for fact in [*load_facts(db, patient.id), *questionnaires]
         if fact.data_class == patient.data_class
         and fact.confirmation_status in {"confirmed", "corrected"}
+        and fact.value.get("subject", "patient") == "patient"
         and not fact.value.get("review_reason")
         and fact.sources
         and all(
@@ -132,6 +133,14 @@ def board(db: Session, patient: Patient) -> list[dict]:
     return sorted(result, key=lambda h: h["updated_at"], reverse=True)
 
 
+def same_decision(left: dict, right: dict) -> bool:
+    """Порядок выбора доводов и пунктов не меняет решение."""
+    return left.keys() == right.keys() and all(
+        sorted(value) == sorted(right[key]) if key in {"pro", "contra", "guideline_ids"} else value == right[key]
+        for key, value in left.items()
+    )
+
+
 def save(db: Session, patient: Patient, decision: dict, hypothesis_id: UUID | None = None) -> dict:
     lock_patient(db, patient.id)
     rows = []
@@ -152,19 +161,26 @@ def save(db: Session, patient: Patient, decision: dict, hypothesis_id: UUID | No
         if request:
             existing = _revisions(db, patient, hypothesis_id).get(hypothesis_id)
             if existing:
-                if existing[-1].decision != decision:
+                if not same_decision(existing[-1].decision, decision):
                     raise Conflict("Этот черновик уже сохранён. Откройте актуальную версию и сверьте изменения")
-                return next(row for row in board(db, patient) if row["id"] == str(hypothesis_id))
+                rows = existing
     db.info["object_id"] = hypothesis_id
     ids = decision["pro"] + decision["contra"]
     sources = _sources(db, patient)
     if any(key not in sources for key in ids):
         raise Conflict("Выберите актуальные проверенные факты этой карты")
+    if rows:
+        previous = rows[-1]
+        retained = set(ids).intersection(previous.decision["pro"] + previous.decision["contra"])
+        if any(previous.source_ids.get(key) != sources[key] for key in retained):
+            raise Conflict("Источники фактов изменились. Снимите устаревшие ссылки и проверьте основания")
     # Не допускаем смену редакции между проверкой ссылки и фиксацией решения.
     db.execute(text("LOCK TABLE guideline_edition IN SHARE MODE"))
     current = {item["id"] for item in guidelines(db)}
     if not current.issuperset(decision["guideline_ids"]):
         raise Conflict("Выберите пункты действующей редакции КР")
+    if rows and same_decision(rows[-1].decision, decision):
+        return _view(rows, sources, current, {})
     now = datetime.now(UTC)
     row = HypothesisRevision(
         hypothesis_id=hypothesis_id,

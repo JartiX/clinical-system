@@ -79,5 +79,8 @@ def test_handover_creates_proposals_only_and_guards_versions(client, decision):
     assert client.post(BOARD + "/import", json=fake).status_code == 409
     invalid = dict(bundle, hypotheses=[dict(item, pro=[original["id"]])])
     assert client.post(BOARD + "/import", json=invalid).status_code == 422
-    client.put(BOARD + "/" + item["id"], json={**decision, "version": 1}).raise_for_status()
+    path = BOARD + "/" + item["id"]
+    assert client.put(path, json={**decision, "version": 1}).json()["version"] == 1
+    assert client.post(BOARD + "/import", json=bundle).json() == {"unchanged": 0, "drafts": [item]}
+    assert client.put(path, json={**decision, "version": 1, "title": "Другая редакция вопроса"}).json()["version"] == 2
     assert client.post(BOARD + "/import", json=bundle).status_code == 409
