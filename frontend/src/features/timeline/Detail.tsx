@@ -1,4 +1,6 @@
 import { Anchor, Button, Modal, Stack, Text, Title, UnstyledButton } from "@mantine/core";
+import { IconChevronLeft } from "@tabler/icons-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -21,7 +23,13 @@ export function EntryList({
   return (
     <Stack gap={0}>
       {items.map((e) => (
-        <UnstyledButton key={e.id} className={styles.item} onClick={() => select(e.id)} data-focus={focus?.has(e.id)}>
+        <UnstyledButton
+          key={e.id}
+          data-entry={e.id}
+          className={styles.item}
+          onClick={() => select(e.id)}
+          data-focus={focus?.has(e.id)}
+        >
           <Text size="xs" c="dimmed">
             {lanes[e.lane]}
           </Text>
@@ -36,17 +44,45 @@ export function Detail({
   code,
   byId,
   items,
-  select,
+  index,
+  group,
   close,
 }: {
   code: string;
   byId: Map<string, Fact>;
   items: Entry[];
-  select: (id: string) => void;
+  index: Map<string, Entry>;
+  group: boolean;
   close: () => void;
 }) {
   const mobile = useIsMobile();
-  const entry = items.length === 1 ? items[0] : undefined;
+  const body = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const origin = useRef<{ id: string; top: number } | null>(null);
+  const [childId, setChildId] = useState<string>();
+  const parent = group ? undefined : items[0];
+  const child = group
+    ? items.find((item) => item.id === childId)
+    : childId && parent?.course?.fact_ids.includes(childId) ? index.get(childId) : undefined;
+  if (childId && !child) setChildId(undefined);
+  const select = (id: string) => {
+    origin.current = { id, top: body.current?.closest('[role="dialog"]')?.scrollTop ?? 0 };
+    setChildId(id);
+  };
+  useLayoutEffect(() => {
+    const dialog = body.current?.closest('[role="dialog"]');
+    if (dialog && childId) {
+      dialog.scrollTop = 0;
+      back.current?.focus({ preventScroll: true });
+    } else if (dialog && origin.current) {
+      const { id, top } = origin.current;
+      dialog.scrollTop = top;
+      const buttons = dialog.querySelectorAll<HTMLButtonElement>("button[data-entry]");
+      Array.from(buttons).find((button) => button.dataset.entry === id)?.focus({ preventScroll: true });
+      origin.current = null;
+    }
+  }, [childId]);
+  const entry = child ?? parent;
   const base = "/patients/" + enc(code);
   const course = entry?.course;
   const fact = entry?.fact;
@@ -54,13 +90,27 @@ export function Detail({
   return (
     <Modal
       opened={!!items.length}
+      transitionProps={{ duration: 0 }}
       onClose={close}
       fullScreen={mobile}
       size="lg"
       title={entry ? lanes[entry.lane] : "Записи на ленте"}
       closeButtonProps={{ "aria-label": "Закрыть" }}
     >
-      <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
+      <Stack ref={body} gap="sm" style={{ overflowWrap: "anywhere" }}>
+        {child && (
+          <Button
+            ref={back}
+            variant="subtle"
+            w="fit-content"
+            size="sm"
+            px="xs"
+            leftSection={<IconChevronLeft size={16} />}
+            onClick={() => setChildId(undefined)}
+          >
+            {group ? "К списку записей" : "К курсу"}
+          </Button>
+        )}
         {!entry && <EntryList items={items} select={select} />}
         {fact && (
           <>
@@ -113,7 +163,7 @@ export function Detail({
             {course.fact_ids.map((id) => {
               const f = byId.get(id)!;
               return (
-                <Anchor key={id} component="button" ta="left" size="sm" onClick={() => select(id)}>
+                <Anchor key={id} data-entry={id} component="button" ta="left" size="sm" onClick={() => select(id)}>
                   {factDate(f)} · {summary(f)} · {statuses[f.status]}
                 </Anchor>
               );

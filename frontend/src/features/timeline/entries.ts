@@ -166,7 +166,7 @@ export function entriesFor(
     add();
     course.periods.forEach(add);
   }
-  return { entries, byId };
+  return { entries, byId, index: new Map(entries.map((entry) => [entry.id, entry])) };
 }
 
 export function extent(entries: Entry[]) {

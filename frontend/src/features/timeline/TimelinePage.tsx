@@ -106,20 +106,33 @@ function PeriodControls({ bounds, range, change }: { bounds: Range; range: Range
 
 export function TimelinePage() {
   const { code = "" } = useParams();
-  const [params] = useSearchParams();
-  return <Workspace key={code + "?" + params} code={code} />;
+  return <Workspace key={code} code={code} />;
 }
 
 function Workspace({ code }: { code: string }) {
   const [params, setParams] = useSearchParams();
   const single = params.get("fact");
-  const focus = new Set((single || params.get("facts") || "").split(",").filter(Boolean));
-  const [ids, setIds] = useState<string[]>(single ? [single] : []);
+  const multiple = params.get("facts") || "";
+  const focus = new Set(single ? [single] : multiple.split(",").filter(Boolean));
+  const target = single ? "fact=" + single : "facts=" + multiple;
+  const [previousTarget, setPreviousTarget] = useState(target);
+  const [selection, setSelection] = useState({ ids: single ? [single] : [], group: false });
   const [onlyFocus, setOnlyFocus] = useState(false);
   const [search, setSearch] = useState("");
   const [lane, setLane] = useState<string | null>(null);
   const [period, setPeriod] = useState<Range>();
   const [verified, setVerified] = useState(false);
+  if (target !== previousTarget) {
+    setPreviousTarget(target);
+    setOnlyFocus(false);
+    setSelection({ ids: single ? [single] : [], group: false });
+  }
+  const clearFocus = () => {
+    const next = new URLSearchParams(params);
+    next.delete("fact");
+    next.delete("facts");
+    setParams(next, { preventScrollReset: true });
+  };
   const { overview } = useFacts(code);
   const documents = useDocuments(code);
   const measurements = useMeasurements(code);
@@ -160,7 +173,7 @@ function Workspace({ code }: { code: string }) {
       </Alert>
     );
   if (!data) return <Loader />;
-  const { entries, byId } = data;
+  const { entries, byId, index } = data;
   const highlighted = entries.filter((e) => focus.has(e.id));
   const bounds = extent(entries);
   const range = period && bounds && period.start >= bounds.start && period.end <= bounds.end ? period : bounds;
@@ -173,8 +186,11 @@ function Workspace({ code }: { code: string }) {
   );
   const undated = matching.filter((e) => !e.range);
   const dated = matching.filter((e) => range && e.range && e.range.start <= range.end && e.range.end >= range.start);
-  const selected = entries.filter((e) => ids.includes(e.id));
-  const select = (id: string) => setIds([id]);
+  const selected = selection.ids.flatMap((id) => index.get(id) ?? []);
+  if (target === previousTarget && selected.length !== selection.ids.length) {
+    setSelection({ ids: selected.map((item) => item.id), group: selection.group });
+  }
+  const open = (ids: string[]) => setSelection({ ids, group: ids.length > 1 });
   return (
     <Stack gap="sm" miw={0}>
       <Group justify="space-between" gap="xs">
@@ -208,7 +224,7 @@ function Workspace({ code }: { code: string }) {
             checked={onlyFocus}
             onChange={(e) => setOnlyFocus(e.currentTarget.checked)}
           />
-          <Button size="xs" variant="subtle" onClick={() => setParams({})}>
+          <Button size="xs" variant="subtle" onClick={clearFocus}>
             Снять выделение
           </Button>
           {highlighted.length < focus.size && <Text size="sm">Часть фактов недоступна в этой ленте.</Text>}
@@ -249,7 +265,7 @@ function Workspace({ code }: { code: string }) {
               range={range}
               entries={dated}
               focus={focus}
-              open={(items) => setIds(items.map((item) => item.id))}
+              open={(items) => open(items.map((item) => item.id))}
             />
           ) : (
             <Text c="dimmed">
@@ -262,13 +278,13 @@ function Workspace({ code }: { code: string }) {
             <Paper withBorder p="sm">
               <details open={!dated.length || undated.some((e) => focus.has(e.id))} className={styles.undated}>
                 <summary>Без даты · {plural(undated.length, "запись", "записи", "записей")}</summary>
-                <EntryList items={undated} select={select} focus={focus} />
+                <EntryList items={undated} select={(id) => open([id])} focus={focus} />
               </details>
             </Paper>
           )}
         </>
       )}
-      <Detail code={code} byId={byId} items={selected} select={select} close={() => setIds([])} />
+      <Detail code={code} byId={byId} items={selected} index={index} group={selection.group} close={() => open([])} />
     </Stack>
   );
 }
