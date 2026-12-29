@@ -7,10 +7,10 @@ import type { DocumentDetail } from "../../api/types";
 import { ReviewNotes } from "../../components/ReviewNotes";
 import { dataClassLabel, formatDateTime } from "../../lib/format";
 import { DocumentMetaForm } from "./DocumentMetaForm";
-import { types, useFacts } from "../facts/facts";
+import { types, useFacts, type Fact } from "../facts/facts";
 import classes from "./DocumentView.module.css";
 
-export function DocumentView({ id, code }: { id: string; code: string }) {
+export function DocumentView({ id, code, filterSuffix }: { id: string; code: string; filterSuffix: string }) {
   const { data: doc, isLoading, error } = useDocument(id, code);
   const base = `/patients/${encodeURIComponent(code)}`;
 
@@ -33,7 +33,7 @@ export function DocumentView({ id, code }: { id: string; code: string }) {
             </Anchor>{" "}
             · {dataClassLabel(doc.data_class)}
           </Text>
-          <Versions doc={doc} base={base} />
+          <Versions doc={doc} base={base} filterSuffix={filterSuffix} />
         </Stack>
 
         {retracted && (
@@ -48,14 +48,14 @@ export function DocumentView({ id, code }: { id: string; code: string }) {
         )}
 
         <ReviewNotes notes={doc.review_notes} />
-        <DocumentMetaForm doc={doc} code={code} />
+        <DocumentMetaForm doc={doc} code={code} filterSuffix={filterSuffix} />
         <DocumentText doc={doc} code={code} />
       </Stack>
     </Paper>
   );
 }
 
-function Versions({ doc, base }: { doc: DocumentDetail; base: string }) {
+function Versions({ doc, base, filterSuffix }: { doc: DocumentDetail; base: string; filterSuffix: string }) {
   if (doc.versions.length < 2) return null;
   return (
     <Group gap={4}>
@@ -66,7 +66,7 @@ function Versions({ doc, base }: { doc: DocumentDetail; base: string }) {
         <Tooltip key={v.id} label={`${formatDateTime(v.created_at)}${v.is_current ? " · текущая" : ""}`}>
           <Badge
             component={Link}
-            to={`${base}/documents/${v.id}`}
+            to={`${base}/documents/${v.id}` + filterSuffix}
             variant={v.id === doc.id ? "filled" : "light"}
             color={v.is_current ? "indigo" : "gray"}
             style={{ cursor: "pointer" }}
@@ -85,15 +85,13 @@ function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
   const [show, setShow] = useState(true);
   const { overview } = useFacts(code);
   const matches = useMemo(() => {
-    const groups = new Map<string, { id:string; label:string; kind:string; warning:boolean }[]>();
+    const groups = new Map<string, Fact[]>();
     for (const fact of overview.data?.facts ?? []) {
       if (fact.status === "rejected") continue;
       for (const s of fact.sources) {
         if (s.doc_id !== doc.id) continue;
         const bucket = groups.get(s.fragment_id) ?? [];
-        if (!bucket.some(row=>row.id === fact.id)) {
-          bucket.push({id:fact.id, label:fact.label, kind:fact.fact_type, warning:!!fact.review_reason});
-        }
+        if (!bucket.some(row => row.id === fact.id)) bucket.push(fact);
         groups.set(s.fragment_id,bucket);
       }
     }
@@ -132,9 +130,12 @@ function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
           ) : chars.slice(f.start, f.end).join("")}
           {show && matches.has(f.id) && <Group gap={5} my={6}>
             {matches.get(f.id)?.map(row=><Anchor key={row.id} component={Link}
-              className={classes.fact} size="xs" data-kind={row.kind}
+              className={classes.fact} size="xs" data-kind={row.fact_type}
               to={baseForFact(code, row.id)}>
-              {types[row.kind]} · {row.label}{row.warning && " · сверить контекст"}
+              {types[row.fact_type]} · {row.label}
+              {row.negated && " · отрицание"}
+              {row.uncertain && " · под вопросом"}
+              {row.review_reason && " · сверить контекст"}
             </Anchor>)}
           </Group>}
         </div>

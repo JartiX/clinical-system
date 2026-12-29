@@ -12,13 +12,29 @@ import { router } from "./router";
 import "./lib/format";
 
 const theme = createTheme({
-  primaryColor: "indigo",
+  primaryColor: "ocean",
+  primaryShade: { light: 7, dark: 7 },
+  colors: {
+    ocean: ["#edf9fa", "#d4f0f3", "#acdee5", "#76c6d1", "#45afbf", "#1a99ad", "#078499", "#076c80", "#075c70", "#08495b"],
+    dark: ["#e1eaf2", "#bfccd7", "#9cadbd", "#74869c", "#475d72", "#36495d", "#253649", "#192838", "#13202e", "#0c1723"],
+  },
+  headings: {
+    fontWeight: "650",
+    sizes: {
+      h1: { fontSize: "1.65rem", lineHeight: "1.25" },
+      h2: { fontSize: "1.5rem", lineHeight: "1.3" },
+      h3: { fontSize: "1.25rem", lineHeight: "1.35" },
+      h4: { fontSize: "1.0625rem", lineHeight: "1.4" },
+    },
+  },
+  fontSizes: { xs: "0.78125rem", sm: "0.875rem", md: "0.9375rem", lg: "1.0625rem", xl: "1.25rem" },
+  radius: { xs: "4px", sm: "6px", md: "9px", lg: "12px", xl: "16px" },
   defaultRadius: "md",
-  fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+  fontFamily: "'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
   components: {
     // надпись значка по умолчанию обрезается многоточием, а в таблицах сжимается до нуля;
     // в приложении значки всегда показываются целиком
-    Badge: Badge.extend({ styles: { root: { flexShrink: 0 }, label: { overflow: "visible", textOverflow: "clip" } } }),
+    Badge: Badge.extend({ defaultProps: { radius: "sm", tt: "none" }, styles: { root: { flexShrink: 0 }, label: { overflow: "visible", textOverflow: "clip" } } }),
   },
 });
 

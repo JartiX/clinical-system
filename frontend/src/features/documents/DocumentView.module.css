@@ -1,11 +1,30 @@
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(295px, 32%) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--mantine-spacing-md);
+}
+.sidebar {
+  min-width: 0;
+  position: sticky;
+  top: 78px;
+}
+@media (width < 62em) {
+  .workspace { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sidebar { position: static; }
+}
+
 .text {
-  font-size: var(--mantine-font-size-sm);
-  line-height: 1.5;
+  font-size: var(--mantine-font-size-md);
+  line-height: 1.65;
+  border-top: 1px solid var(--stroke);
+  padding-top: 16px;
+  overflow-wrap: anywhere;
 }
 
 .fragment {
   white-space: pre-wrap;
-  padding: 2px 8px;
+  padding: 3px 8px;
   border-radius: var(--mantine-radius-sm);
   border-left: 2px solid transparent;
 }
@@ -27,10 +46,29 @@
   font-weight: 500;
   overflow-wrap: anywhere;
   border-left: 3px solid var(--mantine-color-indigo-6);
-  padding: 2px 6px;
-  background: var(--mantine-color-default);
+  padding: 3px 7px;
+  border-radius: 2px 5px 5px 2px;
+  background: var(--soft);
 }
 .fact[data-kind="diagnosis"] { border-color: var(--mantine-color-grape-6); }
 .fact[data-kind="medication"] { border-color: var(--mantine-color-teal-6); }
 .fact[data-kind="measurement"] { border-color: var(--mantine-color-blue-6); }
 .fact[data-kind="event"] { border-color: var(--mantine-color-orange-6); }
+
+.documentLink {
+  padding: 13px 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.documentLink + .documentLink { border-top: 1px solid var(--stroke); }
+.documentLink[aria-current] {
+  background: var(--active);
+  color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.documentLink :global(.mantine-NavLink-description) { margin-top: 4px; }
+.filters :global(.mantine-SegmentedControl-label) {
+  white-space: normal;
+  padding-inline: 3px;
+  text-overflow: clip;
+}

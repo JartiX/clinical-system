@@ -1,72 +1,49 @@
-import { Badge, Loader, NavLink, ScrollArea, Text, TextInput } from "@mantine/core";
-import { IconBook2, IconSearch, IconUser, IconVocabulary } from "@tabler/icons-react";
+import { Badge, Group, Loader, Text, TextInput, Tooltip } from "@mantine/core";
+import { IconSearch, IconUser } from "@tabler/icons-react";
 import { useState } from "react";
-import { Link, useMatch } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useCurrentPatientCode } from "../lib/useCurrentPatient";
 import { usePatients } from "../api/queries";
-import { dataClassLabel } from "../lib/format";
+import { dataClassLabel, plural } from "../lib/format";
+import styles from "./Shell.module.css";
 
 export function PatientNav({ onNavigate }: { onNavigate: () => void }) {
   const { data, isLoading, error } = usePatients();
   const code = useCurrentPatientCode();
-  const library = useMatch("/guidelines");
-  const glossary = useMatch("/terminology");
   const [query, setQuery] = useState("");
-
-  const items = (data ?? []).filter((p) => p.code.toLowerCase().includes(query.toLowerCase()));
-
+  const items = (data ?? []).filter(p => p.code.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <>
-      <Text size="xs" fw={700} c="dimmed" tt="uppercase" mb="xs">
-        Пациенты
-      </Text>
-      <TextInput
-        size="xs"
-        placeholder="Поиск по коду"
-        leftSection={<IconSearch size={14} />}
-        value={query}
-        onChange={(e) => setQuery(e.currentTarget.value)}
-        mb="xs"
-      />
+      <Group justify="space-between" mb="sm" mt={4}>
+        <Text fw={640}>Пациенты</Text>
+        <Text size="xs" c="dimmed" role="status">{items.length}</Text>
+      </Group>
+      <TextInput mb="xs" placeholder="Поиск по коду" aria-label="Поиск по коду" value={query}
+        onChange={event => setQuery(event.currentTarget.value)} leftSection={<IconSearch size={16} />} />
       {isLoading && <Loader size="sm" />}
-      {error && (
-        <Text size="sm" c="red">
-          {String(error.message)}
-        </Text>
-      )}
-      {data && data.length === 0 && (
-        <Text size="sm" c="dimmed">
-          Пациентов пока нет. Загрузите файлы.
-        </Text>
-      )}
-      <ScrollArea flex={1}>
-        {items.map((p) => (
-          <NavLink
-            key={p.code}
-            component={Link}
-            to={`/patients/${encodeURIComponent(p.code)}`}
-            active={p.code === code}
-            onClick={onNavigate}
-            styles={{ label: { whiteSpace: "normal" }, description: { whiteSpace: "normal" } }}
-            leftSection={<IconUser size={16} />}
-            label={p.code}
-            description={`${p.documents} док. · ${dataClassLabel(p.data_class)}`}
-            rightSection={
-              p.needs_review > 0 && (
-                <Badge size="sm" color="orange" variant="light">
+      {error && <Text size="sm" c="red">{error.message}</Text>}
+      {data && !items.length && <Text size="sm" c="dimmed">
+        {data.length ? "Такого кода нет. Проверьте поисковый запрос." : "Пациентов пока нет."}
+      </Text>}
+      <nav className={styles.patientList} aria-label="Карты пациентов">
+        {items.map(p => (
+          <Link key={p.code} to={"/patients/" + encodeURIComponent(p.code)} onClick={onNavigate}
+            aria-current={code === p.code ? "page" : undefined} className={styles.patient}>
+            <IconUser size={16} aria-hidden />
+            <div className={styles.patientInfo}>
+              <Text fw={610} size="sm">{p.code}</Text>
+              <Text size="xs" c="dimmed" mt={2}>{p.documents} док. · {dataClassLabel(p.data_class)}</Text>
+            </div>
+            {p.needs_review > 0 && (
+              <Tooltip label={plural(p.needs_review, "документ", "документа", "документов") + " на проверке"}>
+                <Badge color="orange" variant="light" aria-label={"Документов на проверке " + p.needs_review}>
                   {p.needs_review}
                 </Badge>
-              )
-            }
-          />
+              </Tooltip>
+            )}
+          </Link>
         ))}
-      </ScrollArea>
-      <NavLink label="Клинические рекомендации" leftSection={<IconBook2 size={18} />}
-        styles={{ label: { whiteSpace: "normal" } }} active={!!library}
-        component={Link} to="/guidelines" onClick={onNavigate} mt="xs" />
-      <NavLink label="Клинический словарь" leftSection={<IconVocabulary size={18} />}
-        styles={{ label: { whiteSpace: "normal" } }} active={!!glossary}
-        component={Link} to="/terminology" onClick={onNavigate} />
+      </nav>
     </>
   );
 }

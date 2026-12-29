@@ -1,9 +1,10 @@
-import { ActionIcon, Badge, Button, Group, Menu, Stack, Tabs, Text, Title } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, Menu, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconClipboardList,
   IconChecklist,
   IconDotsVertical,
+  IconChevronDown,
   IconDownload,
   IconFiles,
   IconFileText,
@@ -13,11 +14,11 @@ import {
   IconBulb,
 } from "@tabler/icons-react";
 import { useState } from "react";
-import { Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
+import { NavLink, Outlet, useParams } from "react-router-dom";
 import { usePatients, validatePatient } from "../api/queries";
 import { dataClassLabel } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
-import { useMatches } from "@mantine/core";
+import styles from "./PatientPage.module.css";
 
 const TABS = [
   { value: "documents", label: "Документы", icon: IconFileText },
@@ -31,18 +32,13 @@ const TABS = [
 
 export function PatientPage() {
   const { code = "" } = useParams();
-  const navigate = useNavigate();
-  const { pathname } = useLocation();
   const { data: patients } = usePatients();
   const patient = patients?.find((p) => p.code === code);
   const mobile = useIsMobile();
-  const narrow = useMatches({ base: true, lg: false });
   const [checking, setChecking] = useState(false);
 
   const base = `/patients/${encodeURIComponent(code)}`;
   const exportUrl = `/api/patients/${encodeURIComponent(code)}/export.ttl`;
-  const tab = TABS.find((t) => pathname.split("/")[3] === t.value)?.value ?? "documents";
-
   const checkShacl = async () => {
     setChecking(true);
     try {
@@ -64,70 +60,48 @@ export function PatientPage() {
   };
 
   return (
-    <Stack gap="md">
-      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-        <Stack gap={2} style={{ minWidth: 0 }}>
-          <Group gap="xs">
-            <Title order={2} fz={{ base: "h3", sm: "h2" }}>
-              {code}
-            </Title>
-            {patient && <Badge variant="light">{dataClassLabel(patient.data_class)}</Badge>}
-          </Group>
-          {patient && patient.aliases.length > 0 && (
-            <Text size="sm" c="dimmed">
-              Имя в опросниках: {patient.aliases.join(", ")}
-            </Text>
-          )}
-        </Stack>
-        {mobile ? (
+    <Stack gap="lg" className={styles.page}>
+      <div className={styles.header}>
+        <Group justify="space-between" wrap="nowrap" gap="sm" className={styles.identity}>
+          <Stack gap={3} miw={0}>
+            <Group gap="xs">
+              <Title order={1} size="h2">{code}</Title>
+              {patient && <Badge variant="light" color="gray">{dataClassLabel(patient.data_class)}</Badge>}
+            </Group>
+            {!!patient?.aliases.length && (
+              <Text size="sm" c="dimmed">Имя в опросниках — {patient.aliases.join(", ")}</Text>
+            )}
+          </Stack>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={checking}>
-                <IconDotsVertical size={18} />
-              </ActionIcon>
+              {mobile ? (
+                <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={checking}>
+                  <IconDotsVertical size={18} />
+                </ActionIcon>
+              ) : (
+                <Button variant="default" rightSection={<IconChevronDown size={16} />} loading={checking}>
+                  Действия с картой
+                </Button>
+              )}
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item leftSection={<IconShieldCheck size={16} />} onClick={checkShacl}>
                 Проверить целостность
               </Menu.Item>
               <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={exportUrl} target="_blank">
-                Выгрузка RDF
+                Выгрузить RDF
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>
-        ) : (
-          <Group gap="xs" wrap="nowrap">
-            <Button
-              variant="default"
-              leftSection={<IconShieldCheck size={16} />}
-              onClick={checkShacl}
-              loading={checking}
-            >
-              Проверить целостность
-            </Button>
-            <Button variant="subtle" leftSection={<IconDownload size={16} />} component="a" href={exportUrl} target="_blank">
-              RDF
-            </Button>
-          </Group>
-        )}
-      </Group>
-
-      <Tabs value={tab} onChange={(v) => v && navigate(`${base}/${v}`)}>
-        <Tabs.List grow style={narrow ? { display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))" } : undefined}>
-          {TABS.map((t) => (
-            <Tabs.Tab
-              key={t.value}
-              value={t.value}
-              leftSection={narrow ? undefined : <t.icon size={16} />}
-              px={{ base: 2, sm: 5, md: "sm" }}
-              fz={{ base: "xs", sm: "sm" }} style={{ minWidth: 0 }}
-            >
-              {t.label}
-            </Tabs.Tab>
+        </Group>
+        <nav className={styles.tabs} aria-label="Разделы карты">
+          {TABS.map(item => (
+            <NavLink key={item.value} to={base + "/" + item.value}>
+              <item.icon size={16} stroke={1.8} aria-hidden />{item.label}
+            </NavLink>
           ))}
-        </Tabs.List>
-      </Tabs>
-
+        </nav>
+      </div>
       <Outlet />
     </Stack>
   );

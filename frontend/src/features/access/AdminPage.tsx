@@ -3,9 +3,10 @@ import {
   Select, Stack, Table, Tabs, Text, TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconActivity, IconHistory, IconPlus, IconRefresh, IconUsers } from "@tabler/icons-react";
+import { IconActivity, IconHistory, IconPlus, IconRefresh, IconUsers, IconVocabulary } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import { Brand } from "../../components/Brand";
 import { http } from "../../api/client";
 import { formatDateTime } from "../../lib/format";
 import { useIsCompact, useIsMobile } from "../../lib/useIsMobile";
@@ -19,18 +20,18 @@ export function AdminPage() {
   const mobile = useIsMobile();
   const me = useUser();
   return (
-    <AppShell header={{ height: 56 }} padding={{ base: "sm", sm: "lg" }}>
+    <AppShell header={{ height: 64 }} padding={{ base: "sm", sm: "lg" }}>
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Title order={4} fz={{ base: "md", sm: "lg" }} lh={1.2}>Клиническое рассуждение</Title>
+          <Brand />
           <Group gap="xs" wrap="nowrap"><Account /></Group>
         </Group>
       </AppShell.Header>
       <AppShell.Main>
-        <Container size="xl" px={0}>
-          <Title order={1} size="h2" mt="sm" mb="md">Администрирование</Title>
+        <Container size={1176} px={0}>
+          <Title order={1} mt="sm" mb="md">Администрирование</Title>
           <Tabs defaultValue="users" keepMounted={false}>
-            <Tabs.List mb="lg">
+            <Tabs.List mb="lg" style={mobile ? { display: "grid", gridTemplateColumns: "1fr 1fr" } : undefined}>
               <Tabs.Tab value="users" leftSection={!mobile && <IconUsers size={17} />}>Пользователи</Tabs.Tab>
               <Tabs.Tab value="audit" aria-label="Журнал действий" leftSection={!mobile && <IconHistory size={17} />}>
                 {mobile ? "Журнал" : "Журнал действий"}
@@ -38,7 +39,7 @@ export function AdminPage() {
               <Tabs.Tab value="gateway" aria-label="Вызовы шлюза" leftSection={!mobile && <IconActivity size={17} />}>
                 {mobile ? "Шлюз" : "Вызовы шлюза"}
               </Tabs.Tab>
-              <Tabs.Tab value="terminology">Справочники</Tabs.Tab>
+              <Tabs.Tab value="terminology" leftSection={!mobile && <IconVocabulary size={17} />}>Справочники</Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="users">
               <Records<User> name="users" action={

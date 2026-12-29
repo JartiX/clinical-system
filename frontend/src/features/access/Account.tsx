@@ -4,7 +4,7 @@ import {
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { IconKey, IconLogout, IconMoon, IconSun, IconUser } from "@tabler/icons-react";
+import { IconKey, IconLogout, IconMoon, IconSun, IconUser, IconChevronDown } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
 import { http } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -12,6 +12,7 @@ import { roles, sessionChanged, useUser } from "./session";
 
 export function Account() {
   const user = useUser();
+  const mobile = useIsMobile();
   const { setColorScheme } = useMantineColorScheme();
   const scheme = useComputedColorScheme("light");
   const [opened, { open, close }] = useDisclosure();
@@ -30,9 +31,17 @@ export function Account() {
       </Tooltip>
       <Menu position="bottom-end" width={252}>
         <Menu.Target>
-          <ActionIcon size="lg" variant="light" aria-label="Учётная запись" loading={logout.isPending}>
-            <IconUser size={19} />
-          </ActionIcon>
+          {mobile ? (
+            <ActionIcon size="lg" variant="light" aria-label="Учётная запись" loading={logout.isPending}>
+              <IconUser size={19} />
+            </ActionIcon>
+          ) : (
+            <Button variant="subtle" color="gray" aria-label={"Учётная запись · " + roles[user.role]}
+              leftSection={<IconUser size={17} />} rightSection={<IconChevronDown size={14} />}
+              px="xs" loading={logout.isPending}>
+              {roles[user.role]}
+            </Button>
+          )}
         </Menu.Target>
         <Menu.Dropdown>
           <Menu.Label>

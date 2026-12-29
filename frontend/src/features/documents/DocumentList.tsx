@@ -1,11 +1,11 @@
 import { Badge, Group, NavLink, Paper, ScrollArea, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconCalendarOff } from "@tabler/icons-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, type ReactNode } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { DocumentSummary } from "../../api/types";
 import { formatDate } from "../../lib/format";
-
-type Filter = "all" | "review" | "nodate";
+import styles from "./DocumentView.module.css";
+import { documentFilter, documentSuffix, filterDocuments } from "./filters";
 
 interface Props {
   code: string;
@@ -16,30 +16,40 @@ interface Props {
 }
 
 export function DocumentList({ code, docs, selectedId, scrollable }: Props) {
-  const [filter, setFilter] = useState<Filter>("all");
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const filter = documentFilter(params);
+  const setFilter = (value: string) => {
+    const next = value === "review" || value === "nodate" ? value : "all";
+    const path = "/patients/" + encodeURIComponent(code) + "/documents";
+    const first = scrollable && filterDocuments(docs, next)[0];
+    navigate(path + (first ? "/" + first.id : "") + documentSuffix(next), { replace: true });
+  };
   const noDate = docs.filter((d) => !d.doc_date).length;
   const review = docs.filter((d) => d.needs_review).length;
-  const shown = docs.filter((d) => (filter === "review" ? d.needs_review : filter === "nodate" ? !d.doc_date : true));
+  const shown = filterDocuments(docs, filter);
 
   // выбранный документ всегда виден в списке, даже если он в конце прокрутки
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || !scrollable) return;
     listRef.current?.querySelector(`[data-doc-id="${selectedId}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [selectedId]);
+  }, [selectedId, scrollable]);
 
   const items: ReactNode = (
     <>
       {shown.length === 0 && (
         <Text size="sm" c="dimmed" p="sm">
-          Нет документов.
+          {docs.length ? "По этому фильтру документов нет." : "В карте пока нет документов."}
         </Text>
       )}
       {shown.map((d) => (
         <NavLink
           key={d.id}
           component={Link}
-          to={`/patients/${encodeURIComponent(code)}/documents/${d.id}`}
+          to={`/patients/${encodeURIComponent(code)}/documents/${d.id}` + documentSuffix(filter)}
+          className={styles.documentLink}
+          aria-current={d.id === selectedId ? "page" : undefined}
           active={d.id === selectedId}
           data-doc-id={d.id}
           styles={{ label: { whiteSpace: "normal" }, description: { whiteSpace: "normal" } }}
@@ -50,7 +60,7 @@ export function DocumentList({ code, docs, selectedId, scrollable }: Props) {
               </Text>
               {d.needs_review && (
                 <Badge size="xs" color="orange" variant="light">
-                  проверить
+                  Проверить
                 </Badge>
               )}
             </Group>
@@ -58,7 +68,7 @@ export function DocumentList({ code, docs, selectedId, scrollable }: Props) {
           description={
             <Group gap={6} component="span">
               {d.doc_date ? (
-                <Text size="xs" ff="monospace" component="span">
+                <Text size="xs" fw={530} component="span">
                   {formatDate(d.doc_date)}
                 </Text>
               ) : (
@@ -83,19 +93,19 @@ export function DocumentList({ code, docs, selectedId, scrollable }: Props) {
   return (
     <Paper withBorder p="xs" ref={listRef}>
       <Stack gap="xs">
-        <SegmentedControl
+        <SegmentedControl className={styles.filters}
           fullWidth
           size="xs"
           value={filter}
-          onChange={(v) => setFilter(v as Filter)}
+          onChange={setFilter}
           data={[
-            { value: "all", label: `Все · ${docs.length}` },
-            { value: "review", label: `Проверить · ${review}` },
-            { value: "nodate", label: `Без даты · ${noDate}` },
+            { value: "all", label: `Все ${docs.length}` },
+            { value: "review", label: `Проверить ${review}` },
+            { value: "nodate", label: `Без даты ${noDate}` },
           ]}
         />
         {scrollable ? (
-          <ScrollArea.Autosize mah="calc(100dvh - 300px)" scrollbars="y" type="auto">
+          <ScrollArea.Autosize mah="max(210px, calc(100dvh - 302px))" scrollbars="y" type="auto">
             {items}
           </ScrollArea.Autosize>
         ) : (

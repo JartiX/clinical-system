@@ -6,7 +6,6 @@ import {
   Modal,
   Radio,
   Select,
-  SimpleGrid,
   Stack,
   Text,
   TextInput,
@@ -176,7 +175,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
       <Stack>
         <TextInput
           label="Код пациента"
-          description="Под этим кодом пациент появится в списке. Если код уже есть, файлы добавятся к нему."
+          description="Введите новый код или укажите код существующей карты."
           value={code}
           onChange={(e) => {
             resetSelection();
@@ -185,15 +184,20 @@ export function UploadModal({ initialCode, onClose }: Props) {
           disabled={checking || upload.isPending}
           required
         />
+        {patients && code.trim() && (
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+            {existing ? "Выбрана карта" : "Новый код карты"} <strong>{code.trim()}</strong>
+          </Text>
+        )}
         {expert ? (
           <Text size="sm" fw={500}>Психиатр-эксперт может загружать только синтетические данные.</Text>
-        ) : <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
+        ) : (
           <Select
             label="Класс данных"
-            description={existing ? "задан при первой загрузке пациента" : undefined}
+            description={existing ? "Для этой карты класс данных уже задан." : "Выберите класс данных, чтобы перейти к выбору файлов."}
             data={DATA_CLASS_OPTIONS}
             value={effectiveClass}
-            placeholder="Выберите класс"
+            placeholder="Выберите класс данных"
             onChange={(v) => {
               resetSelection();
               setDataClass(v);
@@ -201,7 +205,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
             allowDeselect={false}
             disabled={!!existing || !patients || checking || upload.isPending}
           />
-        </SimpleGrid>}
+        )}
 
         {effectiveClass === "personal" && (
           <Alert color="orange" title="Персональные данные остаются на вашем компьютере">
@@ -233,8 +237,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
               {synthetic && <Text size="sm" c="dimmed">
                 Только вымышленные данные. Таблицы отправляются для предпросмотра сразу после выбора.
                 Медкарты и выписки (TXT, DOCX), транскрипты бесед (TXT), опросники (XLSX, CSV). Дата берётся из имени
-                файла, например <span style={{ whiteSpace: "nowrap" }}>«беседа 2025-10-20.txt»</span>; если её нет,
-                укажете после загрузки.
+                файла, например <span>«беседа 2025-10-20.txt»</span>. Если даты нет, её можно указать после загрузки.
               </Text>}
             </div>
           </Group>
