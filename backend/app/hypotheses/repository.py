@@ -1,11 +1,15 @@
 """Проверка оснований и история правок гипотез."""
 
+import csv
 from datetime import UTC, datetime
+from functools import lru_cache
+from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
+from ..config import settings
 from ..facts.repository import load_facts, lock_patient
 from ..models import (
     Fact,
@@ -22,17 +26,34 @@ class Conflict(ValueError):
     """Данные карты изменились с момента редактирования."""
 
 
+@lru_cache(maxsize=1)
+def _section_titles(path: Path) -> dict[tuple[str, str, str], str]:
+    """Точечная корректура распознанных заголовков без изменения редакции и цитат."""
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return {
+            (row["edition"], row["section_no"], row["source"]): row["title"]
+            for row in csv.DictReader(stream)
+        }
+
+
 def guidelines(db: Session, q: str = "", include_archived: bool = False) -> list[dict]:
     query = select(GuidelineEdition).order_by(GuidelineEdition.is_current.desc(), GuidelineEdition.id)
     if not include_archived:
         query = query.where(GuidelineEdition.is_current)
     search = q.strip().casefold()
-    return [
-        {**item, "is_current": edition.is_current}
-        for edition in db.scalars(query)
-        for item in edition.items
-        if not search or search in " ".join(map(str, item.values())).casefold()
-    ]
+    titles = _section_titles(settings.content_dir / "guideline_section_titles.csv")
+    result = []
+    for edition in db.scalars(query):
+        for item in edition.items:
+            row = {**item, "is_current": edition.is_current}
+            title = titles.get((edition.id, item["section_no"], item["section"]))
+            if title:
+                row.update(source_section=item["section"], section=title)
+            if not search or search in " ".join(map(str, row.values())).casefold():
+                result.append(row)
+    return result
 
 
 def verified_facts(db: Session, patient: Patient) -> list[Fact]:

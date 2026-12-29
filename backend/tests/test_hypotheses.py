@@ -49,6 +49,31 @@ def _load(session, tmp_path, version="1"):
     session.commit()
 
 
+def test_corrected_section_keeps_source_text_and_edition(client, session):
+    from app.models import GuidelineEdition
+
+    key = "KR176:9c5084c7cba6"
+    original = {
+        **_doc()["items"][0],
+        "id": "KR176:K001:9c5084c7cba6",
+        "section_no": "2.1",
+        "section": "Ж алобы и анамнез",
+    }
+    edition = GuidelineEdition(id=key, guideline_id="KR176", items=[original], is_current=True)
+    session.add(edition)
+    session.commit()
+    (first,) = client.get(LIBRARY, params={"q": "Жалобы и анамнез"}).json()
+    assert first["source_section"] == "Ж алобы и анамнез" and first["section"] == "Жалобы и анамнез"
+    assert first["id"] == original["id"]
+    assert first["text"] == original["text"] and first["comment"] == original["comment"]
+    assert edition.items[0]["section"] == "Ж алобы и анамнез"
+    other = GuidelineEdition(id="KR176:000000000001", guideline_id="KR176", items=[original], is_current=False)
+    session.add(other)
+    session.commit()
+    current, old = client.get(LIBRARY, params={"include_archived": True}).json()
+    assert current == first and old["section"] == original["section"] and "source_section" not in old
+
+
 def test_import_archive_search_exact_text_and_versions(client, session, tmp_path):
     path = tmp_path / "docs.zip"
     with ZipFile(path, "w") as archive:
