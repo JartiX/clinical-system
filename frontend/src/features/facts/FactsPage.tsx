@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Checkbox,
+  MultiSelect,
   Group,
   Loader,
   Modal,
@@ -39,6 +40,7 @@ import {
 } from "./facts";
 import { Review, Flags } from "./Review";
 import { ReviewTools } from "./ReviewTools";
+import { ContextLinks } from "./ContextLinks";
 import { Comparisons } from "./Comparisons";
 import { useDrafts } from "./facts";
 import styles from "./FactsPage.module.css";
@@ -53,6 +55,7 @@ function Workspace({ code }: { code: string }) {
   const mobile = useIsMobile();
   const upload = useUpload();
   const [model, setModel] = useState(false);
+  const [selection, setSelection] = useState<string[]>([]);
   const [params, setParams] = useSearchParams();
   const selected = params.get("fact");
   const setSelected = (id?: string) =>
@@ -76,6 +79,13 @@ function Workspace({ code }: { code: string }) {
   const byId = new Map(facts.map((f) => [f.id, f]));
   const fact = selected ? byId.get(selected) : undefined;
   const busy = extract.isPending || data.queued;
+  const plan = data.model_plan ?? [];
+  const selectedDocs = plan.filter((item) => selection.includes(item.id));
+  const parts = selectedDocs.reduce((count, item) => count + item.parts, 0);
+  const withModel = model && data.model_available;
+  const incomplete = plan.filter((item) => item.failed);
+  const changedCatalog = last_run?.report.failed_documents?.some((item) => item.reason === "catalog_changed");
+  const route = data.model_route === "local" ? "Локальный маршрут" : "Шлюз для синтетики";
   const unverified = (ids: string[]) => ids.some((id) => byId.get(id)?.status === "unconfirmed");
   const show = (id: string, ids: string[]) => {
     setQueue(ids);
@@ -115,20 +125,43 @@ function Workspace({ code }: { code: string }) {
                 label="Использовать модель"
                 checked={model}
                 disabled={busy}
-                onChange={(e) => setModel(e.currentTarget.checked)}
+                onChange={(e) => { setModel(e.currentTarget.checked); setSelection(plan.map((item) => item.id)); }}
               />
             )}
             <Button
               leftSection={<IconTextScan2 size={18} />}
               loading={extract.isPending}
-              disabled={busy}
-              onClick={() => extract.mutate({ use_model: model && data.model_available })}
+              disabled={busy || (withModel && (!parts || selectedDocs.length !== selection.length))}
+              onClick={() => extract.mutate({ use_model: withModel, document_ids: withModel ? selection : undefined })}
             >
               {last_run ? "Повторить извлечение" : "Извлечь факты"}
             </Button>
           </Group>
         )}
       </Group>
+      {withModel && (
+        <Paper withBorder p="sm">
+          <Stack gap="xs">
+            <Group justify="space-between">
+              <Text fw={600} size="sm">{route} · Выбрано документов — {selectedDocs.length} из {plan.length}</Text>
+              <Group gap="sm">
+                <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection(plan.map((item) => item.id))}>Выбрать все</Anchor>
+                <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection([])}>Снять выбор</Anchor>
+              </Group>
+            </Group>
+            <MultiSelect label="Документы для модели" searchable clearable disabled={busy}
+              data={plan.map((item, index) => ({ value: item.id, label: (index + 1) + ". " + item.title + (item.date ? " · " + item.date : "") }))}
+              value={selection} onChange={setSelection} placeholder={selection.length ? undefined : "Выберите документы"}
+              styles={{ pill: { maxWidth: "100%", height: "auto" }, input: { overflowWrap: "anywhere" } }} />
+            <Text size="sm" c={parts > data.model_limit ? "orange" : "dimmed"}>
+              Модель получит текст выбранных документов. Запланировано частей — {parts}. Лимит вызовов за запуск — {data.model_limit}.
+              {data.model_route === "synthetic" && " Возможна платная внешняя отправка."}
+              {parts > data.model_limit && " Обработку можно продолжить с места остановки."}
+            </Text>
+          </Stack>
+        </Paper>
+      )}
+      {data.model_available && documents > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
       {extract.error && <Alert color="red">{extract.error.message}</Alert>}
       {selected && !fact && !review.isPending && !overview.isFetching && (
         <Alert color="orange" withCloseButton onClose={() => setSelected()}>
@@ -147,9 +180,18 @@ function Workspace({ code }: { code: string }) {
             <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
               {runSummary(last_run.status, last_run.report)}
             </Text>
-            {data.model_failed > 0 && data.model_available && (
-              <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true })}>
-                Повторить неудачные запросы
+            {!!incomplete.length && (
+              <Text size="sm">
+                {last_run.report.failed_documents?.some((item) => item.reason === "limit") && "Достигнут лимит вызовов. "}
+                Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
+                {changedCatalog
+                  ? " Словарь изменился. Выберите нужные документы и запустите извлечение с моделью заново."
+                  : " Продолжение отправит оставшиеся части с перекрытием."} {route}.
+              </Text>
+            )}
+            {data.model_failed > 0 && data.model_available && !changedCatalog && (
+              <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true, document_ids: incomplete.map((item) => item.id) })}>
+                Продолжить разбор моделью
               </Button>
             )}
           </Group>
@@ -160,7 +202,7 @@ function Workspace({ code }: { code: string }) {
           <Paper withBorder p="xl">
             <Stack align="center" gap="xs" ta="center">
               <Title order={4}>
-                {!documents ? "Нет текстовых документов" : last_run ? "Факты не найдены" : "Факты ещё не извлечены"}
+                {!documents ? "Нет текстовых документов" : failed ? "Извлечение не завершено" : last_run ? "Факты не найдены" : "Факты ещё не извлечены"}
               </Title>
               <Text size="sm" c="dimmed" maw={480}>
                 {!documents
@@ -351,7 +393,7 @@ function Queue({
   const rows = facts.filter(
     (f: Fact) =>
       (!filters.status ||
-        (filters.status === "range"
+        (filters.status === "novel" ? !!f.term_candidate && !f.code && f.status !== "rejected" : filters.status === "range"
           ? f.status !== "rejected" && ["above", "below"].includes(f.reference_status ?? "")
           : filters.status === "draft"
             ? drafts.data[f.id]
@@ -371,6 +413,7 @@ function Queue({
   for (const f of facts) {
     if (["above", "below"].includes(f.reference_status ?? "") && f.status !== "rejected")
       counts.set("range", (counts.get("range") ?? 0) + 1);
+    if (f.term_candidate && !f.code && f.status !== "rejected") counts.set("novel", (counts.get("novel") ?? 0) + 1);
     if (drafts.data[f.id]) counts.set("draft", (counts.get("draft") ?? 0) + 1);
     counts.set(f.status, (counts.get(f.status) ?? 0) + 1);
     if (f.review_reason && f.status === "unconfirmed") counts.set("context", (counts.get("context") ?? 0) + 1);
@@ -385,7 +428,7 @@ function Queue({
           <Button size="xs" variant={!filters.status ? "filled" : "default"} onClick={() => change({ status: "" })}>
             Все · {facts.length}
           </Button>
-          {Object.entries({ ...statuses, context: "Сверить контекст", range: "Вне интервала", draft: "Черновики" })
+          {Object.entries({ ...statuses, context: "Сверить контекст", novel: "Вне словаря", range: "Вне интервала", draft: "Черновики" })
             .filter(([s]) => counts.has(s) || s === filters.status)
             .map(([status, title]) => (
               <Button

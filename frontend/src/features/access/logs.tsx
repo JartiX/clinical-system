@@ -50,6 +50,7 @@ const actions: Record<string, string> = {
   "POST /files/{}/retract": "Отзыв файла",
   "POST /files/{}/restore": "Возврат файла",
   "POST /files/{}/delete": "Удаление файла",
+  "POST /patients/{}/context-links": "Сопоставление фрагментов",
   "GET /patients/{}/facts": "Просмотр фактов",
   "POST /patients/{}/facts/accept": "Принятие группы фактов",
   "POST /patients/{}/comparisons/review": "Сверка повторов",
@@ -69,6 +70,12 @@ const actions: Record<string, string> = {
   "POST /facts/{}/review": "Проверка факта",
   "GET /facts/{}/versions": "Версии факта",
   "GET /vocabulary": "Справочник",
+  "GET /terminology": "Просмотр клинического словаря",
+  "POST /terminology": "Предложение в клинический словарь",
+  "POST /terminology/{}/decision": "Решение по предложению в словарь",
+  "terminology.approved": "Утверждение записи словаря",
+  "terminology.rejected": "Отклонение предложения по словарю",
+  "terminology.revoked": "Отзыв записи словаря",
 };
 
 export const auditColumns: [string, (entry: Audit) => ReactNode][] = [

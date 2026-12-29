@@ -1,5 +1,5 @@
 import { Badge, Loader, NavLink, ScrollArea, Text, TextInput } from "@mantine/core";
-import { IconBook2, IconSearch, IconUser } from "@tabler/icons-react";
+import { IconBook2, IconSearch, IconUser, IconVocabulary } from "@tabler/icons-react";
 import { useState } from "react";
 import { Link, useMatch } from "react-router-dom";
 import { useCurrentPatientCode } from "../lib/useCurrentPatient";
@@ -10,6 +10,7 @@ export function PatientNav({ onNavigate }: { onNavigate: () => void }) {
   const { data, isLoading, error } = usePatients();
   const code = useCurrentPatientCode();
   const library = useMatch("/guidelines");
+  const glossary = useMatch("/terminology");
   const [query, setQuery] = useState("");
 
   const items = (data ?? []).filter((p) => p.code.toLowerCase().includes(query.toLowerCase()));
@@ -63,6 +64,9 @@ export function PatientNav({ onNavigate }: { onNavigate: () => void }) {
       <NavLink label="Клинические рекомендации" leftSection={<IconBook2 size={18} />}
         styles={{ label: { whiteSpace: "normal" } }} active={!!library}
         component={Link} to="/guidelines" onClick={onNavigate} mt="xs" />
+      <NavLink label="Клинический словарь" leftSection={<IconVocabulary size={18} />}
+        styles={{ label: { whiteSpace: "normal" } }} active={!!glossary}
+        component={Link} to="/terminology" onClick={onNavigate} />
     </>
   );
 }

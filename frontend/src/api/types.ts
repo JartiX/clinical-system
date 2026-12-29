@@ -162,7 +162,7 @@ export interface SourceFileRow {
   facts_current: number;
 }
 
-export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review" | "measurement_review" | "hypothesis" | "suggestion" | "comparison_review" | "comparison_assist";
+export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review" | "measurement_review" | "hypothesis" | "suggestion" | "comparison_review" | "comparison_assist" | "context_assist";
 
 export interface Activity {
   report: Record<string, unknown> | null;

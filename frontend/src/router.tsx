@@ -18,6 +18,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <HomePage /> },
       { path: "guidelines", lazy: async () => ({ Component: (await import("./features/hypotheses/Guidelines")).GuidelinesPage }) },
+      { path: "terminology", lazy: async () => ({ Component: (await import("./features/terminology/TerminologyPage")).TerminologyPage }) },
       {
         path: "patients/:code",
         element: <PatientPage />,

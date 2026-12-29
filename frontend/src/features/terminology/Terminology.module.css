@@ -1,0 +1,76 @@
+.page {
+  max-width: 70rem;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.heading {
+  min-width: 0;
+}
+
+.heading svg {
+  color: var(--mantine-primary-color-filled);
+  flex-shrink: 0;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(11rem, 15rem);
+  gap: var(--mantine-spacing-sm);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+}
+
+.list .row {
+  padding: var(--mantine-spacing-md);
+}
+
+.list .row + .row {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.row > :nth-child(2) {
+  flex-shrink: 0;
+}
+
+.option {
+  width: 100%;
+  min-height: 2rem;
+  height: auto;
+  padding: 6px var(--mantine-spacing-sm);
+  text-align: start;
+  justify-content: flex-start;
+  white-space: normal;
+}
+
+.option :global(.mantine-Button-label) {
+  min-width: 0;
+  white-space: normal;
+}
+
+@media (max-width: 62em) {
+  .row {
+    flex-direction: column;
+  }
+
+  .row > :first-child {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 48em) {
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

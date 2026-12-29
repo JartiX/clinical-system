@@ -1,0 +1,263 @@
+import {
+  Alert, Badge, Button, Group, Loader, Modal, Pagination, Paper, Select, Stack, Tabs, Text, TextInput, Title,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { IconPlus, IconSearch, IconVocabulary } from "@tabler/icons-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { ApiError, enc, http } from "../../api/client";
+import { formatDateTime, nameKey, plural } from "../../lib/format";
+import { useIsMobile } from "../../lib/useIsMobile";
+import { useUser } from "../access/session";
+import { ProposalForm } from "./Proposal";
+import {
+  conceptKey, conceptMatches, factTypeLabel, factTypeOptions, icd10Pattern, normalizeIcd10, refreshTerminology,
+  statuses, terminologyUrl, useTerminology, type Concept, type DecisionStatus, type Proposal,
+} from "./terminology";
+import styles from "./Terminology.module.css";
+
+type Decision = { proposal: Proposal; status: DecisionStatus };
+
+const decisionActions: Record<DecisionStatus, { label: string; color: string; success: string }> = {
+  approved: { label: "Утвердить", color: "teal", success: "Предложение утверждено" },
+  rejected: { label: "Отклонить", color: "red", success: "Предложение отклонено" },
+  revoked: { label: "Отозвать", color: "red", success: "Запись отозвана из словаря" },
+};
+
+const pageSize = 12;
+
+export function TerminologyPage() {
+  const { role } = useUser();
+  const glossary = useTerminology();
+  const [tab, setTab] = useState<string | null>("concepts");
+  const [proposalStatus, setProposalStatus] = useState<string | null>(role === "expert" ? "pending" : null);
+  const [proposalPage, setProposalPage] = useState(1);
+  const [form, setForm] = useState<{ concept?: Concept } | null>(null);
+  const [decision, setDecision] = useState<Decision | null>(null);
+
+  return (
+    <Stack className={styles.page} gap="md">
+      <Group justify="space-between">
+        <Group gap="xs" wrap="nowrap" className={styles.heading}>
+          <IconVocabulary size={24} aria-hidden />
+          <Title order={2} size="h3">Клинический словарь</Title>
+        </Group>
+        {(role === "doctor" || role === "expert") && (
+          <Button leftSection={<IconPlus size={16} />} onClick={() => setForm({})}>Предложить термин</Button>
+        )}
+      </Group>
+      <Text size="sm" c="dimmed">
+        Понятия и синонимы, которые система использует при извлечении фактов. Новые записи проверяет эксперт.
+      </Text>
+
+      <Tabs value={tab} onChange={setTab}>
+        <Tabs.List>
+          <Tabs.Tab value="concepts">Понятия</Tabs.Tab>
+          <Tabs.Tab value="proposals">Предложения</Tabs.Tab>
+        </Tabs.List>
+        {glossary.isError ? (
+          <Alert color="red" title="Не удалось загрузить словарь" mt="md">
+            {glossary.error.message}
+            <Button size="xs" mt="xs" display="block" loading={glossary.isFetching}
+              onClick={() => void glossary.refetch()}>Повторить</Button>
+          </Alert>
+        ) : !glossary.data ? (
+          <Loader aria-label="Загружаем словарь" mt="md" size="sm" />
+        ) : (
+          <>
+            <Tabs.Panel value="concepts" pt="md">
+              <ConceptList concepts={glossary.data.terms}
+                proposeAlias={role === "admin" ? undefined : concept => setForm({ concept })} />
+            </Tabs.Panel>
+            <Tabs.Panel value="proposals" pt="md">
+              <ProposalList proposals={glossary.data.proposals} status={proposalStatus} setStatus={setProposalStatus}
+                page={proposalPage} setPage={setProposalPage}
+                decide={role === "expert" ? setDecision : undefined} />
+            </Tabs.Panel>
+          </>
+        )}
+      </Tabs>
+      {form && (
+        <ProposalForm concept={form.concept} close={() => setForm(null)} onSubmitted={() => {
+          setProposalStatus("pending");
+          setProposalPage(1);
+          setTab("proposals");
+        }} />
+      )}
+      {decision && <DecisionDialog decision={decision} close={() => setDecision(null)} />}
+    </Stack>
+  );
+}
+
+function ConceptList({ concepts, proposeAlias }: { concepts: Concept[]; proposeAlias?: (concept: Concept) => void }) {
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const normalized = nameKey(query);
+  const matching = concepts.filter(item => (!type || item.fact_type === type) && conceptMatches(item, normalized));
+  const totalPages = Math.ceil(matching.length / pageSize);
+  const currentPage = Math.min(page, Math.max(1, totalPages));
+
+  return (
+    <Stack>
+      <div className={styles.filters}>
+        <TextInput label="Поиск по словарю" placeholder="Название, синоним или код" value={query}
+          leftSection={<IconSearch size={16} />} onChange={event => {
+            setQuery(event.currentTarget.value);
+            setPage(1);
+          }} />
+        <Select label="Тип понятия" placeholder="Все типы" data={factTypeOptions} value={type} clearable
+          onChange={value => {
+            setType(value);
+            setPage(1);
+          }} />
+      </div>
+      <Text c="dimmed" size="sm" role="status">
+        {matching.length ? plural(matching.length, "понятие", "понятия", "понятий") : "Подходящих понятий нет."}
+      </Text>
+      {matching.length > 0 && (
+        <Paper withBorder className={styles.list}>
+          {matching.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => (
+            <div className={styles.row} key={conceptKey(item)}>
+              <Stack gap={4}>
+                <Text fw={600}>{item.label}</Text>
+                <Text size="sm" c="dimmed">{[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}</Text>
+                {!!item.aliases?.length && <Text size="sm" c="dimmed">Синонимы: {item.aliases.join(", ")}</Text>}
+              </Stack>
+              {proposeAlias && (
+                <Button size="xs" variant="subtle" leftSection={<IconPlus size={14} />}
+                  onClick={() => proposeAlias(item)}>Предложить синоним</Button>
+              )}
+            </div>
+          ))}
+        </Paper>
+      )}
+      {totalPages > 1 && <Pagination total={totalPages} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+    </Stack>
+  );
+}
+
+function ProposalList({ proposals, status, setStatus, page, setPage, decide }: {
+  proposals: Proposal[];
+  status: string | null;
+  setStatus: (value: string | null) => void;
+  page: number;
+  setPage: (value: number) => void;
+  decide?: (decision: Decision) => void;
+}) {
+  const matching = proposals.filter(item => !status || item.status === status);
+  const totalPages = Math.ceil(matching.length / pageSize);
+  const currentPage = Math.min(page, Math.max(1, totalPages));
+  return (
+    <Stack>
+      <Select label="Статус" placeholder="Все статусы" w={{ base: "100%", sm: 240 }}
+        data={Object.entries(statuses).map(([value, { label }]) => ({ value, label }))}
+        value={status} clearable onChange={value => {
+          setStatus(value);
+          setPage(1);
+        }} />
+      <Text size="sm" c="dimmed" role="status">
+        {matching.length
+          ? plural(matching.length, "предложение", "предложения", "предложений")
+          : status === "pending" ? "Предложений на проверке нет."
+          : status ? "Предложений с выбранным статусом нет." : "Предложений пока нет."}
+      </Text>
+      {matching.length > 0 && (
+        <Paper withBorder className={styles.list}>
+          {matching.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => (
+            <div className={styles.row} key={item.id}>
+              <Stack gap={4}>
+                <Group gap="xs">
+                  <Badge color={statuses[item.status].color} variant="light">{statuses[item.status].label}</Badge>
+                  <Text c="dimmed" size="xs">{item.alias ? "Синоним" : "Новое понятие"}</Text>
+                </Group>
+                <Text fw={600}>{item.alias ?? item.label}</Text>
+                {item.alias && <Text size="sm">Понятие: {item.label}</Text>}
+                <Text size="sm" c="dimmed">
+                  {[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}
+                </Text>
+                <Text size="xs" c="dimmed">Предложил(а) {item.created_by} · {formatDateTime(item.created_at)}</Text>
+                {item.reviewed_by && (
+                  <Text size="xs" c="dimmed">Решение: {item.reviewed_by} · {formatDateTime(item.reviewed_at)}</Text>
+                )}
+              </Stack>
+              {decide && (
+                <Group gap="xs">
+                  {item.status === "pending" && (
+                    <>
+                      <Button size="xs" variant="light" color="teal"
+                        onClick={() => decide({ proposal: item, status: "approved" })}>Утвердить</Button>
+                      <Button size="xs" variant="subtle" color="red"
+                        onClick={() => decide({ proposal: item, status: "rejected" })}>Отклонить</Button>
+                    </>
+                  )}
+                  {item.status === "approved" && (
+                    <Button size="xs" variant="subtle" color="red"
+                      onClick={() => decide({ proposal: item, status: "revoked" })}>Отозвать</Button>
+                  )}
+                </Group>
+              )}
+            </div>
+          ))}
+        </Paper>
+      )}
+      {totalPages > 1 && <Pagination total={totalPages} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+    </Stack>
+  );
+}
+
+function DecisionDialog({ decision: { proposal, status }, close }: { decision: Decision; close: () => void }) {
+  const mobile = useIsMobile();
+  const client = useQueryClient();
+  const action = decisionActions[status];
+  const requiresCode = status === "approved" && proposal.fact_type === "diagnosis" && !proposal.alias;
+  const [code, setCode] = useState(proposal.code ?? "");
+  const diagnosisCode = normalizeIcd10(code);
+  const invalidCode = requiresCode && !icd10Pattern.test(diagnosisCode);
+  const decide = useMutation({
+    mutationFn: () => http.post(terminologyUrl + "/" + enc(proposal.id) + "/decision", {
+      status,
+      code: requiresCode ? diagnosisCode : undefined,
+    }),
+    onSuccess: () => {
+      void refreshTerminology(client);
+      notifications.show({ color: "teal", message: action.success });
+      close();
+    },
+    onError: error => {
+      if (error instanceof ApiError && error.status === 409) void refreshTerminology(client);
+    },
+  });
+  return (
+    <Modal opened fullScreen={mobile} title={action.label + " предложение"}
+      onClose={() => !decide.isPending && close()} closeButtonProps={{ "aria-label": "Закрыть" }}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!invalidCode && !decide.isPending) decide.mutate();
+      }}>
+        <Stack>
+          <Text fw={600}>{proposal.alias ?? proposal.label}</Text>
+          {proposal.alias && <Text size="sm">Синоним понятия «{proposal.label}»</Text>}
+          {status === "approved" && <Text size="sm">После утверждения запись будет использоваться при извлечении фактов.</Text>}
+          {status === "revoked" && (
+            <Alert color="orange">
+              {proposal.alias
+                ? "Синоним перестанет использоваться при новых запусках извлечения."
+                : "Понятие и его синонимы перестанут использоваться при новых запусках извлечения."}
+            </Alert>
+          )}
+          {requiresCode && (
+            <TextInput label="Код МКБ-10" required placeholder="Например, F41.1" maxLength={6} value={code}
+              error={!!diagnosisCode && invalidCode && "Введите код в формате F41 или F41.1."}
+              disabled={decide.isPending} onChange={event => setCode(event.currentTarget.value)} />
+          )}
+          {decide.error && <Alert color="red" title="Не удалось сохранить решение">{decide.error.message}</Alert>}
+          <Group justify="flex-end">
+            <Button variant="default" disabled={decide.isPending} onClick={close}>Отмена</Button>
+            <Button type="submit" color={action.color} loading={decide.isPending} disabled={invalidCode}>{action.label}</Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}

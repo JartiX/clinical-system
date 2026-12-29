@@ -66,6 +66,9 @@ export interface Fact extends Fields {
   qt_ms?: number;
   heart_rate?: number;
   input_corrected?: boolean;
+  term_candidate?: string;
+  dictionary_match?: boolean;
+  negation_scope?: "affirmed" | "denied" | "frequency" | "other" | "unclear";
   model_suggestion?: Partial<Fields>;
   model_subject?: "patient" | "other" | "unclear";
   date_origin?: string;
@@ -140,6 +143,10 @@ interface Report {
   unchanged: number;
   documents: number;
   rejected: number;
+  model_added: number;
+  model_refined: number;
+  model_parts: number;
+  failed_documents: { reason: string }[];
   model_failed: number;
 }
 export interface Overview {
@@ -157,6 +164,9 @@ export interface Overview {
   failed: number;
   model_failed: number;
   model_available: boolean;
+  model_route: "local" | "synthetic" | null;
+  model_limit: number;
+  model_plan: { id: string; title: string; date: string | null; parts: number; processed: number; total: number; failed: boolean }[];
   documents: number;
   last_run: { status: string; report: Partial<Report> } | null;
 }
@@ -246,6 +256,9 @@ export function runSummary(status: string, report: Record<string, unknown> | nul
     unchanged: "Без изменений",
     rejected: "Отброшено",
     retired: "Снято с учёта",
+    model_added: "Предложения модели",
+    model_refined: "Уточнения",
+    model_parts: "Вызовы модели",
     model_failed: "Ошибок модели",
   };
   const totals = Object.entries(labels)
@@ -275,7 +288,7 @@ export function useFacts(code: string) {
     wasQueued.current = !!queued;
   }, [client, code, queued]);
   const extract = useMutation({
-    mutationFn: (body: { use_model: boolean; retry_only?: boolean }) =>
+    mutationFn: (body: { use_model: boolean; retry_only?: boolean; document_ids?: string[] }) =>
       http.post<{ job_id: string; queued: true }>(base + "/extract", body),
     onSettled: refresh,
   });

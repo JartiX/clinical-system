@@ -22,6 +22,7 @@ import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useUser } from "../access/session";
+import { TermProposal } from "../terminology/Proposal";
 import { RelatedHypotheses } from "../hypotheses/RelatedHypotheses";
 import { formatDate } from "../../lib/format";
 import {
@@ -46,9 +47,10 @@ export function Flags({ fact }: { fact: Fact }) {
   const flag =
     fact.reference_status === "below" ? "Ниже интервала" : fact.reference_status === "above" ? "Выше интервала" : null;
   const similar = fact.comparisons?.[0];
-  if (!fact.negated && !fact.uncertain && !fact.review_reason && !similar && !flag && !fact.unit_inferred) return null;
+  if (!fact.term_candidate && !fact.negated && !fact.uncertain && !fact.review_reason && !similar && !flag && !fact.unit_inferred) return null;
   return (
     <Group component="span" gap={4}>
+      {fact.term_candidate && !fact.code && <Badge color="violet" variant="light">Вне словаря</Badge>}
       {flag && (
         <Badge color="orange" variant="light">
           {flag}
@@ -155,6 +157,18 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
       </Group>
       <Title order={4}>{fact.label}</Title>
       <Flags fact={fact} />
+      {fact.term_candidate && !fact.code && fact.status !== "rejected" && (
+        <Alert color="violet" title="Выражение из источника без кода">
+          Проверьте тип и смысл фразы. Решение по этой карте и публикация в общем словаре независимы.
+          {showRelated && (
+            <Group mt="xs">
+              <TermProposal factType={fact.fact_type} label={fact.term_candidate} unit={fact.unit} />
+              <Anchor component={Link} to="/terminology" size="sm">Открыть словарь</Anchor>
+            </Group>
+          )}
+        </Alert>
+      )}
+      {fact.dictionary_match && <Text size="sm" c="dimmed">Понятие из дополнений эксперта</Text>}
       {fact.review_reason && fact.status !== "rejected" && (
         <Alert color="orange">
           {fact.review_reason === "subject"
@@ -206,9 +220,19 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
           Единица измерения не установлена.
         </Text>
       )}
+      {fact.negation_scope === "frequency" && (
+        <Text size="sm">По оценке модели, ограничение относится к частоте.</Text>
+      )}
+      {fact.negation_scope === "unclear" && (
+        <Text size="sm">Неясно, что именно отрицается. Проверьте полную фразу.</Text>
+      )}
       {fact.model_suggestion && (
         <Alert color="blue" title="Уточнение модели · требуется проверка">
           {[
+            fact.model_suggestion.negated === undefined
+              ? null
+              : fact.model_suggestion.negated ? "Модель считает, что факт отрицается" : "Модель считает, что факт утверждается",
+            fact.model_suggestion.action && actions[fact.model_suggestion.action],
             fact.model_suggestion.dose,
             fact.model_suggestion.frequency,
             fact.model_suggestion.reason,
@@ -386,6 +410,7 @@ function Correction({ fact, update }: { fact: Fields; update: (patch: Partial<Fi
             {field("end_date", "Дата окончания")}
           </>
         )}
+        {["symptom", "event"].includes(fact.fact_type) && field("frequency", "Частота по источнику")}
         {fact.fact_type === "measurement" && !fact.qualitative && (
           <>
             <Select
