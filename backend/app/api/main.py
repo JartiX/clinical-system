@@ -30,6 +30,7 @@ from ..ingest.pipeline import (
 from ..ingest.questionnaires import can_confirm, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
+from .assistant import router as assistant_router
 from .context_links import router as links_router
 from .document_rules import router as document_rules_router
 from .facts import router as facts_router
@@ -74,10 +75,13 @@ async def validation_error(request, exc):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля рекомендации, источник и версию."})
     if request.url.path.startswith("/api/instruments"):
         return JSONResponse(status_code=422, content={"detail": "Проверьте код, название, количество и длину пунктов, варианты и баллы опросника."})
+    if "/assistant/" in request.url.path or request.url.path.endswith("/assist"):
+        return JSONResponse(status_code=422, content={"detail": "Проверьте выделение, состав данных и подтверждение."})
     return await request_validation_exception_handler(request, exc)
 
 
 app.include_router(auth_router)
+app.include_router(assistant_router)
 SessionDep = Annotated[Session, Depends(get_session)]
 app.include_router(facts_router)
 app.include_router(guideline_router)
@@ -397,7 +401,8 @@ def patient_runs(code: str, session: SessionDep) -> list[dict]:
             "kind": r.kind,
             "report": clinical_report(r.report) if r.kind in {
                 "fact_review", "extraction", "hypothesis", "suggestion", "measurement_review",
-                "comparison_review", "comparison_assist", "context_assist"
+                "comparison_review", "comparison_assist", "context_assist",
+                "fragment_assist", "fact_assist", "hint_review"
             } else None,
             "agent": r.agent,
             "title": r.report.get("title"),

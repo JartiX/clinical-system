@@ -1,4 +1,4 @@
-import { Alert, Anchor, Badge, Box, Checkbox, Group, Loader, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Checkbox, Group, Loader, Paper, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconFileOff, IconHistory } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -7,6 +7,9 @@ import type { DocumentDetail } from "../../api/types";
 import { ReviewNotes } from "../../components/ReviewNotes";
 import { dataClassLabel, formatDateTime } from "../../lib/format";
 import { DocumentMetaForm } from "./DocumentMetaForm";
+import { FragmentAssistant } from "./FragmentAssistant";
+import { readSelection, type Focus } from "./fragmentSelection";
+import { useUser } from "../access/session";
 import { types, useFacts, type Fact } from "../facts/facts";
 import classes from "./DocumentView.module.css";
 
@@ -49,7 +52,7 @@ export function DocumentView({ id, code, filterSuffix }: { id: string; code: str
 
         <ReviewNotes notes={doc.review_notes} />
         <DocumentMetaForm doc={doc} code={code} filterSuffix={filterSuffix} />
-        <DocumentText doc={doc} code={code} />
+        <DocumentText key={doc.id + ":" + doc.version} doc={doc} code={code} />
       </Stack>
     </Paper>
   );
@@ -83,6 +86,11 @@ function Versions({ doc, base, filterSuffix }: { doc: DocumentDetail; base: stri
 function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
   const [hover, setHover] = useState<string | null>(null);
   const [show, setShow] = useState(true);
+  const [focus, setFocus] = useState<Focus | null>(null);
+  const canAssist = useUser().role !== "admin" && doc.is_current && doc.source_file_status === "active"
+    && doc.date_source !== "table" && !doc.fragments.some(fragment => fragment.kind === "table_row");
+  const [tools, setTools] = useState(false);
+  const [selectedSource, setSelectedSource] = useState<Element | null>(null);
   const { overview } = useFacts(code);
   const matches = useMemo(() => {
     const groups = new Map<string, Fact[]>();
@@ -106,15 +114,36 @@ function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
     && start >= 0 && end > start && end <= chars.length;
   const container = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!canAssist || tools) return;
+    const change = () => {
+      const selection = window.getSelection();
+      const anchor = selection?.anchorNode;
+      const el = anchor instanceof Element ? anchor : anchor?.parentElement;
+      const source = el?.closest("[data-source]");
+      setSelectedSource(source && container.current?.contains(source) && !selection?.isCollapsed
+        && source.contains(selection?.focusNode ?? null) ? source : null);
+    };
+    document.addEventListener("selectionchange", change);
+    return () => document.removeEventListener("selectionchange", change);
+  }, [canAssist, tools]);
+  useEffect(() => {
     if (highlight) container.current?.querySelector("mark")?.scrollIntoView({ block: "center" });
   }, [start, end, highlight, doc.id]);
   return (
     <Box className={classes.text} ref={container}>
-      {!!matches.size && <Checkbox mb="sm" label="Показать факты у фрагментов" checked={show}
-        onChange={e=>setShow(e.currentTarget.checked)} />}
+      {(canAssist || !!matches.size) && <Group gap="md" mb="sm">
+        {!!matches.size && <Checkbox label="Показать факты у фрагментов" checked={show}
+          onChange={e=>setShow(e.currentTarget.checked)} />}
+        {canAssist && <Checkbox label="Показать разбор у каждого фрагмента" checked={tools}
+          onChange={e=>{ setTools(e.currentTarget.checked); setSelectedSource(null); }} />}
+      </Group>}
+      {canAssist && tools && <Text size="sm" c="dimmed" mb="xs">
+        Выделите цитату или выберите фрагмент целиком. Перед отправкой можно проверить соседние реплики.
+      </Text>}
       {doc.fragments.map((f) => {
         const from = Math.max(start, f.start);
         const to = Math.min(end, f.end);
+        const showAssistant = canAssist && (tools || selectedSource?.getAttribute("data-source") === f.id);
         return (
         <div
           key={f.id}
@@ -123,13 +152,19 @@ function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
           data-hover={hover === f.id || undefined}
           onMouseEnter={() => setHover(f.id)}
           onMouseLeave={() => setHover(null)}
-          title={`Фрагмент ${f.ordinal} · символы ${f.start}–${f.end}`}
+          title={`Фрагмент ${f.ordinal + 1} · символы ${f.start + 1}–${f.end}`}
         >
-          {highlight && from < to ? (
+          <span data-source={f.id}>{highlight && from < to ? (
             <>{chars.slice(f.start, from).join("")}<mark>{chars.slice(from, to).join("")}</mark>{chars.slice(to, f.end).join("")}</>
-          ) : chars.slice(f.start, f.end).join("")}
-          {show && matches.has(f.id) && <Group gap={5} my={6}>
-            {matches.get(f.id)?.map(row=><Anchor key={row.id} component={Link}
+          ) : chars.slice(f.start, f.end).join("")}</span>
+          {(showAssistant || (show && matches.has(f.id))) && <Group gap={5} my={6}>
+            {showAssistant && <Button size="compact-xs" variant="light" className={classes.assist}
+              onMouseDown={event => event.preventDefault()}
+              onClick={event => {
+                const source = event.currentTarget.closest("[data-kind]")?.querySelector("[data-source]");
+                if (source) setFocus(readSelection(source, f, chars.slice(f.start, f.end).join("")));
+              }}>Разобрать фрагмент</Button>}
+            {show && matches.get(f.id)?.map(row=><Anchor key={row.id} component={Link}
               className={classes.fact} size="xs" data-kind={row.fact_type}
               to={baseForFact(code, row.id)}>
               {types[row.fact_type]} · {row.label}
@@ -141,6 +176,8 @@ function DocumentText({ doc, code }: { doc: DocumentDetail; code: string }) {
         </div>
         );
       })}
+      {canAssist && focus && <FragmentAssistant doc={doc} code={code} focus={focus} overview={overview.data}
+        close={() => setFocus(null)} />}
     </Box>
   );
 }

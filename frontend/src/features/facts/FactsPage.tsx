@@ -43,6 +43,8 @@ import { ReviewTools } from "./ReviewTools";
 import { ContextLinks } from "./ContextLinks";
 import { Comparisons } from "./Comparisons";
 import { useDrafts } from "./facts";
+import { useUser } from "../access/session";
+import { Assistance } from "../assistant/Assistance";
 import styles from "./FactsPage.module.css";
 
 export function FactsPage() {
@@ -69,13 +71,17 @@ function Workspace({ code }: { code: string }) {
     );
   const drafts = useDrafts(code);
   const active = params.get("comparison");
-  const tab = active ? "comparisons" : params.get("view") || "facts";
+  const canAssist = useUser().role !== "admin";
+  const view = params.get("view");
+  const assisting = !active && view === "assistance" && canAssist;
   const setTab = (next: string | null) => setParams(next && next !== "facts" ? { view: next } : {}, { replace: true });
   const [queue, setQueue] = useState<string[]>([]);
   const data = overview.data;
   if (overview.isLoading) return <Loader />;
   if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
   const { facts, documents, pending, failed, last_run, conflicts, courses, comparisons = [] } = data;
+  const tab = assisting ? "assistance" : !facts.length ? "facts" : active ? "comparisons"
+    : view && ["courses", "conflicts", "comparisons"].includes(view) ? view : "facts";
   const byId = new Map(facts.map((f) => [f.id, f]));
   const fact = selected ? byId.get(selected) : undefined;
   const busy = extract.isPending || data.queued;
@@ -85,6 +91,7 @@ function Workspace({ code }: { code: string }) {
   const withModel = model && data.model_available;
   const incomplete = plan.filter((item) => item.failed);
   const changedCatalog = last_run?.report.failed_documents?.some((item) => item.reason === "catalog_changed");
+  const blocked = last_run?.report.failed_documents?.some((item) => item.reason === "privacy");
   const route = data.model_route === "local" ? "Локальный маршрут" : "Шлюз для синтетики";
   const unverified = (ids: string[]) => ids.some((id) => byId.get(id)?.status === "unconfirmed");
   const show = (id: string, ids: string[]) => {
@@ -110,15 +117,16 @@ function Workspace({ code }: { code: string }) {
     <Stack gap="sm" className={styles.workspace}>
       <Group justify="space-between">
         <Stack gap={2}>
-          <Title order={3}>Проверка фактов</Title>
+          <Title order={3}>{assisting ? "Помощник по карте" : "Проверка фактов"}</Title>
           <Text size="sm" c="dimmed">
             {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
             {pending > 0 && " · Ждут обработки: " + pending}
             {failed > 0 && " · Ошибок: " + failed}
-            {!busy && last_run?.status === "done" && " · " + runSummary(last_run.status, last_run.report)}
+            {assisting && " · " + plural(facts.length, "факт", "факта", "фактов")}
+            {!assisting && !busy && last_run?.status === "done" && " · " + runSummary(last_run.status, last_run.report)}
           </Text>
         </Stack>
-        {documents > 0 && (
+        {!assisting && documents > 0 && (
           <Group gap="sm">
             {data.model_available && (
               <Checkbox
@@ -140,7 +148,7 @@ function Workspace({ code }: { code: string }) {
           </Group>
         )}
       </Group>
-      {withModel && (
+      {!assisting && withModel && (
         <Paper withBorder p="sm">
           <Stack gap="xs">
             <Group justify="space-between">
@@ -162,7 +170,7 @@ function Workspace({ code }: { code: string }) {
           </Stack>
         </Paper>
       )}
-      {data.model_available && documents > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
+      {!assisting && data.model_available && documents > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
       {extract.error && <Alert color="red">{extract.error.message}</Alert>}
       {selected && !fact && !review.isPending && !overview.isFetching && (
         <Alert color="orange" withCloseButton onClose={() => setSelected()}>
@@ -175,7 +183,7 @@ function Workspace({ code }: { code: string }) {
           <Text size="sm">Идёт обработка документов. Список обновится автоматически.</Text>
         </Group>
       ) : (
-        last_run &&
+        !assisting && last_run &&
         (last_run.status !== "done" || failed > 0) && (
           <Group gap="xs">
             <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
@@ -185,12 +193,14 @@ function Workspace({ code }: { code: string }) {
               <Text size="sm">
                 {last_run.report.failed_documents?.some((item) => item.reason === "limit") && "Достигнут лимит вызовов. "}
                 Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
-                {changedCatalog
+                {blocked
+                  ? " Передача остановлена. Проверьте обезличивание, в том числе имена и контакты в соседних фразах."
+                  : changedCatalog
                   ? " Словарь изменился. Выберите нужные документы и запустите извлечение с моделью заново."
                   : " Продолжение отправит оставшиеся части с перекрытием."} {route}.
               </Text>
             )}
-            {data.model_failed > 0 && data.model_available && !changedCatalog && (
+            {data.model_failed > 0 && data.model_available && !changedCatalog && !blocked && (
               <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true, document_ids: incomplete.map((item) => item.id) })}>
                 Продолжить разбор моделью
               </Button>
@@ -198,120 +208,126 @@ function Workspace({ code }: { code: string }) {
           </Group>
         )
       )}
-      {!facts.length ? (
-        busy ? null : (
-          <Paper withBorder p="xl">
-            <Stack align="center" gap="xs" ta="center">
-              <Title order={4}>
-                {!documents ? "Нет текстовых документов" : failed ? "Извлечение не завершено" : last_run ? "Факты не найдены" : "Факты ещё не извлечены"}
-              </Title>
-              <Text size="sm" c="dimmed" maw={480}>
-                {!documents
-                  ? "Загрузите текст осмотра, выписки или беседы."
-                  : "После извлечения здесь можно сверить каждый факт с цитатой из документа и сохранить решение врача."}
-              </Text>
-              {!documents && <Button onClick={() => upload.open(code)}>Загрузить файлы</Button>}
-            </Stack>
-          </Paper>
-        )
-      ) : (
-        <Tabs value={tab} onChange={setTab}>
-          <Tabs.List className={styles.views} mb="sm">
-            {[
-              ["facts", "Факты", facts.length],
+      <Tabs value={tab} onChange={setTab}>
+        <Tabs.List className={styles.views} mb="sm">
+          {[
+            ["facts", "Факты", facts.length],
+            ...(facts.length ? [
               ["courses", "Курсы", courses.length],
               ["conflicts", "Противоречия", conflicts.length],
               ["comparisons", "Повторы", comparisons.length],
-            ].map(([value, label, count]) => (
-              <Tabs.Tab key={value} value={String(value)} px={{ base: 6, sm: "md" }} fz={{ base: "xs", sm: "sm" }}>
-                {label}
-                {!!count && " · " + count}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
-          <Tabs.Panel value="facts">
+            ] : []),
+            ...(canAssist ? [["assistance", "Помощник", data.assistant_pending]] : []),
+          ].map(([value, label, count]) => (
+            <Tabs.Tab key={value} value={String(value)} px={{ base: 6, sm: "md" }} fz={{ base: "xs", sm: "sm" }}>
+              {label}
+              {!!count && " · " + count}
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+        <Tabs.Panel value="facts">
+          {!facts.length ? (
+            busy ? null : (
+              <Paper withBorder p="xl">
+                <Stack align="center" gap="xs" ta="center">
+                  <Title order={4}>
+                    {!documents ? "Нет текстовых документов" : failed ? "Извлечение не завершено" : last_run ? "Факты не найдены" : "Факты ещё не извлечены"}
+                  </Title>
+                  <Text size="sm" c="dimmed" maw={480}>
+                    {!documents
+                      ? "Загрузите текст осмотра, выписки или беседы."
+                      : "После извлечения здесь можно сверить каждый факт с цитатой из документа и сохранить решение врача."}
+                  </Text>
+                  {!documents && <Button onClick={() => upload.open(code)}>Загрузить файлы</Button>}
+                </Stack>
+              </Paper>
+            )
+          ) : (
             <Queue code={code} drafts={drafts} facts={facts} show={show} disabled={busy} />
-          </Tabs.Panel>
-          <Tabs.Panel value="comparisons">
-            {active && !comparisons.some((g) => g.id === active) && !overview.isFetching && (
-              <Alert mb="sm" color="orange" withCloseButton onClose={() => setTab("comparisons")}>
-                Состав записей изменился. Проверьте актуальные группы.
-              </Alert>
-            )}
-            {tab === "comparisons" && (
-              <Comparisons
-                code={code}
-                groups={comparisons}
-                byId={byId}
-                show={show}
-                model={data.model_available}
-                busy={busy}
-                active={active}
-                select={(id) => setParams({ comparison: id }, { replace: true })}
-              />
-            )}
-          </Tabs.Panel>
-          <Tabs.Panel value="courses">
-            <Stack gap="xs">
-              {!courses.length && <Text c="dimmed">Курсов препаратов пока нет.</Text>}
-              {courses.map((course, i) => (
-                <Paper withBorder p="sm" key={i}>
-                  <Stack gap={6}>
-                    <Group gap="xs">
-                      <Badge variant="light" color={course.basis === "actual" ? "teal" : "indigo"}>
-                        {course.basis === "actual" ? "Фактический приём" : "Назначение"}
-                      </Badge>
-                      <Text fw={600}>{course.label}</Text>
-                    </Group>
-                    <Text size="sm">
-                      {periodLabel(course, byId)}
-                      {course.dates_estimated && " · Окончание рассчитано по длительности"}
+          )}
+        </Tabs.Panel>
+        <Tabs.Panel value="assistance">
+          {assisting && canAssist && <Assistance code={code} overview={data} busy={busy} show={show} />}
+        </Tabs.Panel>
+        <Tabs.Panel value="comparisons">
+          {active && !comparisons.some((g) => g.id === active) && !overview.isFetching && (
+            <Alert mb="sm" color="orange" withCloseButton onClose={() => setTab("comparisons")}>
+              Состав записей изменился. Проверьте актуальные группы.
+            </Alert>
+          )}
+          {tab === "comparisons" && (
+            <Comparisons
+              code={code}
+              groups={comparisons}
+              byId={byId}
+              show={show}
+              model={data.model_available}
+              busy={busy}
+              active={active}
+              select={(id) => setParams({ comparison: id }, { replace: true })}
+            />
+          )}
+        </Tabs.Panel>
+        <Tabs.Panel value="courses">
+          <Stack gap="xs">
+            {!courses.length && <Text c="dimmed">Курсов препаратов пока нет.</Text>}
+            {courses.map((course, i) => (
+              <Paper withBorder p="sm" key={i}>
+                <Stack gap={6}>
+                  <Group gap="xs">
+                    <Badge variant="light" color={course.basis === "actual" ? "teal" : "indigo"}>
+                      {course.basis === "actual" ? "Фактический приём" : "Назначение"}
+                    </Badge>
+                    <Text fw={600}>{course.label}</Text>
+                  </Group>
+                  <Text size="sm">
+                    {periodLabel(course, byId)}
+                    {course.dates_estimated && " · Окончание рассчитано по длительности"}
+                  </Text>
+                  {unverified(course.fact_ids) && (
+                    <Text size="sm" c="dimmed">
+                      Есть непроверенные сведения
                     </Text>
-                    {unverified(course.fact_ids) && (
-                      <Text size="sm" c="dimmed">
-                        Есть непроверенные сведения
+                  )}
+                  {course.fact_ids.some((id) =>
+                    byId.get(id)?.comparisons?.some((group) => group.decision !== "separate")
+                  ) && (
+                    <Text size="sm" c="orange">
+                      В источниках есть похожие записи. Повтор текста сам по себе не подтверждает непрерывный приём.
+                    </Text>
+                  )}
+                  {course.periods.map((period, index) => (
+                    <div className={styles.period} key={index}>
+                      <Text size="sm" fw={600}>
+                        {period.dose || "Доза неизвестна"}
+                        {period.frequency && " · " + period.frequency}
                       </Text>
-                    )}
-                    {course.fact_ids.some((id) =>
-                      byId.get(id)?.comparisons?.some((group) => group.decision !== "separate")
-                    ) && (
-                      <Text size="sm" c="orange">
-                        В источниках есть похожие записи. Повтор текста сам по себе не подтверждает непрерывный приём.
-                      </Text>
-                    )}
-                    {course.periods.map((period, index) => (
-                      <div className={styles.period} key={index}>
-                        <Text size="sm" fw={600}>
-                          {period.dose || "Доза неизвестна"}
-                          {period.frequency && " · " + period.frequency}
-                        </Text>
-                        {(course.periods.length > 1 || period.start !== course.start || period.end !== course.end) && (
-                          <Text size="sm">{periodLabel(period, byId)}</Text>
-                        )}
-                      </div>
-                    ))}
-                    {course.reason && <Text size="sm">Причина: {course.reason}</Text>}
-                    {links(course.fact_ids)}
-                  </Stack>
-                </Paper>
-              ))}
-            </Stack>
-          </Tabs.Panel>
-          <Tabs.Panel value="conflicts">
-            <Stack gap="xs">
-              {!conflicts.length && <Text c="dimmed">Противоречий не найдено.</Text>}
-              {conflicts.map((conflict, i) => (
-                <Paper withBorder p="sm" key={i}>
-                  <Stack gap={6}>
-                    <Text fw={600}>{conflict.message}</Text>
-                    {links(conflict.fact_ids)}
-                  </Stack>
-                </Paper>
-              ))}
-            </Stack>
-          </Tabs.Panel>
-        </Tabs>
-      )}
+                      {(course.periods.length > 1 || period.start !== course.start || period.end !== course.end) && (
+                        <Text size="sm">{periodLabel(period, byId)}</Text>
+                      )}
+                    </div>
+                  ))}
+                  {course.reason && <Text size="sm">Причина: {course.reason}</Text>}
+                  {links(course.fact_ids)}
+                </Stack>
+              </Paper>
+            ))}
+          </Stack>
+        </Tabs.Panel>
+        <Tabs.Panel value="conflicts">
+          <Stack gap="xs">
+            {!conflicts.length && <Text c="dimmed">Противоречий не найдено.</Text>}
+            {conflicts.map((conflict, i) => (
+              <Paper withBorder p="sm" key={i}>
+                <Stack gap={6}>
+                  <Text fw={600}>{conflict.message}</Text>
+                  {links(conflict.fact_ids)}
+                </Stack>
+              </Paper>
+            ))}
+          </Stack>
+        </Tabs.Panel>
+      </Tabs>
       <Modal
         opened={!!fact}
         onClose={() => !review.isPending && setSelected(undefined)}

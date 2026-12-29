@@ -12,9 +12,11 @@ import {
   IconShieldCheck,
   IconTimeline,
   IconBulb,
+  IconCompass,
 } from "@tabler/icons-react";
 import { useState } from "react";
-import { NavLink, Outlet, useParams } from "react-router-dom";
+import { Link, NavLink, Outlet, useParams } from "react-router-dom";
+import { useUser } from "../features/access/session";
 import { usePatients, validatePatient } from "../api/queries";
 import { dataClassLabel } from "../lib/format";
 import { useIsMobile } from "../lib/useIsMobile";
@@ -35,6 +37,7 @@ export function PatientPage() {
   const { data: patients } = usePatients();
   const patient = patients?.find((p) => p.code === code);
   const mobile = useIsMobile();
+  const canAssist = useUser().role !== "admin";
   const [checking, setChecking] = useState(false);
 
   const base = `/patients/${encodeURIComponent(code)}`;
@@ -72,27 +75,35 @@ export function PatientPage() {
               <Text size="sm" c="dimmed">Имя в опросниках — {patient.aliases.join(", ")}</Text>
             )}
           </Stack>
-          <Menu position="bottom-end" withinPortal>
-            <Menu.Target>
-              {mobile ? (
-                <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={checking}>
-                  <IconDotsVertical size={18} />
-                </ActionIcon>
-              ) : (
-                <Button variant="default" rightSection={<IconChevronDown size={16} />} loading={checking}>
-                  Действия с картой
-                </Button>
-              )}
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item leftSection={<IconShieldCheck size={16} />} onClick={checkShacl}>
-                Проверить целостность
-              </Menu.Item>
-              <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={exportUrl} target="_blank">
-                Выгрузить RDF
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
+          <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+            {canAssist && (
+              <Button component={Link} to={base + "/facts?view=assistance"} variant="light"
+                size={mobile ? "xs" : "sm"} leftSection={<IconCompass size={17} aria-hidden />}>
+                Помощник
+              </Button>
+            )}
+            <Menu position="bottom-end" withinPortal>
+              <Menu.Target>
+                {mobile ? (
+                  <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={checking}>
+                    <IconDotsVertical size={18} />
+                  </ActionIcon>
+                ) : (
+                  <Button variant="default" rightSection={<IconChevronDown size={16} />} loading={checking}>
+                    Действия с картой
+                  </Button>
+                )}
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item leftSection={<IconShieldCheck size={16} />} onClick={checkShacl}>
+                  Проверить целостность
+                </Menu.Item>
+                <Menu.Item leftSection={<IconDownload size={16} />} component="a" href={exportUrl} target="_blank">
+                  Выгрузить RDF
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          </Group>
         </Group>
         <nav className={styles.tabs} aria-label="Разделы карты">
           {TABS.map(item => (

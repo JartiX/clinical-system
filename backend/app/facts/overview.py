@@ -3,6 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..assistant.hints import pending_count
 from ..config import settings
 from ..extraction.windows import windows
 from ..model_gateway import route_for
@@ -76,6 +77,7 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "pending": states.count("pending"),
         "failed": states.count("failed") + states.count("model_failed"),
         "model_failed": states.count("model_failed"),
+        "assistant_pending": pending_count(session, patient) if not verified_only else 0,
         "documents": len(states),
         "model_available": bool(route),
         "model_route": ("local" if route.local else "synthetic") if route else None,

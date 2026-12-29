@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from ..assistant.hints import collect as collect_hints
+from ..assistant.hints import related
 from ..facts.repository import (
     evidence,
     fact_key,
@@ -338,7 +340,7 @@ def _extract_patient(
                     doc.model_cursor = exc.cursor
                     doc.model_catalog = revision if exc.cursor else None
                     report["rejected"] += exc.discarded
-                    merge_proposals(candidates, exc.items)
+                    _merge_checked(session, doc, previous, candidates, exc.items, report)
                 doc.extraction_status = "model_failed"
                 report["model_failed"] += 1
                 report["failed_documents"].append(
@@ -353,7 +355,7 @@ def _extract_patient(
                 doc.model_cursor = 0
                 doc.model_catalog = None
                 report["rejected"] += rejected
-                merge_proposals(candidates, from_model)
+                _merge_checked(session, doc, previous, candidates, from_model, report)
             report["model_parts"] = len(gateway.calls)
         else:
             keep_model.update(fr.id for fr in doc.fragments)
@@ -421,6 +423,16 @@ def _extract_patient(
     run.finished_at = datetime.now(UTC)
     session.flush()
     return report
+
+
+def _merge_checked(session, doc, previous, candidates, items, report):
+    ids = collect_hints(session, doc, items, previous, focused=False)
+    if ids:
+        report["hints"] = report.get("hints", 0) + len(ids)
+    merge_proposals(candidates, [
+        item for item in items
+        if not (prior := related(doc, item, previous)) or prior.confirmation_status == "unconfirmed"
+    ])
 
 
 def refresh(

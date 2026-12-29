@@ -41,6 +41,21 @@ def clinical_report(report: dict) -> dict:
     return {k: v for k, v in report.items() if k not in {"model_calls", "route_revision"}}
 
 
+def clinical_session_active(db: Session, patient: Patient) -> bool:
+    """Долгий запрос не должен вернуть данные после отзыва сеанса или смены прав."""
+    role = db.scalar(
+        select(Account.role)
+        .join(LoginSession)
+        .where(
+            LoginSession.token_hash == db.info["session_digest"],
+            LoginSession.last_activity > func.clock_timestamp() - IDLE,
+            Account.id == db.info["account_id"],
+            Account.active,
+        )
+    )
+    return role == "doctor" or (role == "expert" and patient.data_class == "synthetic")
+
+
 def _clinical_access(request: Request, db: Session, account: Account) -> None:
     if account.role not in {"doctor", "expert"}:
         raise HTTPException(403, "Доступ к картам запрещён")
@@ -111,7 +126,13 @@ def _authorize(request: Request, db: Session, path: str) -> None:
         raise HTTPException(401, "Войдите в систему")
     account, last_activity, now = row
     db.info["idle_seconds_left"] = (last_activity + IDLE - now).total_seconds()
-    db.info.update(account=account, actor=account.login, object_id=account.id)
+    db.info.update(
+        account=account,
+        account_id=account.id,
+        session_digest=digest,
+        actor=account.login,
+        object_id=account.id,
+    )
     if request.headers.get("X-User-Id", str(account.id)) != str(account.id):
         raise HTTPException(401, "Пользователь изменился. Обновите страницу.")
     if path.startswith("/api/admin/"):
@@ -122,9 +143,7 @@ def _authorize(request: Request, db: Session, path: str) -> None:
         _clinical_access(request, db, account)
     if write and path not in {"/api/auth/logout", "/api/auth/password"}:
         # Чтение при фоновом опросе не считается активностью.
-        touched = db.execute(
-            update(LoginSession).where(*valid).values(last_activity=func.now())
-        )
+        touched = db.execute(update(LoginSession).where(*valid).values(last_activity=func.now()))
         if not touched.rowcount:
             raise HTTPException(401, "Сеанс завершён")
 

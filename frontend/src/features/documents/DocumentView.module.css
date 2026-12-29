@@ -37,6 +37,26 @@
   margin-bottom: var(--mantine-spacing-xs);
 }
 
+.assist {
+  min-height: 28px;
+  user-select: none;
+}
+@media (pointer: coarse) {
+  .assist { min-height: 40px; }
+}
+.quote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  max-height: 35vh;
+  overflow-y: auto;
+}
+.quote mark, .fragment mark {
+  color: inherit;
+  background-color: var(--active);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
 .fragment[data-hover] {
   background: var(--mantine-primary-color-light);
   border-left-color: var(--mantine-primary-color-filled);

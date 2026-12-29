@@ -364,7 +364,7 @@ def reconcile(
         retain = fact.confirmation_status != "unconfirmed" and not fact.value.get("derived")
         if fact.value.get("term_candidate") and fact.logical_key in values and not retain:
             return
-        if fact.value.get("term_candidate"):
+        if fact.value.get("term_candidate") or fact.value.get("requested_review"):
             # При повторном извлечении отсутствие предложения не заменяет решение врача.
             retain = True
         for src in fact.sources:

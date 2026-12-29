@@ -1,0 +1,47 @@
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr);
+  gap: var(--mantine-spacing-lg);
+}
+.quote {
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comparison {
+  display: grid;
+  gap: var(--mantine-spacing-lg);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  padding-block: 4px 12px;
+  border-bottom: 1px solid var(--stroke);
+}
+.basis { white-space: normal; overflow-wrap: anywhere; }
+.observation { font-size: var(--mantine-font-size-sm); }
+.observation summary { cursor: pointer; color: var(--accent); }
+.observation[open] summary { font-weight: 550; }
+.observation summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.records {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--mantine-spacing-sm);
+}
+.record {
+  padding: var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-md);
+  background: var(--soft);
+  font-size: var(--mantine-font-size-sm);
+}
+.record dl { margin: 4px 0 0; }
+.record dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid var(--stroke);
+}
+.record dt { color: var(--mantine-color-dimmed); }
+.record dd { margin: 0; white-space: pre-wrap; }
+@media (width < 62em) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: var(--mantine-spacing-sm); }
+}

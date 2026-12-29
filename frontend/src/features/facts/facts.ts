@@ -165,6 +165,7 @@ export interface Overview {
   failed: number;
   model_failed: number;
   model_available: boolean;
+  assistant_pending: number;
   model_route: "local" | "synthetic" | null;
   model_limit: number;
   model_plan: { id: string; title: string; date: string | null; parts: number; processed: number; total: number; failed: boolean }[];
@@ -263,6 +264,7 @@ export function runSummary(status: string, report: Record<string, unknown> | nul
     model_added: "Предложения модели",
     model_refined: "Уточнения",
     model_parts: "Вызовы модели",
+    hints: "Подсказки для проверки",
     model_failed: "Ошибок модели",
   };
   const totals = Object.entries(labels)
@@ -285,6 +287,7 @@ export function useFacts(code: string) {
   const wasQueued = useRef(false);
   useEffect(() => {
     if (wasQueued.current && queued === false) {
+      void client.invalidateQueries({ queryKey: ["patient", code, "assistant"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "history"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "hypotheses"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "facts", "verified"] });

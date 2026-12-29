@@ -17,6 +17,9 @@ const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   suggestion: { label: "поиск гипотез", color: "grape" },
   comparison_review: { label: "сверка записей", color: "blue" },
   context_assist: { label: "связи фрагментов", color: "blue" },
+  fragment_assist: { label: "разбор фрагмента", color: "blue" },
+  fact_assist: { label: "сопоставление фактов", color: "blue" },
+  hint_review: { label: "проверка подсказки", color: "teal" },
   comparison_assist: { label: "анализ контекста", color: "blue" },
   manual_edit: { label: "правка", color: "grape" },
   retract: { label: "отзыв файла", color: "orange" },
@@ -33,6 +36,12 @@ const FIELD_KINDS: Record<string, string> = { doc_type: "document_type", special
 
 function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
   switch (a.kind) {
+    case "fragment_assist":
+    case "fact_assist":
+      return a.status === "failed" ? "Не удалось завершить разбор" :
+        (a.kind === "fragment_assist" ? "Подсказок" : "Вопросов для сверки") + " · " + a.report?.count;
+    case "hint_review":
+      return a.report?.decision === "add" ? "Факт направлен на проверку" : "Подсказка снята";
     case "comparison_review":
       return (comparisonLabels[a.report?.decision as ComparisonDecision] ?? "Сверено") + " · записей " + a.report?.count;
     case "context_assist":

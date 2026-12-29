@@ -67,6 +67,7 @@
   .views::before { display: none; }
   .views :global(.mantine-Tabs-tab) { border: 0; border-radius: 6px; }
   .views :global(.mantine-Tabs-tab)[data-active] { background: var(--active); }
+  .views :global(.mantine-Tabs-tab):last-child:nth-child(odd) { grid-column: 1 / -1; }
   .filters > :first-child { grid-column: 1 / -1; }
   .row { padding: 14px; }
   .decisions > button { flex: 1 1 120px; }

@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from .assistant.hints import move_hints
 from .content import Content
 from .extraction.pipeline import refresh
 from .facts.repository import is_text_fact, lock_patient
@@ -36,8 +37,12 @@ def edit_document(
     owner = session.scalar(select(Document.patient_id).where(Document.id == doc_id))
     if owner:
         lock_patient(session, owner)
-    doc = session.scalar(select(Document).where(Document.id == doc_id)
-                         .execution_options(populate_existing=True).options(selectinload(Document.fragments)))
+    doc = session.scalar(
+        select(Document)
+        .where(Document.id == doc_id)
+        .execution_options(populate_existing=True)
+        .options(selectinload(Document.fragments))
+    )
     if doc is None:
         raise LookupError("документ не найден")
     if not doc.is_current:
@@ -99,9 +104,11 @@ def edit_document(
     session.flush()
 
     # При возврате файла текущая версия может предшествовать последней архивной.
-    last_version = session.scalar(select(func.max(Document.version)).where(
-        Document.patient_id == doc.patient_id, Document.logical_key == doc.logical_key
-    ))
+    last_version = session.scalar(
+        select(func.max(Document.version)).where(
+            Document.patient_id == doc.patient_id, Document.logical_key == doc.logical_key
+        )
+    )
     new = Document(
         id=uuid.uuid4(),
         patient_id=doc.patient_id,
@@ -147,13 +154,18 @@ def edit_document(
     # источники текущих фактов переводятся на фрагменты новой версии, чтобы цитата
     # открывалась в актуальном документе; старая связь остаётся в старой версии факта
     same_context = set(diff) == {"specialty"}
-    _repoint_facts(session, fragment_map, activity, same_context=same_context)
+    moved = _repoint_facts(session, fragment_map, activity, same_context=same_context)
+    if same_context:
+        move_hints(session, doc.id, new.id, moved)
     if new.date_source != "table" and not same_context:
         refresh(session, new.patient_id)
     return new
 
 
-def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun, *, same_context: bool) -> None:
+def _repoint_facts(
+    session: Session, fragment_map: dict, activity: IngestionRun, *, same_context: bool
+) -> dict:
+    moved = {}
     facts = session.scalars(
         select(Fact)
         .join(FactSource, FactSource.fact_id == Fact.id)
@@ -161,11 +173,15 @@ def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun,
         .options(selectinload(Fact.sources))
         .distinct()
     ).all()
-    versions = dict(session.execute(
-        select(Fact.logical_key, func.max(Fact.version))
-        .where(Fact.patient_id == activity.patient_id, Fact.logical_key.in_([f.logical_key for f in facts]))
-        .group_by(Fact.logical_key)
-    ).all())
+    versions = dict(
+        session.execute(
+            select(Fact.logical_key, func.max(Fact.version))
+            .where(
+                Fact.patient_id == activity.patient_id, Fact.logical_key.in_([f.logical_key for f in facts])
+            )
+            .group_by(Fact.logical_key)
+        ).all()
+    )
     for fact in facts:
         if is_text_fact(fact) and not same_context:
             continue
@@ -203,7 +219,9 @@ def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun,
         fact.is_current = False
         session.flush()
         session.add(copy)
+        moved[fact.id] = copy.id
     session.flush()
+    return moved
 
 
 def _iso(d: date | None) -> str | None:
