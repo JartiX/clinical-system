@@ -64,7 +64,7 @@ export function ItemFields({ item, document, change, errors, disabled, children 
         onChange={(event) => change({ text: event.currentTarget.value })} />
       <div className={styles.details}>
         <DetailSection label={item.comment ? "Комментарий к пункту" : "Добавить комментарий"}
-          preview={item.comment || "Если он есть в оригинале"}>
+          preview={item.comment ? "Открыть текст" : "Если он есть в оригинале"}>
           <Textarea label="Комментарий из оригинала" value={item.comment} disabled={disabled}
             autosize minRows={2} maxRows={12} onChange={(event) => change({ comment: event.currentTarget.value })} />
         </DetailSection>

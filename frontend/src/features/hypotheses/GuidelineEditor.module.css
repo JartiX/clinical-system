@@ -266,10 +266,9 @@
 
 .detailValue {
   flex: 1 1 0;
+  min-width: 0;
   color: var(--mantine-color-dimmed);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 
