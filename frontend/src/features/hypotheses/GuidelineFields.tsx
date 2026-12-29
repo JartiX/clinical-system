@@ -2,7 +2,7 @@ import {
   Anchor, Badge, Button, FileInput, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Text, Textarea, TextInput, UnstyledButton,
 } from "@mantine/core";
 import { IconChevronDown, IconExternalLink } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
 import {
@@ -244,6 +244,7 @@ export function ItemReading({ item, label }: { item: GuidelineItem; label?: stri
 
 export function RemovedItems({ items }: { items: GuidelineItem[] }) {
   const [offset, setOffset] = useState(1);
+  const top = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const size = 6;
   const total = Math.ceil(items.length / size);
@@ -252,11 +253,11 @@ export function RemovedItems({ items }: { items: GuidelineItem[] }) {
     <details className={styles.reference} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Исключённые пункты · {items.length}</summary>
       {open && (
-        <Stack gap="sm" mt="xs">
+        <Stack gap="sm" mt="xs" ref={top} tabIndex={-1}>
           {items.slice((page - 1) * size, page * size).map((item) => (
             <Paper withBorder p="sm" key={item.id}><ItemReading item={item} /></Paper>
           ))}
-          {total > 1 && <PageNavigation value={page} total={total} className={styles.pager} onChange={setOffset} />}
+          {total > 1 && <PageNavigation value={page} total={total} className={styles.pager} returnTo={top} onChange={setOffset} />}
         </Stack>
       )}
     </details>

@@ -129,7 +129,8 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   const [offset, setOffset] = useState(1);
   const point = params.get("point");
   const exactEdition = !onSelect ? params.get("edition") : null;
-  const focus = !onSelect && point ? items.find((item) => item.id === point) : undefined;
+  const focus = !onSelect && point ? items.find((item) =>
+    item.id === point && (!exactEdition || item.edition_id === exactEdition)) : undefined;
   const archived = archive || Boolean(focus && !focus.is_current);
   const documents = useMemo(
     () =>
@@ -170,6 +171,7 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   useEffect(() => {
     if (passage.current) passage.current.scrollTop = 0;
     if (!focus) return;
+    if (!exactEdition && !focus.is_current) setArchive(true);
     if (focusedIndex < 0 && !exactEdition) {
       setSearch("");
       setEdition(null);

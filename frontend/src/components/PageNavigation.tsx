@@ -78,7 +78,7 @@ export function PageNavigation({
       <span className={styles.announcement} aria-live="polite" aria-atomic="true">{caption}</span>
       {jump !== null ? (
         <div className={styles.jump} onKeyDown={event => {
-          if (event.key === "Escape" || event.key === "Enter") {
+          if (event.key === "Escape" || (event.key === "Enter" && event.target === numberField.current)) {
             event.preventDefault();
             event.stopPropagation();
             if (event.key === "Escape") choose(current, true);

@@ -43,6 +43,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const [reason, setReason] = useState(seed.reason);
   const [reviewed, setReviewed] = useState(() => new Set(seed.reviewed_ids));
   const [draft, setDraft] = useState(seed.draft);
+  const [copy, setCopy] = useState(false);
   const [savedCopy, setSavedCopy] = useState({ doc, reason, reviewed });
   const editing = seed.kind === "edit";
   const [pointId, setPointId] = useState(() => {
@@ -102,7 +103,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     || restoring && seed.previous === seed.source_edition;
   const stale = Boolean(publicationChanged || wrongEdition);
   const canEdit = !restoring;
-  const dirty = Boolean(seed.kind === "import" && !draft) || (
+  const dirty = copy || Boolean(seed.kind === "import" && !draft) || (
     reason.trim() !== savedCopy.reason.trim() ||
     !restoring && (
       reviewed.size !== savedCopy.reviewed.size || [...reviewed].some(id => !savedCopy.reviewed.has(id)) ||
@@ -138,6 +139,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     mutationFn: saveCurrent,
     onSuccess: ({ id, version, updated_at }) => {
       setDraft({ id, version, updated_at });
+      setCopy(false);
       setSavedCopy({ doc, reason, reviewed });
       setStage("workspace");
       void client.invalidateQueries({ queryKey: draftsKey });
@@ -303,11 +305,24 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     differences.added.has(active.id) || differences.updated.has(active.id)
   ));
   const reviewingAllowed = !active || !errors.items.has(active.id);
-  const draftConflict = save.error instanceof ApiError && save.error.status === 409;
+  const detached = !!draft && [save.error, publish.error].some(error => error instanceof ApiError && error.status === 404);
+  const draftConflict = detached || (save.error instanceof ApiError && save.error.status === 409);
   const publishConflict = publish.error instanceof ApiError && publish.error.status === 409;
+  const canCopy = !!draft && !stale && (draftConflict || publishConflict);
   const cannotPublish = changedSource || pending || stale || publishConflict || draftConflict || errors.any || history.isError ||
     (seed.kind === "import" && Boolean(seed.previous) && !previous.data) || (seed.kind === "edit" && !hasChanges);
   const currentEdition = live ? live.previous : seed.previous;
+
+  function startCopy() {
+    setCopy(true);
+    setDraft(undefined);
+    setStage("save");
+    setConsent(false);
+    setVerified(false);
+    save.reset();
+    publish.reset();
+    void client.invalidateQueries({ queryKey: draftsKey });
+  }
 
   function showFirstError() {
     setStage("workspace");
@@ -376,7 +391,9 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         <Stack gap="sm">
           <Text fw={600}>{doc.title} · {doc.version}</Text>
           {visibleStage === "save" ? (
-            <Text size="sm" c="dimmed">Черновик доступен из раздела «Мои черновики». Он сохраняет правки и отметки сверки.</Text>
+            <Text size="sm" c="dimmed">{copy
+              ? "Правки и отметки сверки сохранятся отдельной копией в разделе «Мои черновики»."
+              : "Черновик доступен из раздела «Мои черновики». Он сохраняет правки и отметки сверки."}</Text>
           ) : (
             <>
               <Text size="sm">
@@ -433,6 +450,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
           {(visibleStage === "save" ? save.error : publish.error) && (
             <Alert color="red">{(visibleStage === "save" ? save.error : publish.error)?.message}</Alert>
           )}
+          {canCopy && <Group><Button size="sm" variant="light" onClick={startCopy}>Создать копию с моими правками</Button></Group>}
           {(draftConflict || publishConflict || stale) &&
             <Button variant="default" size="xs" onClick={() => downloadWorkingCopy(doc)}>Скачать свои правки JSON</Button>}
           <Group gap="xs">
@@ -504,14 +522,15 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
             </Alert>
           )}
           {(stale || draftConflict || publishConflict) && (
-            <Alert color="orange" title={stale ? "Действующая публикация изменилась" : "Черновик изменился"}>
+            <Alert color="orange" title={stale ? "Действующая публикация изменилась" : detached ? "Черновик недоступен" : "Черновик изменился"}>
               <Stack gap="xs">
                 <Text size="sm">
                   {stale
                     ? "Сохраните копию своих правок и начните сверку с действующей редакции. Сохранённые публикации доступны в истории."
-                    : "Черновик мог измениться в другой вкладке. Скачайте свои правки и откройте последнее сохранение из списка черновиков."}
+                    : "В другой вкладке черновик изменили или удалили. Чтобы не потерять свои правки, сохраните их отдельной копией."}
                 </Text>
                 <Group gap="xs">
+                  {canCopy && <Button size="xs" variant="light" onClick={startCopy}>Создать копию с моими правками</Button>}
                   <Button size="xs" variant="default" onClick={() => downloadWorkingCopy(doc)}>Скачать свои правки JSON</Button>
                   {stale && currentEdition && (
                     <Button size="xs" variant="default" onClick={openCurrent}>Начать с действующей редакции</Button>
