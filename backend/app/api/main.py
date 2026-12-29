@@ -39,6 +39,7 @@ from .repetitions import router as repetitions_router
 from .suggestions import router as suggestions_router
 from .terminology import router as terminology_router
 from .terminology_imports import router as terminology_imports_router
+from .terminology_snapshots import router as terminology_snapshots_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
 app = FastAPI(
@@ -66,6 +67,8 @@ async def validation_error(request, exc):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля и роль пользователя"})
     if request.url.path.startswith("/api/terminology"):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля словаря"})
+    if request.url.path.startswith("/api/guidelines/"):
+        return JSONResponse(status_code=422, content={"detail": "Проверьте поля рекомендации, источник и версию."})
     return await request_validation_exception_handler(request, exc)
 
 
@@ -78,6 +81,7 @@ app.include_router(measurement_router)
 app.include_router(repetitions_router)
 app.include_router(suggestions_router)
 app.include_router(terminology_imports_router)
+app.include_router(terminology_snapshots_router)
 app.include_router(terminology_router)
 app.include_router(links_router)
 

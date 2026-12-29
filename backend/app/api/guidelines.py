@@ -1,14 +1,19 @@
 """Эксперт проверяет полный текст перед сменой действующей редакции."""
 
-from typing import Annotated
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from sqlalchemy import select, text
+from sqlalchemy.orm import undefer
 
 from ..auth.access import Database
+from ..hypotheses.editions import basis, document, history
+from ..hypotheses.guideline_exchange import export_csv, parse_csv
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, install, parse_document
-from ..models import GuidelineEdition
+from ..models import GuidelineDraft, GuidelineEdition
 
 router = APIRouter(prefix="/api/guidelines", tags=["Клинические рекомендации"])
 
@@ -18,10 +23,56 @@ def _expert(db):
         raise HTTPException(403, "Обновление доступно только психиатру-эксперту")
 
 
-def _current(db, code: str):
-    return db.scalar(
-        select(GuidelineEdition.id).where(GuidelineEdition.guideline_id == code, GuidelineEdition.is_current)
+def _edition(db: Database, edition_id: str) -> GuidelineEdition:
+    if "\x00" in edition_id or len(edition_id) > 32:
+        raise HTTPException(422, "Проверьте код редакции.")
+    item = db.get(GuidelineEdition, edition_id)
+    if not item:
+        raise HTTPException(404, "Редакция не найдена.")
+    return item
+
+
+def _download(content: bytes, filename: str, media_type="text/csv; charset=utf-8"):
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
+
+
+@router.get("/template.csv")
+def template():
+    return _download(export_csv(), "guideline-template.csv")
+
+
+@router.get("/editions/{edition_id}/export.csv")
+def export_edition(edition_id: str, db: Database):
+    doc = document(_edition(db, edition_id))
+    return _download(export_csv(doc), doc.id + ".csv")
+
+
+@router.get("/editions/{edition_id}/export.json")
+def export_original(edition_id: str, db: Database):
+    doc = document(_edition(db, edition_id), raw=True)
+    return _download(
+        doc.model_dump_json(exclude_none=True, indent=2).encode(), doc.id + ".json", "application/json"
+    )
+
+
+@router.get("/editions/{edition_id}")
+def get_edition(edition_id: str, db: Database):
+    edition = _edition(db, edition_id)
+    return {"edition_id": edition.id, "document": document(edition), **basis(db, edition.guideline_id)}
+
+
+@router.get("/{guideline_id}/history")
+def publication_history(guideline_id: str, db: Database):
+    if not guideline_id.startswith("KR") or not guideline_id[2:].isdigit() or len(guideline_id) > 14:
+        raise HTTPException(422, "Проверьте код рекомендации.")
+    return history(db, guideline_id)
 
 
 @router.post("/preview")
@@ -43,35 +94,225 @@ def preview(
 
             parsed = parse_pdf(data, guideline_code.strip(), title.strip(), version.strip())
             doc = parse_document(Guideline.model_validate(parsed).model_dump_json().encode(), "source.json")
+        elif name.lower().endswith(".csv"):
+            doc = parse_csv(data)
         elif name.lower().endswith(".json"):
             doc = parse_document(data, name)
         else:
-            raise ValueError("Выберите отдельный JSON или PDF клинической рекомендации")
+            raise ValueError("Выберите PDF, JSON или CSV одной клинической рекомендации")
     except ValidationError as exc:
         raise HTTPException(422, "Проверьте код, название и редакцию документа") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return {"document": doc, "previous": _current(db, doc.id)}
+    return {"document": doc, **basis(db, doc.id)}
 
 
-class Import(BaseModel):
+class Basis(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    previous: str | None
+    previous: str | None = Field(max_length=32)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     document: Guideline
+    source_edition: str | None = Field(default=None, max_length=32)
+    reason: str = Field(default="", max_length=500)
+
+
+class Draft(Basis):
+    kind: Literal["edit", "import"]
+    id: UUID | None = None
+    version: int | None = Field(default=None, strict=True, ge=1)
+    original: Guideline
+    reviewed_ids: list[str] = Field(default_factory=list, max_length=10000)
+
+
+class Import(Basis):
     verified: StrictBool
+    kind: Literal["edit", "import", "restore"] = "import"
+    draft_id: UUID | None = None
+    draft_version: int | None = Field(default=None, strict=True, ge=1)
+
+
+class Discard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(strict=True, ge=1)
+
+
+def _check_document(doc: Guideline) -> Guideline:
+    try:
+        return parse_document(doc.model_dump_json(exclude_none=True).encode(), "source.json")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _check_basis(db: Database, body: Draft | Import):
+    current = basis(db, body.document.id)
+    if current != {"previous": body.previous, "revision": body.revision}:
+        raise HTTPException(
+            409, "Публикация изменилась. Сохраните свою копию и сверьте её с действующей редакцией."
+        )
+    if "\x00" in body.reason or not body.reason.strip() and body.reason:
+        raise HTTPException(422, "Проверьте причину изменения.")
+    if body.kind == "import":
+        if body.source_edition is not None:
+            raise HTTPException(422, "Для загрузки файла не выбирайте исходную редакцию.")
+        return
+    if not body.source_edition:
+        raise HTTPException(422, "Выберите исходную редакцию.")
+    source = _edition(db, body.source_edition)
+    editing = body.kind == "edit"
+    if source.guideline_id != body.document.id or editing != (source.id == body.previous):
+        raise HTTPException(409, "Проверьте исходную редакцию рекомендации.")
+    canonical = document(source)
+    if isinstance(body, Draft) and canonical != body.original:
+        raise HTTPException(409, "Исходная копия отличается от опубликованной.")
+    if not editing:
+        if canonical != body.document:
+            raise HTTPException(409, "При восстановлении нельзя менять архивную редакцию.")
+        return
+    if canonical.version != body.document.version:
+        raise HTTPException(422, "Для смены официальной редакции загрузите новый документ.")
+    lookup = {item.id: item for item in canonical.items}
+    for item in body.document.items:
+        old = lookup.get(item.id)
+        if old is None:
+            if item.source_section is not None:
+                raise HTTPException(422, "У нового пункта нет исходного заголовка.")
+            continue
+        original = old.source_section or (old.section if old.section != item.section else None)
+        if item.source_section is not None and item.source_section != original:
+            raise HTTPException(422, "Исходный заголовок пункта нельзя подменять.")
+        item.source_section = original
+
+
+def _draft(db: Database, draft_id: UUID, version: int | None = None) -> GuidelineDraft:
+    query = (
+        select(GuidelineDraft)
+        .options(undefer(GuidelineDraft.payload))
+        .where(GuidelineDraft.id == draft_id, GuidelineDraft.owner_id == db.info["account"].id)
+    )
+    if version is not None:
+        query = query.with_for_update()
+    row = db.scalar(query)
+    if not row:
+        raise HTTPException(404, "Черновик недоступен. Проверьте раздел «Мои черновики».")
+    if version is not None and row.version != version:
+        raise HTTPException(
+            409, "Черновик изменился в другой вкладке. Скачайте свои правки и откройте его заново."
+        )
+    db.info["object_id"] = row.id
+    return row
+
+
+def _draft_view(row: GuidelineDraft) -> dict:
+    return {"id": row.id, "version": row.version, "updated_at": row.updated_at, **row.payload}
+
+
+@router.get("/drafts")
+def drafts(db: Database):
+    _expert(db)
+    return list(
+        db.execute(
+            select(
+                GuidelineDraft.id,
+                GuidelineDraft.version,
+                GuidelineDraft.updated_at,
+                GuidelineDraft.guideline_id,
+                GuidelineDraft.title,
+                GuidelineDraft.kind,
+            )
+            .where(GuidelineDraft.owner_id == db.info["account"].id)
+            .order_by(GuidelineDraft.updated_at.desc(), GuidelineDraft.id)
+        ).mappings()
+    )
+
+
+@router.get("/drafts/{draft_id}")
+def get_draft(draft_id: UUID, db: Database):
+    _expert(db)
+    return _draft_view(_draft(db, draft_id))
+
+
+@router.post("/drafts")
+def save_draft(body: Draft, db: Database):
+    _expert(db)
+    if (body.id is None) != (body.version is None):
+        raise HTTPException(422, "Для изменения черновика укажите его номер и версию.")
+    _check_document(body.document)
+    _check_document(body.original)
+    if body.original.id != body.document.id:
+        raise HTTPException(422, "Код оригинала и правок должен совпадать.")
+    if not set(body.reviewed_ids).issubset({i.id for i in body.document.items}) or len(
+        set(body.reviewed_ids)
+    ) != len(body.reviewed_ids):
+        raise HTTPException(422, "Проверьте номера сверенных пунктов.")
+    db.execute(text("LOCK TABLE guideline_edition IN SHARE MODE"))
+    _check_basis(db, body)
+    payload = body.model_dump(mode="json", exclude={"id", "version"})
+    if body.id:
+        row = _draft(db, body.id, body.version)
+        if any(
+            row.payload.get(k) != payload.get(k)
+            for k in ("kind", "original", "previous", "revision", "source_edition")
+        ):
+            raise HTTPException(409, "Нельзя заменить оригинал или основание черновика.")
+        row.version += 1
+    else:
+        row = GuidelineDraft(
+            id=uuid4(),
+            owner_id=db.info["account"].id,
+            version=1,
+            guideline_id=body.document.id,
+            kind=body.kind,
+        )
+        db.add(row)
+    row.title = body.document.title
+    row.payload = payload
+    row.updated_at = datetime.now(UTC)
+    db.info["object_id"] = row.id
+    db.flush()
+    return _draft_view(row)
+
+
+@router.post("/drafts/{draft_id}/discard", status_code=204)
+def discard_draft(draft_id: UUID, body: Discard, db: Database):
+    _expert(db)
+    db.delete(_draft(db, draft_id, body.version))
 
 
 @router.post("/import")
 def publish(body: Import, db: Database):
     _expert(db)
     if body.verified is not True:
-        raise HTTPException(422, "Сначала сверьте пункты с исходным документом")
+        raise HTTPException(422, "Сначала сверьте пункты с исходным документом.")
+    if (body.draft_id is None) != (body.draft_version is None):
+        raise HTTPException(422, "Проверьте версию черновика.")
+    _check_document(body.document)
+    db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
+    _check_basis(db, body)
+    doc = _check_document(body.document)
+    draft = None
+    if body.draft_id:
+        draft = _draft(db, body.draft_id, body.draft_version)
+        if (
+            draft.guideline_id != doc.id
+            or draft.kind != body.kind
+            or draft.payload["revision"] != body.revision
+            or draft.payload["source_edition"] != body.source_edition
+        ):
+            raise HTTPException(409, "Черновик относится к другой публикации.")
+        if Guideline.model_validate(draft.payload["document"]) != doc:
+            raise HTTPException(
+                409, "Правки отличаются от сохранённой копии. Сохраните черновик перед публикацией."
+            )
+    if body.kind == "restore":
+        doc = document(_edition(db, body.source_edition), raw=True)
+    elif body.previous and doc == document(_edition(db, body.previous)):
+        return {"count": len(doc.items), "changed": False}
+    if (body.previous or "kind" in body.model_fields_set or body.reason) and len(body.reason.strip()) < 3:
+        raise HTTPException(422, "Укажите причину публикации.")
+    if draft:
+        db.delete(draft)
     try:
-        doc = parse_document(body.document.model_dump_json().encode(), "source.json")
-        db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
-        if _current(db, doc.id) != body.previous:
-            raise HTTPException(409, "Редакция уже изменилась. Откройте файл заново и проверьте его.")
-        count = install(db, [doc])
+        count = install(db, [doc], kind=body.kind, reason=body.reason.strip() or None)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return {"count": count, "changed": body.previous != _current(db, doc.id)}
+    return {"count": count, "changed": body.previous != basis(db, doc.id)["previous"]}

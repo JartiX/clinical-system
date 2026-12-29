@@ -231,9 +231,14 @@ def _same(item, other):
 class Planner:
     """Сначала сверяем понятия, затем синонимы, в том числе стоящие выше цели."""
 
-    def __init__(self, rows):
-        self.catalog = catalog_terms(rows)
+    def __init__(self, rows, edits=()):
+        self.catalog = catalog_terms(rows, edits)
         self.active = {_pair(t.fact_type, t.label): t for t in self.catalog}
+        self.base_codes = {}
+        for term in self.catalog:
+            if term.original_label is not None:
+                self.active.setdefault(_pair(term.fact_type, term.original_label), term)
+                self.base_codes[_pair(term.fact_type, term.code)] = term
         self.targets = {
             _pair(r.fact_type, r.label): r.id for r in rows if r.status == "approved" and not r.alias
         }
@@ -276,6 +281,15 @@ class Planner:
         if item.fact_type == "diagnosis" and item.code:
             item.code = _code(item.fact_type, item.code)
         target = self.active.get(key)
+        base = self.base_codes.get(_pair(item.fact_type, item.code)) if item.code else None
+        if base is not None and base is not target:
+            line.mark(
+                "conflict",
+                f"Код {base.code} закреплён за исходным понятием «{base.label}». "
+                "Укажите его действующее или исходное название. "
+                "Чтобы применить формулировку из файла, эксперт должен сначала утвердить её в словаре.",
+            )
+            return
         if target:
             if item.code and term_key(item.code) != term_key(target.code or ""):
                 line.mark("conflict", "У понятия в словаре другой код.")

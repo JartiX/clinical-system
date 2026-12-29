@@ -79,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
             from .hypotheses.import_guidelines import seed_guidelines
 
             imported = seed_guidelines(session, settings.content_dir / "guidelines")
+            from .terminology.service import _rows
+            from .terminology_snapshots import save_snapshot
+
+            save_snapshot(session, _rows(session, write=True), "baseline", None)
             session.commit()
             print("Загружено новых пунктов рекомендаций:", imported)
             print("Справочник:", json.dumps(result, ensure_ascii=False))

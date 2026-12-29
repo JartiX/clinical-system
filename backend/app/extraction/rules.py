@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
-from .catalog import Term, term_key
+from .catalog import Term
 from .catalog import terms as _terms
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
 from .language import (
@@ -166,12 +166,25 @@ def normalize_candidate(fact_type: str, label: str, code: str | None = None) -> 
     return None, label.strip()
 
 
+def _needs_review(hit: Match, clause: str) -> bool:
+    term = hit.term
+    if term.extension:
+        return True
+    if not term.original_pattern:
+        return False
+    matched = term.original_pattern.match(clause, hit.start)
+    return not matched or matched.end() != hit.end
+
+
 def _matches(clause: str) -> list[Match]:
-    matches = [
-        Match(term, match.start(), match.end())
-        for term in _terms()
-        for match in term.pattern.finditer(clause)
-    ]
+    matches = []
+    for term in _terms():
+        # Короткий синоним в объединённом шаблоне не должен укорачивать исходное
+        # название, например отделять название анализа от его числового значения.
+        spans = {(m.start(), m.end()) for m in term.pattern.finditer(clause)}
+        if term.original_pattern:
+            spans.update((m.start(), m.end()) for m in term.original_pattern.finditer(clause))
+        matches.extend(Match(term, start, end) for start, end in sorted(spans, key=lambda s: (s[0], -s[1])))
     for match in _ICD.finditer(clause):
         code = _icd_code(match[0])
         term = _code_term("diagnosis", code) or _code_term("diagnosis", code.split(".")[0])
@@ -193,12 +206,7 @@ def _matches(clause: str) -> list[Match]:
                         "diagnosis",
                         code,
                         related.term.label,
-                        extension=related.term.extension
-                        or bool(
-                            related.term.aliases
-                            and term_key(clause[related.start : related.end])
-                            in {term_key(a) for a in related.term.aliases}
-                        ),
+                        extension=_needs_review(related, clause),
                     ),
                     min(related.start, match.start()),
                     max(related.end, match.end()),
@@ -217,7 +225,16 @@ def _matches(clause: str) -> list[Match]:
                     match.end(),
                 )
             )
-    candidates = sorted(matches, key=lambda hit: (-(hit.end - hit.start), hit.start))
+    # Даже уже опубликованное пополнение другого типа не вытесняет штатное
+    # упоминание с контекстом, например название препарата перед дозой.
+    original = [hit for hit in matches if not _needs_review(hit, clause)]
+    candidates = sorted(
+        (hit for hit in matches if not _needs_review(hit, clause) or not any(
+            base.term.fact_type != hit.term.fact_type and base.start < hit.end and hit.start < base.end
+            for base in original
+        )),
+        key=lambda hit: (-(hit.end - hit.start), hit.start),
+    )
     selected = []
     for hit in candidates:
         if not any(other.start < hit.end and hit.start < other.end for other in selected):
@@ -615,9 +632,7 @@ def _read_clause(
             pending = any(item.intent == "prescription" for item in actions)
             fields["intent"] = "prescription" if pending else "actual"
         literal = clause[hit.start : hit.end]
-        if literal and (
-            term.extension or (term.aliases and term_key(literal) in {term_key(a) for a in term.aliases})
-        ):
+        if literal and _needs_review(hit, clause):
             fields.update(
                 review_reason="meaning",
                 dictionary_match=True,

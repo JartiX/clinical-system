@@ -55,11 +55,15 @@ export function csvForm(file: File, edits: CsvEdits) {
 export async function downloadCsv(kind: "export" | "template" | "parts", admin = false) {
   const base = admin ? "/api/admin/terminology" : terminologyUrl;
   const path = kind === "parts" ? "export.zip" : kind + ".csv";
-  const blob = await http.getBlob(base + "/" + path);
+  return downloadFile(base + "/" + path, kind === "parts" ? "terminology.zip" : kind === "template" ? "terminology-template.csv" : "terminology.csv");
+}
+
+export async function downloadFile(path: string, filename: string) {
+  const blob = await http.getBlob(path);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = kind === "parts" ? "terminology.zip" : kind === "template" ? "terminology-template.csv" : "terminology.csv";
+  link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

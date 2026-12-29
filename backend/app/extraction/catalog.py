@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import re
+import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import TerminologyProposal
+from ..models import TerminologyBaseEdit, TerminologyProposal
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,10 @@ class Term:
     aliases: tuple[str, ...] = ()
     extension: bool = False
     unit_requires_match: bool = False
+    base_id: uuid.UUID | None = None
+    original_label: str | None = None
+    original_pattern: re.Pattern | None = None
+    version: int | None = None
 
 
 @lru_cache
@@ -45,6 +50,11 @@ def base_terms() -> list[Term]:
                 re.compile(rf"\s*(?:{row['unit_pattern']})(?!\w)") if row["unit_pattern"] else None,
                 row["unit"] or None,
                 row["calculation"].strip() or None,
+                base_id=uuid.uuid5(
+                    uuid.NAMESPACE_URL, f"clinical-system/base/{row['fact_type']}/{row['code']}"
+                ),
+                original_label=row["label"],
+                version=1,
             )
             for row in rows
         ]
@@ -65,9 +75,39 @@ def _literal_unit(unit: str | None) -> re.Pattern | None:
     return re.compile(rf"\s*{pattern}(?![\w/²³^]|\s*[/^])", re.IGNORECASE)
 
 
-def catalog_terms(entries: Iterable[TerminologyProposal]) -> list[Term]:
+def base_edits(session: Session) -> list[TerminologyBaseEdit]:
+    return list(session.scalars(select(TerminologyBaseEdit)))
+
+
+def _with_phrases(pattern: re.Pattern, labels: Iterable[str]) -> re.Pattern:
+    literals = {term_key(label) for label in labels}
+    alternatives = [
+        rf"(?<!\w){_literal(phrase)}(?!\w)"
+        for phrase in sorted(literals, key=lambda value: (-len(value), value))
+        if not pattern.fullmatch(phrase)
+    ]
+    if not alternatives:
+        return pattern
+    return re.compile("|".join((*alternatives, pattern.pattern)), pattern.flags)
+
+
+def catalog_terms(
+    entries: Iterable[TerminologyProposal], edits: Iterable[TerminologyBaseEdit] = ()
+) -> list[Term]:
     """Объединить исходный каталог и действующие решения эксперта."""
-    catalog = {(term.fact_type, term.code, term.label): term for term in base_terms()}
+    updated = {edit.id: edit for edit in edits}
+    catalog = {}
+    bases = {}
+    labels = {}
+    for term in base_terms():
+        edit = updated.get(term.base_id)
+        key = term.fact_type, term.code, edit.label if edit else term.label
+        if edit:
+            if edit.label != term.label:
+                labels[key] = (term.label, edit.label)
+            term = replace(term, label=edit.label, version=edit.version, original_pattern=term.pattern)
+        catalog[key] = term
+        bases[term.fact_type, term.code] = key
     targets = {}
     aliases = defaultdict(list)
     for entry in entries:
@@ -75,6 +115,9 @@ def catalog_terms(entries: Iterable[TerminologyProposal]) -> list[Term]:
             continue
         key = (entry.fact_type, entry.code, entry.label)
         if entry.alias is not None:
+            if entry.target_id is None:
+                # У базового понятия нет строки-предложения. Его идентичность задают тип и код.
+                key = bases.get((entry.fact_type, entry.code), key)
             aliases[key].append((entry.target_id, entry.alias))
             continue
         targets[key] = entry.id
@@ -89,20 +132,16 @@ def catalog_terms(entries: Iterable[TerminologyProposal]) -> list[Term]:
             unit_requires_match=entry.fact_type == "measurement",
         )
     # Синоним сохраняет атрибуты понятия и перестаёт действовать вместе с ним.
-    for key, candidates in aliases.items():
-        term = catalog.get(key)
-        if term is None:
-            continue
+    for key, term in catalog.items():
         phrases = tuple(
-            sorted((alias for target, alias in candidates if target == targets.get(key)), key=term_key)
+            sorted(
+                (alias for target, alias in aliases.get(key, ()) if target == targets.get(key)),
+                key=term_key,
+            )
         )
-        if phrases:
-            alternatives = "|".join(
-                rf"(?<!\w){_literal(phrase)}(?!\w)" for phrase in sorted(phrases, key=len, reverse=True)
-            )
-            catalog[key] = replace(
-                term, pattern=re.compile(rf"(?:{alternatives}|{term.pattern.pattern})"), aliases=phrases
-            )
+        if phrases or key in labels:
+            pattern = _with_phrases(term.pattern, (*labels.get(key, ()), *phrases))
+            catalog[key] = replace(term, pattern=pattern, original_pattern=term.pattern, aliases=phrases)
     return list(catalog.values())
 
 
@@ -135,7 +174,7 @@ def terms() -> list[Term]:
 def active_catalog(session: Session) -> Iterator[None]:
     """Зафиксировать каталог для одной операции извлечения или сверки."""
     entries = session.scalars(select(TerminologyProposal).where(TerminologyProposal.status == "approved"))
-    token = _active_terms.set(catalog_terms(entries))
+    token = _active_terms.set(catalog_terms(entries, base_edits(session)))
     try:
         yield
     finally:

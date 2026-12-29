@@ -39,6 +39,15 @@ def term_name(value: str) -> str:
         or re.search(r"\d{4}", value)
     ):
         raise ValueError("Укажите короткий клинический термин без цитат и данных пациента")
+    # Словарь доступен и в других картах. Сюда нельзя перенести ФИО ни вручную,
+    # ни через CSV или предложение модели.
+    from ..model_gateway import GatewayError
+    from ..model_privacy import require_safe_text
+
+    try:
+        require_safe_text(value)
+    except GatewayError:
+        raise ValueError("Проверьте формулировку. Возможны личные сведения.") from None
     return " ".join(value.split())
 
 

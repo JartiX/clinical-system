@@ -1,58 +1,45 @@
 """Проверка оснований и история правок гипотез."""
 
-import csv
 from datetime import UTC, datetime
-from functools import lru_cache
-from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
-from ..config import settings
 from ..facts.repository import load_facts, lock_patient
 from ..models import (
     Fact,
     FactSource,
     Fragment,
     GuidelineEdition,
+    GuidelinePublication,
     HypothesisRevision,
     IngestionRun,
     Patient,
 )
+from .editions import display_items
 
 
 class Conflict(ValueError):
     """Данные карты изменились с момента редактирования."""
 
 
-@lru_cache(maxsize=1)
-def _section_titles(path: Path) -> dict[tuple[str, str, str], str]:
-    """Точечная корректура распознанных заголовков без изменения редакции и цитат."""
-    if not path.is_file():
-        return {}
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        return {
-            (row["edition"], row["section_no"], row["source"]): row["title"]
-            for row in csv.DictReader(stream)
-        }
-
-
 def guidelines(db: Session, q: str = "", include_archived: bool = False) -> list[dict]:
-    query = select(GuidelineEdition).order_by(GuidelineEdition.is_current.desc(), GuidelineEdition.id)
+    publication = (
+        select(GuidelinePublication.id)
+        .where(GuidelinePublication.edition_id == GuidelineEdition.id)
+        .order_by(GuidelinePublication.number.desc()).limit(1).scalar_subquery()
+    )
+    query = select(GuidelineEdition, publication).order_by(GuidelineEdition.is_current.desc(), GuidelineEdition.id)
     if not include_archived:
         query = query.where(GuidelineEdition.is_current)
     search = q.strip().casefold()
-    titles = _section_titles(settings.content_dir / "guideline_section_titles.csv")
     result = []
-    for edition in db.scalars(query):
-        for item in edition.items:
-            row = {**item, "is_current": edition.is_current}
-            title = titles.get((edition.id, item["section_no"], item["section"]))
-            if title:
-                row.update(source_section=item["section"], section=title)
-            if not search or search in " ".join(map(str, row.values())).casefold():
-                result.append(row)
+    for edition, publication_id in db.execute(query):
+        for item in display_items(edition):
+            if not search or search in " ".join(map(str, item.values())).casefold():
+                result.append({**item, "is_current": edition.is_current, "edition_id":edition.id,
+                               "publication_id": str(publication_id) if publication_id else None})
     return result
 
 

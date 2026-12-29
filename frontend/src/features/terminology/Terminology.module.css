@@ -127,6 +127,11 @@
 }
 
 @media (width < 48em) {
+  .tabs :global(.mantine-Tabs-tab) {
+    padding-inline: 6px;
+    font-size: .8125rem;
+  }
+
   .filters {
     grid-template-columns: minmax(0, 1fr);
   }

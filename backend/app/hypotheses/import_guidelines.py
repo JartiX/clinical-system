@@ -1,19 +1,22 @@
 """Загрузка редакций КР из файла JSON или подкаталога kb архива ZIP."""
 
 import argparse
+import csv
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import SessionLocal
-from ..models import GuidelineEdition
+from ..models import GuidelineEdition, GuidelinePublication
 
 MAX_BYTES = 16 * 1024 * 1024
 NonEmpty = Annotated[str, Field(pattern=r"\S")]
@@ -25,6 +28,7 @@ class Item(BaseModel):
     continues: str | None = None
     section_no: NonEmpty
     section: NonEmpty
+    source_section: NonEmpty | None = None
     page: int = Field(gt=0)
     uur: Literal["A", "B", "C", "А", "В", "С"]
     udd: int = Field(ge=1, le=5)
@@ -47,7 +51,7 @@ def parse_document(raw: bytes, filename: str) -> Guideline:
         raise ValueError("Ожидается файл КР размером до 16 МиБ")
     try:
         doc = Guideline.model_validate_json(raw)
-    except ValidationError:
+    except (ValidationError, UnicodeError):
         raise ValueError("Проверьте поля и формат КР") from None
     code = re.match(r"KR[0-9]+", filename)
     if filename.startswith("KR") and (not code or code[0] != doc.id):
@@ -67,6 +71,11 @@ def parse_document(raw: bytes, filename: str) -> Guideline:
 
 
 def read_guidelines(path: Path) -> list[Guideline]:
+    if path.suffix.lower() == ".csv":
+        from .guideline_exchange import parse_csv
+
+        with path.open("rb") as stream:
+            return [parse_csv(stream.read(MAX_BYTES + 1))]
     if path.suffix.lower() == ".json":
         with path.open("rb") as stream:
             return [parse_document(stream.read(MAX_BYTES + 1), path.name)]
@@ -92,17 +101,44 @@ def import_guidelines(db: Session, path: Path) -> int:
 
 def seed_guidelines(db: Session, directory: Path) -> int:
     """Заполнить пустую библиотеку, не откатывая редакции, обновлённые экспертами."""
+    db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
+    for existing in db.scalars(select(GuidelineEdition).where(GuidelineEdition.display_titles.is_(None))):
+        existing.display_titles = initial_titles(existing)
+    db.flush()
     incoming = [doc for path in sorted(directory.glob("KR*.json")) for doc in read_guidelines(path)]
     if not incoming:
         return 0
     if len({doc.id for doc in incoming}) != len(incoming):
         raise ValueError("Для начальной загрузки оставьте одну редакцию каждой рекомендации")
-    db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
     known = set(db.scalars(select(GuidelineEdition.guideline_id)))
-    return install(db, [doc for doc in incoming if doc.id not in known])
+    return install(db, [doc for doc in incoming if doc.id not in known], kind="initial")
 
 
-def install(db: Session, docs: list[Guideline]) -> int:
+def initial_titles(edition: GuidelineEdition) -> dict[str, str]:
+    """Первоначальные исправления заголовков применяются к точному исходнику один раз."""
+    path = settings.content_dir / "guideline_section_titles.csv"
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = csv.DictReader(stream)
+        if set(rows.fieldnames or ()) != {"edition", "section_no", "source", "title"}:
+            raise ValueError("Проверьте заголовок таблицы исходных исправлений.")
+        titles = {}
+        for row in rows:
+            if row["edition"] != edition.id:
+                continue
+            key = row["section_no"], row["source"]
+            if key in titles or not row["title"] or not row["title"].strip():
+                raise ValueError("Повторный или пустой заголовок в таблице исходных исправлений.")
+            titles[key] = row["title"]
+    return {
+        item.get("item_id", item["id"]): titles[(item["section_no"], item["section"])]
+        for item in edition.items
+        if (item["section_no"], item["section"]) in titles
+    }
+
+
+def install(db: Session, docs: list[Guideline], *, kind="import", reason: str | None = None) -> int:
     # Смена редакции атомарна для всего архива. Ранее выданные ссылки остаются проверяемыми.
     db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
     for doc in docs:
@@ -133,7 +169,20 @@ def install(db: Session, docs: list[Guideline]) -> int:
         if edition:
             edition.is_current = True
         else:
-            db.add(GuidelineEdition(id=key, guideline_id=doc.id, items=items, is_current=True))
+            edition = GuidelineEdition(id=key, guideline_id=doc.id, items=items, is_current=True)
+            edition.display_titles = initial_titles(edition)
+            db.add(edition)
+        db.flush()
+        number = db.scalar(
+            select(func.max(GuidelinePublication.number)).where(GuidelinePublication.guideline_id == doc.id)
+        )
+        publication = GuidelinePublication(
+            guideline_id=doc.id, edition_id=key, number=(number or 0) + 1, kind=kind,
+            author=db.info.get("actor"), reason=reason, created_at=datetime.now(UTC)
+        )
+        db.add(publication)
+        db.flush()
+        db.info["object_id"] = publication.id
     db.flush()
     return sum(len(doc.items) for doc in docs)
 

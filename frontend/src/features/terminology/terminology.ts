@@ -21,6 +21,10 @@ export type ProposalStatus = keyof typeof statuses;
 export type DecisionStatus = Exclude<ProposalStatus, "pending">;
 
 export type Concept = {
+  base_id: string | null;
+  original_label: string | null;
+  version: number;
+  calculation: string | null;
   extension: boolean;
   fact_type: string;
   code: string | null;
@@ -68,7 +72,7 @@ export function refreshTerminology(client: QueryClient) {
 
 export function conceptMatches(concept: Concept, search: string) {
   const text = nameKey([
-    concept.label, concept.code, concept.unit, ...(concept.aliases ?? []),
+    concept.label, concept.original_label, concept.code, concept.unit, ...(concept.aliases ?? []),
   ].join(" "));
   return search.split(/\s+/).every(word => text.includes(word));
 }

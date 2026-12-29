@@ -7,9 +7,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth.access import Database
-from ..extraction.catalog import catalog_terms, term_key
+from ..extraction.catalog import base_edits, catalog_terms, term_key
 from ..extraction.term_text import term_name
 from ..models import TerminologyProposal
+from ..terminology import base
 from ..terminology.service import (
     Availability,
     Decision,
@@ -43,8 +44,12 @@ def terminology(db: Database) -> dict:
                 "unit": term.unit,
                 "aliases": term.aliases,
                 "extension": term.extension,
+                "base_id": term.base_id,
+                "original_label": term.original_label,
+                "version": term.version,
+                "calculation": term.calculation,
             }
-            for term in catalog_terms(rows)
+            for term in catalog_terms(rows, base_edits(db))
         ],
         "proposals": [_view(row) for row in rows],
     }
@@ -58,7 +63,7 @@ def propose(body: Proposal, db: Database) -> dict:
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     rows = _rows(db, write=True)
-    catalog = catalog_terms(rows)
+    catalog = catalog_terms(rows, base_edits(db))
     entry = TerminologyProposal(
         fact_type=body.fact_type, label=label, alias=alias, created_by=db.info["actor"]
     )
@@ -75,8 +80,25 @@ def propose(body: Proposal, db: Database) -> dict:
     return _view(entry)
 
 
+@router.get("/base/{base_id}/versions")
+def base_versions(base_id: uuid.UUID, db: Database):
+    return base.history(db, base_id)
+
+
+@router.post("/base/{base_id}/preview")
+def preview_base(base_id: uuid.UUID, body: base.BaseChange, db: Database):
+    return base.preview(db, base_id, body)
+
+
+@router.post("/base/{base_id}/edit")
+def edit_base(base_id: uuid.UUID, body: base.BaseEdit, db: Database):
+    return base.apply(db, base_id, body)
+
+
 @router.post("/{entry_id}/decision")
 def decide(entry_id: uuid.UUID, body: Decision, db: Database) -> dict:
+    from ..terminology_snapshots import save_snapshot
+
     expert(db)
     db.info["object_id"] = entry_id
     rows = _rows(db, write=True)
@@ -96,13 +118,18 @@ def decide(entry_id: uuid.UUID, body: Decision, db: Database) -> dict:
         ):
             raise HTTPException(409, "Сначала отклоните или отзовите синонимы из других источников.")
         load_versions(db, [entry, *linked])
+        save_snapshot(db, rows, "baseline", None)
         for row in [entry, *linked]:
             change_status(db, row, "revoked" if row.status == "approved" else "rejected", now)
     else:
         check_version(entry, body.version)
         codes = {entry.id: body.code} if body.code is not None else {}
+        if body.status == "approved":
+            save_snapshot(db, rows, "baseline", None)
         moderate(db, rows, [entry], body.status, codes)
     db.flush()
+    if body.status in {"approved", "revoked"}:
+        save_snapshot(db, rows, "approve" if body.status == "approved" else "revoke", entry_id)
     return _view(entry)
 
 
@@ -125,6 +152,8 @@ def versions(entry_id: uuid.UUID, db: Database):
 
 @router.post("/{entry_id}/edit")
 def edit(entry_id: uuid.UUID, body: Edit, db: Database):
+    from ..terminology_snapshots import save_snapshot
+
     rows = _rows(db, write=True)
     entry = find_entry(rows, entry_id)
     db.info["object_id"] = entry_id
@@ -157,6 +186,8 @@ def edit(entry_id: uuid.UUID, body: Edit, db: Database):
     now = datetime.now(UTC)
     linked_rows = [r for r in rows if r.target_id == entry_id and r.status in {"pending", "approved"}]
     load_versions(db, [entry, *linked_rows])
+    if entry.status == "approved":
+        save_snapshot(db, rows, "baseline", None)
     record_version(db, entry, now)
     entry.edited_by = db.info["actor"]
     if entry.alias:
@@ -165,7 +196,7 @@ def edit(entry_id: uuid.UUID, body: Edit, db: Database):
         entry.label, entry.code, entry.unit = phrase, code, unit
     # При переименовании сверяемся с остальными понятиями, включая их синонимы.
     others = [r for r in rows if r.id != entry_id]
-    Availability(others, catalog_terms(others)).check(entry)
+    Availability(others, catalog_terms(others, base_edits(db))).check(entry)
     if not entry.alias:
         for linked in linked_rows:
             if term_key(linked.alias) == term_key(phrase):
@@ -173,4 +204,6 @@ def edit(entry_id: uuid.UUID, body: Edit, db: Database):
             record_version(db, linked, now)
             linked.label, linked.code, linked.unit = phrase, code, unit
     db.flush()
+    if entry.status == "approved":
+        save_snapshot(db, rows, "edit", entry_id)
     return _view(entry)

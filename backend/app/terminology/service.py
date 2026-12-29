@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import undefer
 
 from ..auth.access import Database
-from ..extraction.catalog import Term, catalog_terms, term_key
+from ..extraction.catalog import Term, base_edits, catalog_terms, term_key
 from ..extraction.measurements import normalized_unit
 from ..extraction.term_text import valid_unit
 from ..models import AuditEvent, TerminologyProposal
@@ -112,12 +112,13 @@ def _alias_target(
     body: Proposal, label: str, rows: list[TerminologyProposal], catalog: list[Term]
 ) -> tuple[Term, uuid.UUID | None]:
     code = _code(body.fact_type, body.code) if body.fact_type == "diagnosis" else body.code
-    key = body.fact_type, term_key(code or ""), term_key(label)
+    type_code, name = (body.fact_type, term_key(code or "")), term_key(label)
     target = next(
         (
             term
             for term in catalog
-            if (term.fact_type, term_key(term.code or ""), term_key(term.label)) == key
+            if (term.fact_type, term_key(term.code or "")) == type_code
+            and name in {term_key(term.label), term_key(term.original_label or "")}
         ),
         None,
     )
@@ -151,12 +152,14 @@ class Availability:
 
     def __init__(self, rows, catalog):
         self.catalog = catalog
-        self.names = {term_key(term.label) for term in catalog}
+        self.names = {term_key(name) for term in catalog for name in (term.label, term.original_label) if name}
         self.codes = {(term.fact_type, term_key(term.code)) for term in catalog if term.code}
         # Обратная проверка не даёт короткому новому термину перекрыть ранее принятую длинную фразу.
         self.contains = defaultdict(set)
         for term in catalog:
-            for name in (term.label, *term.aliases):
+            for name in (term.label, term.original_label, *term.aliases):
+                if not name:
+                    continue
                 for part in phrase_parts(term_key(name)):
                     self.contains[part].add(term.fact_type)
         self.pending_names = {}
@@ -180,7 +183,12 @@ class Availability:
             or self.contains.get(phrase, set()) - {entry.fact_type}
             or any(
                 term.pattern.fullmatch(phrase)
-                or (term.fact_type != entry.fact_type and term.pattern.search(phrase))
+                or (term.fact_type != entry.fact_type and (
+                    term.pattern.search(phrase)
+                    # Часть шаблонов срабатывает только перед числом. Проверяем
+                    # также положение перед значением, не принимая само число за термин.
+                    or ((match := term.pattern.search(phrase + " 1")) and match.end() <= len(phrase))
+                ))
                 for term in self.catalog
             )
         ):
@@ -292,7 +300,8 @@ def moderate(db, rows, selected, status, codes):
         for entry in selected:
             change_status(db, entry, status, now)
         return
-    catalog = catalog_terms(rows)
+    edits = base_edits(db)
+    catalog = catalog_terms(rows, edits)
     check = Availability(rows, catalog)
     if any(check_overlaps({term_key(e.alias or e.label): e for e in selected})):
         raise HTTPException(409, "Выбранные формулировки перекрывают разные типы понятий. Проверьте строки.")
@@ -318,7 +327,7 @@ def moderate(db, rows, selected, status, codes):
         _record_decision(db, entry, status, now)
     aliases = [e for e in selected if e.alias]
     if aliases:
-        catalog = catalog_terms(rows)
+        catalog = catalog_terms(rows, edits)
         check = Availability(rows, catalog)
         targets = {(t.fact_type, t.code, t.label): t.unit for t in catalog}
         ids = {(r.fact_type, r.code, r.label): r.id for r in rows if r.status == "approved" and not r.alias}

@@ -32,6 +32,8 @@ export type Hypothesis = Revision & {
 export type Guideline = {
   id: string;
   guideline_id: string;
+  edition_id: string;
+  publication_id?: string;
   item_id: string;
   title: string;
   version: string;
@@ -40,6 +42,7 @@ export type Guideline = {
   section: string;
   source_section?: string;
   page: number;
+  pages: number;
   uur: string;
   udd: number;
   text: string;

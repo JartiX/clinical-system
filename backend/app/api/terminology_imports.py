@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from ..auth.access import Database
-from ..extraction.catalog import catalog_terms
+from ..extraction.catalog import base_edits, catalog_terms
 from ..models import TerminologyImport, TerminologyProposal
 from ..terminology.exchange import (
     LIMIT,
@@ -65,14 +65,14 @@ def template():
 @router.get("/api/admin/terminology/export.csv")
 @router.get(BASE + "/export.csv")
 def export(db: Database):
-    return _download(export_csv(catalog_terms(_rows(db))), "terminology")
+    return _download(export_csv(catalog_terms(_rows(db), base_edits(db))), "terminology")
 
 
 @router.get("/api/admin/terminology/export.zip")
 @router.get(BASE + "/export.zip")
 def parts(db: Database):
     return Response(
-        export_parts(catalog_terms(_rows(db))),
+        export_parts(catalog_terms(_rows(db), base_edits(db))),
         media_type="application/zip",
         headers={
             "Content-Disposition": 'attachment; filename="terminology.zip"',
@@ -84,7 +84,7 @@ def parts(db: Database):
 @router.get("/api/admin/terminology")
 def summary(db: Database):
     rows = _rows(db)
-    catalog = catalog_terms(rows)
+    catalog = catalog_terms(rows, base_edits(db))
     return {
         "terms": len(catalog),
         "aliases": sum(len(t.aliases) for t in catalog),
@@ -158,7 +158,7 @@ def _plan(db, file, edits, token=None):
         if prior:
             db.info["object_id"] = prior.id
             return _summary(prior, [r for r in rows if r.import_id == prior.id])
-    planner = Planner(rows)
+    planner = Planner(rows, base_edits(db))
     planner.prepare(parsed)
     preview = [line.view() for line in parsed]
     expected = digest(
@@ -167,7 +167,7 @@ def _plan(db, file, edits, token=None):
             fingerprint,
             preview,
             [(str(r.id), r.version) for r in rows],
-            [(t.fact_type, t.code, t.label, t.unit, t.pattern.pattern) for t in planner.catalog],
+            [(t.fact_type, t.code, t.label, t.unit, t.pattern.pattern, t.version) for t in planner.catalog],
         ]
     )
     if token is None:
@@ -239,25 +239,36 @@ def detail(batch_id: UUID, db: Database):
 
 @router.post(IMPORTS + "/{batch_id}/decision")
 def decision(batch_id: UUID, body: Selection, db: Database):
+    from ..terminology_snapshots import save_snapshot
+
     expert(db)
     batch, entries, rows = _load(db, batch_id, body.revision)
     ids = set(body.ids)
     selected = [e for e in entries if e.id in ids]
     if len(selected) != len(body.ids):
         raise HTTPException(409, "Проверьте строки выбранной партии.")
+    if body.status == "approved":
+        save_snapshot(db, rows, "baseline", None)
     moderate(db, rows, selected, body.status, body.codes)
     db.flush()
+    if body.status == "approved":
+        save_snapshot(db, rows, "approve", batch_id)
     return _detail(batch, entries, rows)
 
 
 @router.post(IMPORTS + "/{batch_id}/rollback")
 def rollback(batch_id: UUID, body: Revision, db: Database):
+    from ..terminology_snapshots import save_snapshot
+
     expert(db)
     batch, entries, rows = _load(db, batch_id, body.revision)
     if _dependencies(batch, entries, rows):
         raise HTTPException(409, "Откат затронет синонимы из других источников. Сначала проверьте их.")
     if not any(e.status in {"pending", "approved"} for e in entries):
         raise HTTPException(409, "В партии уже нет действующих или ожидающих предложений.")
+    published = any(e.status == "approved" for e in entries)
+    if published:
+        save_snapshot(db, rows, "baseline", None)
     now = datetime.now(UTC)
     load_versions(db, entries)
     for entry in entries:
@@ -266,4 +277,6 @@ def rollback(batch_id: UUID, body: Revision, db: Database):
     batch.rolled_back_at = now
     batch.rolled_back_by = db.info["actor"]
     db.flush()
+    if published:
+        save_snapshot(db, rows, "rollback", batch_id)
     return _detail(batch, entries, rows)

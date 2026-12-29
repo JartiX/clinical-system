@@ -1,0 +1,199 @@
+.dialogTitle,
+.wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialogTitle {
+  padding-inline-end: var(--mantine-spacing-xs);
+}
+
+.summary {
+  --paper-radius: var(--mantine-radius-md);
+  border-inline-start: 3px solid var(--accent);
+}
+
+.summaryTitle {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.editorLayout {
+  display: grid;
+  grid-template-columns: minmax(14rem, 27%) minmax(0, 1fr);
+  gap: var(--mantine-spacing-lg);
+  align-items: start;
+}
+
+.sidebar,
+.itemPanel {
+  min-width: 0;
+}
+
+.sidebar {
+  position: sticky;
+  top: calc(3.75rem * var(--mantine-scale) + var(--mantine-spacing-sm));
+}
+
+.navigator {
+  border: 1px solid var(--stroke);
+  border-radius: var(--mantine-radius-md);
+  background-color: var(--surface);
+}
+
+.filters {
+  padding: var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--stroke);
+}
+
+.pointList {
+  max-height: min(45dvh, 30rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.point {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 9px var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--stroke);
+}
+
+.point:last-child {
+  border-bottom: 0;
+}
+
+.point:hover,
+.point[aria-current="true"] {
+  background-color: var(--active);
+}
+
+.point[aria-current="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.point:focus-visible {
+  outline-offset: -3px;
+}
+
+.pager {
+  padding: 0 var(--mantine-spacing-sm) var(--mantine-spacing-sm);
+}
+
+.pager :global(.mantine-Group-root) {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tabs {
+  row-gap: 2px;
+}
+
+.mobileBack {
+  display: none;
+}
+
+.footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  border-top: 1px solid var(--stroke);
+  background: var(--surface);
+  padding: 10px 0;
+}
+
+.preserved,
+.reading,
+.lost {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.reading {
+  padding: var(--mantine-spacing-sm);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0 var(--mantine-radius-sm) var(--mantine-radius-sm) 0;
+  background: var(--soft);
+}
+
+.before,
+.after {
+  min-width: 0;
+}
+
+.before:global(.mantine-Paper-root) {
+  background: var(--soft);
+}
+
+.after:global(.mantine-Paper-root) {
+  background: var(--active);
+}
+
+.reference {
+  min-width: 0;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.reference summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.sourceLink {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+}
+
+.sourceLink svg {
+  flex-shrink: 0;
+}
+
+.fileInput {
+  height: auto;
+  min-height: var(--input-height);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 4px;
+  line-height: 1.5;
+}
+
+.start {
+  align-self: flex-start;
+}
+
+.lost {
+  max-height: 10rem;
+  overflow-y: auto;
+}
+
+@media (max-width: 61.99em) {
+  .editorLayout {
+    display: block;
+  }
+
+  .editorLayout[data-panel="item"] .sidebar,
+  .editorLayout[data-panel="points"] .itemPanel {
+    display: none;
+  }
+
+  .sidebar {
+    position: static;
+  }
+
+  .mobileBack {
+    display: inline-flex;
+    align-self: flex-start;
+  }
+}
+
+@media (max-width: 47.99em) {
+  .footer {
+    position: static;
+  }
+}

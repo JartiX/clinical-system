@@ -278,6 +278,40 @@ class GuidelineEdition(Base):
     guideline_id: Mapped[str] = mapped_column(String(16))
     is_current: Mapped[bool] = mapped_column(Boolean)
     items: Mapped[list] = mapped_column(JSONB)
+    display_titles: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class GuidelinePublication(Base):
+    """Одно переключение действующей редакции, в том числе возврат к прежней."""
+
+    __tablename__ = "guideline_publication"
+    __table_args__ = (
+        UniqueConstraint("guideline_id", "number", name="uq_guideline_publication_number"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    guideline_id: Mapped[str] = mapped_column(String(16))
+    edition_id: Mapped[str] = mapped_column(ForeignKey("guideline_edition.id"))
+    number: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    author: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(500))
+
+
+class GuidelineDraft(Base):
+    """Частная рабочая копия эксперта. Не используется в гипотезах."""
+
+    __tablename__ = "guideline_draft"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = _created_at()
+    guideline_id: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(String(512))
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSONB, deferred=True)
 
 
 class HypothesisRevision(Base):
@@ -293,6 +327,36 @@ class HypothesisRevision(Base):
     decision: Mapped[dict] = mapped_column(JSONB)
     # При физическом удалении файла не блокируем удаление факта и не дублируем цитату.
     source_ids: Mapped[dict] = mapped_column(JSONB)
+
+
+class TerminologyBaseEdit(Base):
+    """Версии формулировки базового понятия. Расчёты и код остаются в поставке."""
+
+    __tablename__ = "terminology_base_edit"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    label: Mapped[str] = mapped_column(String(120))
+    version: Mapped[int] = mapped_column(Integer)
+    versions: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", deferred=True)
+    updated_by: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = _created_at()
+    reason: Mapped[str] = mapped_column(String(500))
+
+
+class TerminologySnapshot(Base):
+    """Зафиксированный CSV опубликованного словаря. Черновики и исходные карты не входят."""
+
+    __tablename__ = "terminology_snapshot"
+
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = _created_at()
+    actor: Mapped[str | None] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    object_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    checksum: Mapped[str] = mapped_column(String(64))
+    terms: Mapped[int] = mapped_column(Integer)
+    aliases: Mapped[int] = mapped_column(Integer)
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class TerminologyImport(Base):

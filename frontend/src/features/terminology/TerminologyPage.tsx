@@ -12,6 +12,8 @@ import { useUser } from "../access/session";
 import { EditTerm } from "./EditTerm";
 import { ProposalForm } from "./Proposal";
 import { CsvWorkspace } from "./CsvWorkspace";
+import { BaseVersions } from "./BaseVersions";
+import { DictionaryVersions } from "./DictionaryVersions";
 import {
   conceptKey, conceptMatches, factTypeLabel, factTypeOptions, icd10Pattern, normalizeIcd10, refreshTerminology,
   statuses, terminologyUrl, useTerminology, type Concept, type DecisionStatus, type Proposal,
@@ -55,22 +57,25 @@ export function TerminologyPage() {
       </Text>
 
       <Tabs value={tab} onChange={setTab}>
-        <Tabs.List>
+        <Tabs.List className={styles.tabs}>
           <Tabs.Tab value="concepts">Понятия</Tabs.Tab>
           <Tabs.Tab value="proposals">Предложения{pending > 0 && " · " + pending}</Tabs.Tab>
           {role !== "admin" && <Tabs.Tab value="csv" aria-label="Импорт и экспорт CSV">
             <span className={styles.desktopLabel}>Импорт и экспорт </span>CSV
           </Tabs.Tab>}
+          {role !== "admin" && <Tabs.Tab value="versions">Версии<span className={styles.desktopLabel}> словаря</span></Tabs.Tab>}
         </Tabs.List>
-        {tab !== "csv" && (glossary.isError ? (
+        {(tab === "concepts" || tab === "proposals") && glossary.isError && (
           <Alert color="red" title="Не удалось загрузить словарь" mt="md">
             {glossary.error.message}
             <Button size="xs" mt="xs" display="block" loading={glossary.isFetching}
               onClick={() => void glossary.refetch()}>Повторить</Button>
           </Alert>
-        ) : !glossary.data ? (
+        )}
+        {!glossary.data && !glossary.isError && (tab === "concepts" || tab === "proposals") && (
           <Loader aria-label="Загружаем словарь" mt="md" size="sm" />
-        ) : (
+        )}
+        {glossary.data && (
           <>
             <Tabs.Panel value="concepts" pt="md">
               <ConceptList concepts={glossary.data.terms} entries={glossary.data.proposals}
@@ -84,7 +89,10 @@ export function TerminologyPage() {
                 decide={role === "expert" ? setDecision : undefined} />
             </Tabs.Panel>
           </>
-        ))}
+        )}
+        {role !== "admin" && tab === "versions" && (
+          <Tabs.Panel value="versions" pt="md"><DictionaryVersions /></Tabs.Panel>
+        )}
         {role !== "admin" && (
           <Tabs.Panel value="csv" pt="md">
             <CsvWorkspace active={tab === "csv"} expert={role === "expert"} batchId={batchId} setBatchId={setBatchId} />
@@ -108,7 +116,8 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
 }) {
   const [detail, setDetail] = useState<Concept | null>(null);
   const mobile = useIsMobile();
-  const current = detail && concepts.find(c => c.code === detail.code && c.fact_type === detail.fact_type);
+  const current = detail && concepts.find(c => detail.base_id ? c.base_id === detail.base_id :
+    c.extension === detail.extension && c.code === detail.code && c.fact_type === detail.fact_type);
   const related = current ? entries.filter(e => e.status === "approved" && e.code === current.code &&
     e.fact_type === current.fact_type && e.label === current.label).sort((a,b) => Number(!!a.alias) - Number(!!b.alias)) : [];
   const [query, setQuery] = useState("");
@@ -137,7 +146,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
         <Text c="dimmed" size="sm" role="status">
           {matching.length ? plural(matching.length, "понятие", "понятия", "понятий") : "Подходящих понятий нет."}
         </Text>
-        <Text size="xs" c="dimmed">Откройте строку, чтобы увидеть источник и синонимы</Text>
+        <Text size="xs" c="dimmed">Откройте строку, чтобы увидеть источник, версии и синонимы</Text>
       </Group>
       {matching.length > 0 && (
         <Paper withBorder className={styles.list}>
@@ -147,6 +156,8 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
               <button type="button" className={styles.open} onClick={() => setDetail(item)}>
                 <span className={styles.name}>
                   <span>{item.label}</span>
+                  {item.original_label && item.original_label !== item.label &&
+                    <Text component="span" size="sm" c="dimmed">Исходное название — {item.original_label}</Text>}
                   {item.extension && <Badge variant="light" color="teal" size="xs">Дополнение</Badge>}
                   {!!item.aliases?.length && <Text component="span" size="sm" c="dimmed">
                     Синонимы — {item.aliases.join(", ")}
@@ -169,8 +180,11 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
             <Text size="sm">{[factTypeLabel(current.fact_type), current.code, current.unit].filter(Boolean).join(" · ")}</Text>
             <Text size="sm" c="dimmed">{current.extension
               ? "Дополнение к базовому словарю. Эксперт может изменить формулировку или отозвать запись."
-              : "Базовое понятие из поставки. Его код и правила распознавания защищены. Варианты написания можно предложить как синонимы."}</Text>
+              : "Базовое понятие. Код, единица измерения и расчёты защищены."}</Text>
+            {current.original_label && current.original_label !== current.label &&
+              <Text size="sm">Исходное название — {current.original_label}</Text>}
           </Stack>
+          {current.base_id && !current.extension && <BaseVersions concept={current} id={current.base_id} />}
           {related.map(row => (
             <Paper key={row.id} withBorder p="sm">
               <Stack gap="xs">
