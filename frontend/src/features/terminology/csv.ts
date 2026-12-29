@@ -1,3 +1,4 @@
+import { downloadBlob } from "../../lib/download";
 import { type QueryClient } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
 import { refreshTerminology, terminologyUrl, type Proposal, type ProposalStatus } from "./terminology";
@@ -60,12 +61,7 @@ export async function downloadCsv(kind: "export" | "template" | "parts", admin =
 
 export async function downloadFile(path: string, filename: string) {
   const blob = await http.getBlob(path);
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(blob, filename);
 }
 
 export function updateBatch(client: QueryClient, batch: BatchDetail) {

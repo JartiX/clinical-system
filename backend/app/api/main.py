@@ -31,10 +31,13 @@ from ..ingest.questionnaires import can_confirm, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
 from .context_links import router as links_router
+from .document_rules import router as document_rules_router
 from .facts import router as facts_router
 from .guidelines import router as guideline_router
 from .hypotheses import router as hypotheses_router
+from .instruments import router as instruments_router
 from .measurements import router as measurement_router
+from .reference_data import router as reference_data_router
 from .repetitions import router as repetitions_router
 from .suggestions import router as suggestions_router
 from .terminology import router as terminology_router
@@ -69,6 +72,8 @@ async def validation_error(request, exc):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля словаря"})
     if request.url.path.startswith("/api/guidelines/"):
         return JSONResponse(status_code=422, content={"detail": "Проверьте поля рекомендации, источник и версию."})
+    if request.url.path.startswith("/api/instruments"):
+        return JSONResponse(status_code=422, content={"detail": "Проверьте код, название, количество и длину пунктов, варианты и баллы опросника."})
     return await request_validation_exception_handler(request, exc)
 
 
@@ -77,7 +82,10 @@ SessionDep = Annotated[Session, Depends(get_session)]
 app.include_router(facts_router)
 app.include_router(guideline_router)
 app.include_router(hypotheses_router)
+app.include_router(instruments_router)
 app.include_router(measurement_router)
+app.include_router(reference_data_router)
+app.include_router(document_rules_router)
 app.include_router(repetitions_router)
 app.include_router(suggestions_router)
 app.include_router(terminology_imports_router)
@@ -228,6 +236,15 @@ def document(doc_id: uuid.UUID, session: SessionDep, patient_code: str | None = 
 
 @app.get("/api/patients/{code}/measurements")
 def patient_measurements(code: str, session: SessionDep) -> list[dict]:
+    from ..instruments import scoring_key
+
+    def eligible(fact):
+        instrument, _ = scoring_key(fact.value, session)
+        return bool(
+            instrument and instrument.loinc_total and instrument.loinc_total == fact.code
+            and fact.confirmation_status == "confirmed" and can_confirm(fact.value, session)
+        )
+
     patient = _patient(session, code)
     facts = session.scalars(
         select(Fact)
@@ -251,7 +268,9 @@ def patient_measurements(code: str, session: SessionDep) -> list[dict]:
         {
             "id": str(f.id),
             "version": f.version,
-            "can_confirm": can_confirm(f.value),
+            "can_confirm": can_confirm(f.value, session),
+            "model_eligible": eligible(f),
+            "instrument_version": f.value.get("instrument_version", 1),
             "code": f.code,
             "date": f.occurred_start.isoformat() if f.occurred_start else None,
             "epistemic_status": f.epistemic_status,

@@ -6,6 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ..content import Content, FileRule, HeaderRule, normalize
+from ..document_rules import document_matches
 from . import questionnaires, readers, splitters
 
 
@@ -340,13 +341,17 @@ def build_file_draft(
     if rule is None:
         # По имени не распознан: пробуем по началу текста
         rule = content.match_text(text)
+    matches = document_matches(content.document_rules, file_name, text) if rule is None else []
+    if len(matches) == 1:
+        rule = matches[0]
     if rule is None:
         # Файл всё равно сохраняется, вид документа врач укажет вручную
         draft.splitter = "paragraphs"
         draft.documents.append(
             _single_document(
                 file_name, text, "unknown", None, "paragraph",
-                [note("unknown_doc_type", "вид документа не распознан ни по имени файла, ни по началу текста")],
+                [note("unknown_doc_type", "совпало несколько правил, укажите вид документа вручную"
+                      if matches else "вид документа не распознан ни по имени файла, ни по началу текста")],
             )
         )
         return draft

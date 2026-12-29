@@ -5,12 +5,12 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
-from ..content import get_content
 from ..extraction.measurements import reference_status
 from ..extraction.rules import _code_term
 from ..ingest.questionnaires import can_confirm
+from ..instruments import scoring_key, standard_maxima
 from ..models import Fact, Patient
 from .repository import Conflict, guidelines, verified_facts
 
@@ -97,20 +97,14 @@ def _day(fact: Fact):
 
 def _measurement(fact: Fact, term) -> dict:
     value = fact.value
-    instrument = next(
-        (
-            i
-            for i in get_content().instruments.values()
-            if i.loinc_total == term.code and i.scoring == "sum" and i.answer_scale
-        ),
-        None,
-    )
     if "instrument" in value:
+        instrument, _ = scoring_key(value, object_session(fact))
         if (
             fact.confirmation_status != "confirmed"
             or not instrument
-            or value["instrument"] != instrument.code
-            or not can_confirm(value)
+            or not instrument.loinc_total
+            or instrument.loinc_total != term.code
+            or not can_confirm(value, object_session(fact))
             or value.get("stated_total") not in (None, value["total"])
         ):
             raise ValueError("Для предложения нужна полная проверенная анкета с согласованной суммой")
@@ -131,7 +125,8 @@ def _measurement(fact: Fact, term) -> dict:
     ):
         raise invalid
     comparator = value.get("comparator")
-    if instrument and (comparator or amount % 1 or amount > instrument.item_count * 3):
+    maxima = standard_maxima(object_session(fact))
+    if term.code in maxima and (comparator or amount % 1 or maxima[term.code] is None or amount > maxima[term.code]):
         raise invalid
     result = {"amount": amount, "unit": unit}
     if value.get("derived"):

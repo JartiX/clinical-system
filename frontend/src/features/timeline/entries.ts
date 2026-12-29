@@ -1,3 +1,4 @@
+import type { Summary } from "../instruments/instruments";
 import type { DocumentSummary, Measurement } from "../../api/types";
 import { formatDate } from "../../lib/format";
 import { dateLabel, factDate, periodLabel, summary, type Fact, type Overview } from "../facts/facts";
@@ -27,6 +28,8 @@ export interface Entry {
   verified?: boolean;
   score?: number;
   scoreMax?: number;
+  scaleCode?: string;
+  threshold?: number;
   fact?: Fact;
   document?: DocumentSummary;
   measurement?: Measurement;
@@ -55,18 +58,13 @@ function bounds(start: string | null, precision: string, end?: string | null, en
   };
 }
 
-const screeningScales = [
-  { codes: ["44261-6", "PHQ9"], row: "PHQ-9", scoreMax: 27 },
-  { codes: ["70274-6", "GAD7"], row: "GAD-7", scoreMax: 21 },
-];
-
-export const consultationThreshold = 10;
-
-function scale(code: string | null, total: number | null | undefined) {
-  const instrument = screeningScales.find((s) => code && s.codes.includes(code));
-  if (instrument && total != null && Number.isInteger(total) && total >= 0 && total <= instrument.scoreMax) {
-    return { row: instrument.row, score: total, scoreMax: instrument.scoreMax };
-  }
+function scale(scales: Summary[], code: string | null, total: number | null | undefined, owner?: string) {
+  // У прежних заполнений остаётся их код LOINC, даже если действующая редакция изменилась.
+  const source = scales.find((s) => code && s.standard_code === code && (!owner || owner === s.code));
+  const max = source?.standard_score_max;
+  if (!code || !source?.standard_name || !max || total == null || !Number.isInteger(total) || total < 0 || total > max) return;
+  return { row: source.standard_name, scaleCode: code, score: total, scoreMax: max,
+    threshold: source.consultation_threshold ?? undefined };
 }
 
 const confirmed = (status: string) => status === "confirmed" || status === "corrected";
@@ -76,6 +74,7 @@ export function entriesFor(
   documents: DocumentSummary[],
   measurements: Measurement[],
   verifiedOnly: boolean,
+  scales: Summary[],
 ) {
   const facts = data.facts.filter(
     (f) =>
@@ -112,13 +111,16 @@ export function entriesFor(
       date: factDate(fact),
       ...dates,
       approximate: dates.approximate || fact.date_approximate,
-      ...(fact.fact_type === "measurement" && exact && numeric && scale(fact.code, fact.amount)),
+      ...(fact.fact_type === "measurement" && exact && numeric && scale(scales, fact.code, fact.amount)),
     });
   }
   for (const measurement of measurements) {
     const { value, confirmation_status: status, date } = measurement;
     if (status === "rejected" || (verifiedOnly && !confirmed(status))) continue;
-    const total = measurement.can_confirm ? value.total : null;
+    const total = measurement.can_confirm && value.complete && !value.issues.length ? value.total : null;
+    const version = measurement.instrument_version ?? value.instrument_version ?? 1;
+    const score = scale(scales, measurement.code, total, value.instrument);
+    const suffix = !score && version > 1 ? " · версия " + version : "";
     const missing = !value.complete
       ? "Неполная анкета"
       : value.issues.length
@@ -129,11 +131,11 @@ export function entriesFor(
       measurement,
       lane: "measurement",
       verified: confirmed(status),
-      row: value.instrument_name + (total == null ? " · " + missing : ""),
+      row: value.instrument_name + suffix + (total == null ? " · " + missing : ""),
       date: date ? formatDate(date) : "Без даты",
       ...bounds(date, "day"),
-      label: [value.instrument_name, total ?? missing].join(" · "),
-      ...scale(value.instrument, total),
+      label: [value.instrument_name, total ?? missing].join(" · ") + (version > 1 ? " · версия " + version : ""),
+      ...score,
     });
   }
   for (const course of data.courses) {

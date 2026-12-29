@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from .content import Content
 from .extraction.pipeline import refresh
 from .facts.repository import is_text_fact, lock_patient
-from .models import Document, Fact, FactSource, Fragment, IngestionRun
+from .models import Document, Fact, FactSource, Fragment, IngestionRun, VocabularyEntry
 
 # какие замечания снимает правка какого поля
 DATE_NOTES = {"missing_date", "date_from_header", "invalid_header_date"}
@@ -52,9 +52,18 @@ def edit_document(
 
     if "doc_date" in changes and doc.date_source == "table":
         raise EditError("дата опросника берётся из отметок времени в таблице")
-    if new_type not in content.codes("document_type"):
+
+    def known(kind: str, code: str) -> bool:
+        if not code or len(code) > 128 or "\x00" in code:
+            return False
+        codes = select(VocabularyEntry.id).where(VocabularyEntry.kind == kind)
+        if session.scalar(codes.where(VocabularyEntry.code == code)) is not None:
+            return True
+        return code in content.codes(kind) and session.scalar(codes.limit(1)) is None
+
+    if not known("document_type", new_type):
         raise EditError(f"вида документа '{new_type}' нет в справочнике")
-    if new_specialty is not None and new_specialty not in content.codes("specialty"):
+    if new_specialty is not None and not known("specialty", new_specialty):
         raise EditError(f"специальности '{new_specialty}' нет в справочнике")
 
     diff = {}

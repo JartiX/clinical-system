@@ -1,7 +1,7 @@
 import { Anchor, Button, Checkbox, Group, Paper, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { enc } from "../../api/client";
 import type { Measurement } from "../../api/types";
 import { formatDate } from "../../lib/format";
@@ -33,7 +33,8 @@ export function observations(facts: Fact[], measurements: Measurement[]): Observ
       .map((m) => ({
         id: m.id,
         label: m.value.instrument_name,
-        detail: formatDate(m.date) + " · сумма " + m.value.total,
+        detail: [formatDate(m.date), "сумма " + m.value.total, m.value.instrument,
+          "версия " + (m.instrument_version ?? m.value.instrument_version ?? 1)].join(" · "),
         measurement: m,
       })),
   ];
@@ -133,6 +134,7 @@ export function EvidencePicker({
   suggest?: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const { code = "" } = useParams();
   const q = term(query);
   const results = evidence.filter((row) =>
     term([row.label, row.detail, row.fact?.sources.map((s) => s.quote).join(" ")].join(" ")).includes(q),
@@ -162,6 +164,7 @@ export function EvidencePicker({
       <div className={styles.scroll}>
         {results.slice(0, count).map((row) => {
           const value = decision.pro.includes(row.id) ? "pro" : decision.contra.includes(row.id) ? "contra" : "";
+          const unavailable = suggest && (row.measurement ? !row.measurement.model_eligible : !row.fact?.code);
           return (
             <Paper p="xs" key={row.id} withBorder mb="xs" className={styles.page}>
               <Group justify="space-between" gap="xs">
@@ -172,12 +175,20 @@ export function EvidencePicker({
                   <Text size="sm" c="dimmed">
                     {row.detail}
                   </Text>
+                  {row.measurement && (
+                    <Anchor size="sm" component={Link} to={"/patients/" + enc(code) + "/measurements?measurement=" + enc(row.id)}
+                      target="_blank" rel="noopener noreferrer">Ответы и расчёт суммы</Anchor>
+                  )}
+                  {unavailable && <Text size="sm" c="dimmed">
+                    {row.measurement ? "Для модели нужна стандартная шкала с проверенной суммой." : "Для модели нужен код из словаря."}
+                    {" "}Можно использовать при ручном обосновании.
+                  </Text>}
                 </div>
                 {suggest ? (
                   <Checkbox
                     aria-label={row.label}
                     checked={value === "pro"}
-                    disabled={!value && decision.pro.length >= 20}
+                    disabled={!value && (unavailable || decision.pro.length >= 20)}
                     onChange={(e) => set(row.id, e.currentTarget.checked ? "pro" : "")}
                   />
                 ) : (

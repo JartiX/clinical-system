@@ -329,6 +329,38 @@ class HypothesisRevision(Base):
     source_ids: Mapped[dict] = mapped_column(JSONB)
 
 
+class InstrumentEdition(Base):
+    """Опубликованный ключ и вопросы одной неизменяемой версии опросника."""
+
+    __tablename__ = "instrument_edition"
+    __table_args__ = (
+        UniqueConstraint("code", "version", name="uq_instrument_edition_version"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    code: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer)
+    author: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    reason: Mapped[str] = mapped_column(String(500))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    defaults: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class DocumentRuleVersion(Base):
+    """Версии пользовательского правила определения вида текстового документа."""
+
+    __tablename__ = "document_rule_version"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "version", name="uq_document_rule_version"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    rule_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    version: Mapped[int] = mapped_column(Integer)
+    author: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    payload: Mapped[dict] = mapped_column(JSONB)
+
+
 class TerminologyBaseEdit(Base):
     """Версии формулировки базового понятия. Расчёты и код остаются в поставке."""
 

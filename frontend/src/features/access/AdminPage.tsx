@@ -10,6 +10,9 @@ import { Brand } from "../../components/Brand";
 import { http } from "../../api/client";
 import { formatDateTime } from "../../lib/format";
 import { useIsCompact, useIsMobile } from "../../lib/useIsMobile";
+import { DictionaryVersions } from "../terminology/DictionaryVersions";
+import { ReferenceData } from "./ReferenceData";
+import { DocumentRules } from "./DocumentRules";
 import { downloadCsv } from "../terminology/csv";
 import { Account, NewPassword } from "./Account";
 import { roles, useUser, type User } from "./session";
@@ -57,7 +60,23 @@ export function AdminPage() {
                   <Button size="xs" variant="default" onClick={() => setDialog(u)}>Изменить</Button>],
               ]} />
             </Tabs.Panel>
-            <Tabs.Panel value="terminology"><DictionarySummary /></Tabs.Panel>
+            <Tabs.Panel value="terminology">
+              <Tabs defaultValue="reference" variant="pills" keepMounted={false}>
+                <Tabs.List mb="md">
+                  <Tabs.Tab value="reference">Виды документов и специальности</Tabs.Tab>
+                  <Tabs.Tab value="document-rules">Распознавание файлов</Tabs.Tab>
+                  <Tabs.Tab value="clinical">Клинический словарь</Tabs.Tab>
+                </Tabs.List>
+                <Tabs.Panel value="reference"><ReferenceData /></Tabs.Panel>
+                <Tabs.Panel value="document-rules"><DocumentRules /></Tabs.Panel>
+                <Tabs.Panel value="clinical">
+                  <Stack gap="lg">
+                    <DictionarySummary />
+                    <DictionaryVersions admin />
+                  </Stack>
+                </Tabs.Panel>
+              </Tabs>
+            </Tabs.Panel>
             <Tabs.Panel value="audit">
               <Records<Audit> name="audit" columns={auditColumns} cursor={event => event.id} />
             </Tabs.Panel>

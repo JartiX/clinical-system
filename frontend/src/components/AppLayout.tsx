@@ -1,6 +1,6 @@
 import { ActionIcon, AppShell, Burger, Button, Drawer, Group, Stack } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconBook2, IconUpload, IconUsers, IconVocabulary } from "@tabler/icons-react";
+import { IconBook2, IconClipboardList, IconUpload, IconUsers, IconVocabulary } from "@tabler/icons-react";
 import { useLayoutEffect } from "react";
 import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
 import { Account } from "../features/access/Account";
@@ -20,10 +20,12 @@ function Navigation({ close }: { close: () => void }) {
   const home = useMatch("/");
   const library = useMatch("/guidelines");
   const glossary = useMatch("/terminology");
+  const instruments = useMatch("/instruments");
   const items = [
     { path: "/", label: "Пациенты", icon: IconUsers, active: !!home || !!patient },
     { path: "/guidelines", label: "Рекомендации", icon: IconBook2, active: !!library },
     { path: "/terminology", label: "Словарь", icon: IconVocabulary, active: !!glossary },
+    { path: "/instruments", label: "Шкалы", icon: IconClipboardList, active: !!instruments },
   ];
   return (
     <nav aria-label="Разделы системы" className={styles.nav}>

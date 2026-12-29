@@ -1,7 +1,7 @@
 import { Group, Text, Tooltip } from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { formatDate, plural } from "../../lib/format";
-import { caption, consultationThreshold, lanes, toIso, type Entry, type Lane, type Range } from "./entries";
+import { caption, lanes, toIso, type Entry, type Lane, type Range } from "./entries";
 import styles from "./Timeline.module.css";
 
 type Chart = {
@@ -54,6 +54,8 @@ function Track({
 }) {
   const first = entries[0];
   const max = first.scoreMax ?? 0;
+  const threshold = first.threshold;
+  const guides = threshold == null ? [0, max] : [...new Set([0, threshold, max])];
   const { result, height } = markers(entries, width, x, max);
   return (
     <div className={styles.row}>
@@ -70,7 +72,7 @@ function Track({
       <div className={styles.plot} style={{ height }}>
         {!!max && (
           <svg width="100%" height={height} aria-hidden="true" className={styles.trend}>
-            {[0, consultationThreshold, max].map((score) => (
+            {guides.map((score) => (
               <line
                 key={score}
                 x1={0}
@@ -78,8 +80,8 @@ function Track({
                 y1={108 - (90 * score) / max}
                 y2={108 - (90 * score) / max}
                 stroke="currentColor"
-                strokeDasharray={score === consultationThreshold ? "4 4" : undefined}
-                opacity={score === consultationThreshold ? 0.6 : 0.18}
+                strokeDasharray={score === threshold ? "4 4" : undefined}
+                opacity={score === threshold ? 0.6 : 0.18}
               />
             ))}
             {result
@@ -119,13 +121,15 @@ function Track({
               e.date +
               (items[items.length - 1].date === e.date ? "" : " — " + items[items.length - 1].date)
             : caption(e);
+          const tooltip = threshold == null ? name : name + " · Порог рекомендации консультации — " +
+            plural(threshold, "балл", "балла", "баллов");
           const pending = items.some((item) => item.verified === false);
           return (
-            <Tooltip key={e.id} label={name} multiline maw={300} withArrow openDelay={200}>
+            <Tooltip key={e.id} label={tooltip} multiline maw={300} withArrow openDelay={200}>
               <button
                 type="button"
                 className={styles.marker}
-                aria-label={name}
+                aria-label={tooltip}
                 onClick={() => open(items)}
                 data-focus={items.some((item) => focus.has(item.id))}
                 data-band={left !== right}
@@ -152,7 +156,7 @@ function Track({
 function rowsOf(entries: Entry[]) {
   const rows = new Map<string, Entry[]>();
   for (const e of entries) {
-    const key = e.course ? e.id : e.row + (e.score == null ? "" : " (баллы)");
+    const key = e.course ? e.id : JSON.stringify([e.row, e.scaleCode, e.measurement?.value.instrument && !e.scaleCode ? e.measurement.value.instrument : null]);
     const row = rows.get(key) ?? [];
     row.push(e);
     rows.set(key, row);
@@ -162,6 +166,8 @@ function rowsOf(entries: Entry[]) {
 
 export function Tracks({ entries, range, focus, open }: Chart) {
   const { ref, width } = useElementSize();
+  const thresholds = new Map(entries.filter(e => e.threshold != null)
+    .map(e => [e.scaleCode!, { label: e.row, value: e.threshold! }]));
   const days = range.end - range.start;
   const x = (day: number) => (days ? Math.max(0, Math.min(1, (day - range.start) / days)) : 0.5);
   const steps = Math.min(days, Math.max(1, Math.floor(width / 105)));
@@ -213,7 +219,9 @@ export function Tracks({ entries, range, focus, open }: Chart) {
       </Group>
       {entries.some((e) => e.score != null) && (
         <Text size="xs" c="dimmed" px="sm" pb="sm">
-          Пунктир на шкалах — {consultationThreshold} баллов, порог рекомендации консультации. Баллы не определяют диагноз.
+          {thresholds.size > 0 && <>Пунктир показывает порог рекомендации консультации для {Array.from(thresholds.values())
+            .map(({ label, value }) => label + " — " + plural(value, "балл", "балла", "баллов")).join(", ")}. </>}
+          Баллы не определяют диагноз.
         </Text>
       )}
     </div>

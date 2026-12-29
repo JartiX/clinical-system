@@ -16,8 +16,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..content import Content, get_content
+from ..document_rules import with_document_rules
 from ..extraction.jobs import enqueue
 from ..extraction.pipeline import refresh
+from ..instruments import with_instruments
 from ..models import (
     Document,
     Fact,
@@ -141,6 +143,7 @@ def _measurement_value(m: MeasurementDraft, content: Content) -> dict:
     inst = content.instruments[m.result.code]
     return {
         "instrument": inst.code,
+        "instrument_version": getattr(inst, "version", 1),
         "instrument_name": inst.name,
         "answer_scale": inst.answer_scale,
         "items": [
@@ -290,6 +293,8 @@ def ingest_files(
     """separate — имена файлов, которые при совпадении имени сохраняются отдельным
     документом, а не новой версией прежнего."""
     content = content or get_content()
+    content = with_document_rules(session, content)
+    content = with_instruments(session, content)
     separate = separate or set()
     aliases = aliases or []
     batch = session.begin_nested()

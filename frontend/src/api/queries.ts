@@ -60,7 +60,8 @@ export const useVocabulary = () =>
   useQuery({
     queryKey: keys.vocabulary,
     queryFn: () => http.get<VocabularyEntry[]>("/api/vocabulary"),
-    staleTime: Infinity,
+    staleTime: 30_000,
+    refetchOnWindowFocus: "always",
   });
 
 /** Подписи справочника нужного вида для выпадающих списков. */

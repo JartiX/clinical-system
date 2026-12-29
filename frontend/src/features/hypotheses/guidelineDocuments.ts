@@ -1,3 +1,4 @@
+import { downloadBlob } from "../../lib/download";
 import { enc, http } from "../../api/client";
 
 export type GuidelineItem = {
@@ -86,15 +87,6 @@ export const publishEdition = (body: PreviewDocument & {
   draft_id?: string;
   draft_version?: number;
 }) => http.post<{ changed: boolean; count: number }>(root + "/import", body);
-
-export function downloadBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export async function downloadEdition(editionId: string, code: string, format: "csv" | "json") {
   const blob = await http.getBlob(root + "/editions/" + enc(editionId) + "/export." + format);

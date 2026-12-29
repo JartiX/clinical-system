@@ -68,6 +68,7 @@ class Instrument:
     loinc_total: str | None
     items: dict[int, str] = field(default_factory=dict)
     demo_domains: dict[int, str] = field(default_factory=dict)
+    consultation_threshold: int | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class Content:
     column_roles: dict[str, ColumnRole]
     # нормализованный текст пункта -> (код опросника, номер пункта)
     item_index: dict[str, tuple[str, int]]
+    document_rules: tuple[FileRule, ...] = ()
 
     def codes(self, kind: str) -> set[str]:
         return {v.code for v in self.vocabulary if v.kind == kind}
@@ -212,6 +214,15 @@ def load_content(content_dir: Path | None = None) -> Content:
             raise ContentError(f"{where}: шкала ответов '{r['answer_scale']}' не описана")
         if r["scoring"] and r["scoring"] not in SCORINGS:
             raise ContentError(f"{where}: правило подсчёта '{r['scoring']}' не из {SCORINGS}")
+        threshold = r.get("consultation_threshold")
+        if threshold:
+            scores = [score for _, score in answer_scales.get(r["answer_scale"], {}).values()]
+            if (
+                not threshold.isdecimal() or len(threshold) > 9 or not r.get("loinc_total")
+                or r["scoring"] != "sum" or not scores or None in scores
+                or not 0 < int(threshold) <= int(r["item_count"]) * max(scores)
+            ):
+                raise ContentError(f"{where}: проверьте порог консультации, ключ и код измерения")
         instruments[r["code"]] = Instrument(
             code=r["code"],
             name=r["name"],
@@ -219,6 +230,7 @@ def load_content(content_dir: Path | None = None) -> Content:
             scoring=r["scoring"] or None,
             item_count=int(r["item_count"]),
             loinc_total=r.get("loinc_total") or None,
+            consultation_threshold=int(threshold) if threshold else None,
         )
 
     item_index: dict[str, tuple[str, int]] = {}

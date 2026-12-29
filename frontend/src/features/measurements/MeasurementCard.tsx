@@ -48,7 +48,10 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
 
         <Group gap="xs">
           <Badge color={colors[status]} variant="light">{statuses[status]}</Badge>
-          <Text size="xs" c="dimmed" miw={0}>Версия {m.version}{v.reviewer && " · " + v.reviewer}</Text>
+          <Text size="xs" c="dimmed" miw={0}>Версия записи {m.version}{v.reviewer && " · " + v.reviewer}</Text>
+          <Anchor component={Link} size="xs" to={"/instruments?code=" + enc(v.instrument) + "&version=" + (v.instrument_version ?? 1)}>
+            Опросник · версия {v.instrument_version ?? 1}
+          </Anchor>
         </Group>
         {v.review_note && <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{v.review_note}</Text>}
         {v.issues.map((issue, i) => <Text key={i} size="sm" c="orange">{issue}</Text>)}

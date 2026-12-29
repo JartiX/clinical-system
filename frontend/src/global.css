@@ -116,6 +116,10 @@ body {
   font-weight: 640;
   border-color: var(--accent);
 }
+.mantine-Tabs-tab[data-variant="pills"][data-active] {
+  color: var(--accent);
+  background-color: var(--active);
+}
 .mantine-Tabs-tabSection { flex: none; }
 .mantine-Tabs-tabLabel { white-space: normal; }
 .mantine-Table-th {

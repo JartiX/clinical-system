@@ -77,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "load-content":
             result = sync_vocabulary(session, content)
             from .hypotheses.import_guidelines import seed_guidelines
+            from .instruments import seed_instruments
 
+            seed_instruments(session, content)
             imported = seed_guidelines(session, settings.content_dir / "guidelines")
             from .terminology.service import _rows
             from .terminology_snapshots import save_snapshot

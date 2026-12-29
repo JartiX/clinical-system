@@ -21,6 +21,7 @@ import { enc, http } from "../../api/client";
 import { useDocuments, useMeasurements } from "../../api/queries";
 import { nameKey, plural } from "../../lib/format";
 import { useFacts, type Overview } from "../facts/facts";
+import { url as instrumentsUrl, type Summary } from "../instruments/instruments";
 import { Detail, EntryList } from "./Detail";
 import { caption, entriesFor, extent, lanes, toDay, toIso, type Range } from "./entries";
 import { Tracks } from "./Tracks";
@@ -122,6 +123,7 @@ function Workspace({ code }: { code: string }) {
   const { overview } = useFacts(code);
   const documents = useDocuments(code);
   const measurements = useMeasurements(code);
+  const scales = useQuery({ queryKey: ["instruments"], queryFn: () => http.get<Summary[]>(instrumentsUrl) });
   const checked = useQuery({
     queryKey: ["patient", code, "facts", "verified"],
     queryFn: () => http.get<Overview>("/api/patients/" + enc(code) + "/facts?verified_only=true"),
@@ -134,10 +136,11 @@ function Workspace({ code }: { code: string }) {
       facts.data &&
       documents.data &&
       measurements.data &&
-      entriesFor(facts.data, documents.data, measurements.data, verified),
-    [facts.data, documents.data, measurements.data, verified],
+      scales.data &&
+      entriesFor(facts.data, documents.data, measurements.data, verified, scales.data),
+    [facts.data, documents.data, measurements.data, verified, scales.data],
   );
-  const error = facts.error || documents.error || measurements.error;
+  const error = facts.error || documents.error || measurements.error || scales.error;
   if (error)
     return (
       <Alert color="red" title="Не удалось загрузить ленту">
@@ -149,6 +152,7 @@ function Workspace({ code }: { code: string }) {
             void facts.refetch();
             void documents.refetch();
             void measurements.refetch();
+            void scales.refetch();
           }}
         >
           Повторить

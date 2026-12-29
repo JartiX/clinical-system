@@ -73,8 +73,10 @@ export interface MeasurementItem {
 
 export interface Measurement {
   id: string;
+  instrument_version?: number;
   version: number;
   can_confirm: boolean;
+  model_eligible: boolean;
   code: string;
   date: string | null;
   epistemic_status: string;
@@ -84,6 +86,7 @@ export interface Measurement {
     reviewer?: string;
     review_note?: string | null;
     instrument_name: string;
+    instrument_version?: number;
     total: number | null;
     complete: boolean;
     demo_domains?: Record<string, number>;

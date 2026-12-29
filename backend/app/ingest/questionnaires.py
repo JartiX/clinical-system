@@ -1,9 +1,8 @@
 """Таблицы опросников в виде «одна строка — одно заполнение» (выгрузка Google Forms).
 
-Колонки распознаются по тексту заголовка: формулировки пунктов из
-instrument_items.csv, служебные колонки из table_columns.csv. В одном файле
-может быть несколько опросников (одна форма на два опросника). Ответы —
-текстовые подписи, баллы берутся из answer_scales.csv.
+Колонки распознаются по тексту пунктов действующей редакции и служебным
+заголовкам из table_columns.csv. В одном файле может быть несколько опросников.
+Текстовые ответы сверяются с ключом каждой редакции отдельно.
 """
 
 import csv
@@ -16,8 +15,10 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 import pandas as pd
+from sqlalchemy.orm import Session
 
-from ..content import Content, get_content, normalize
+from ..content import Content, normalize
+from ..instruments import scoring_key
 from .delimited import DelimiterError, read_rows
 from .readers import ReadError, decode_text
 
@@ -25,27 +26,35 @@ _EXCEL_EPOCH = datetime(1899, 12, 30)
 _TS_FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
 
 
-def can_confirm(value: dict) -> bool:
-    """Сверить сохранённую сумму и ответы с действующим ключом, не меняя результат."""
-    content = get_content()
-    inst = content.instruments.get(value.get("instrument"))
+def can_confirm(value: dict, db: Session | None = None) -> bool:
+    """Сверить ответы с ключом, по которому анкета была загружена."""
+    inst, scale = scoring_key(value, db)
     if not inst or inst.scoring != "sum" or not inst.answer_scale:
         return False
-    scale = content.answer_scales.get(inst.answer_scale, {})
+    if value.get("answer_scale") != inst.answer_scale:
+        return False
     if not scale or any(score is None for _, score in scale.values()):
         return False
     if not value.get("complete") or value.get("issues") or value.get("demo_domains"):
         return False
     items = value.get("items") or []
-    if len(items) != inst.item_count or {item.get("no") for item in items} != set(inst.items):
+    if not isinstance(items, list) or len(items) != inst.item_count:
+        return False
+    if any(not isinstance(item, dict) or type(item.get("no")) is not int for item in items):
+        return False
+    if {item["no"] for item in items} != set(inst.items):
         return False
     for item in items:
+        title = item.get("text")
+        if not isinstance(title, str) or normalize(title) != normalize(inst.items[item["no"]]):
+            return False
         answer = item.get("answer")
-        key = scale.get(normalize(answer)) if answer else None
+        key = scale.get(normalize(answer)) if isinstance(answer, str) else None
         if not key or type(item.get("score")) is not int or item["score"] != key[1]:
             return False
     total = value.get("total")
-    return type(total) is int and total == sum(item["score"] for item in items)
+    return (type(total) is int and value.get("stated_total") in (None, total)
+            and total == sum(item["score"] for item in items))
 
 
 @dataclass
@@ -283,6 +292,12 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
             inst = content.instruments[code]
             scale = content.answer_scales.get(inst.answer_scale or "", {})
             result = InstrumentResult(code=code)
+            demo = any(normalize(header).startswith("[демо] ") for _, _, header in cols)
+            if demo:
+                # Новые клинические ключи не применимы даже к частично демонстрационной форме.
+                scale = {key: (label, None) for key, (label, _) in content.answer_scales.get("demo_intensity", {}).items()}
+                if not all(normalize(header).startswith("[демо] ") for _, _, header in cols):
+                    result.issues.append("смешаны демонстрационные и обычные пункты")
             for col, no, header in sorted(cols, key=lambda c: c[1]):
                 raw = values[col]
                 if _is_blank(raw):
@@ -307,7 +322,7 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
                         result.demo_domains.clear()
                         break
                     result.demo_domains[domain] = result.demo_domains.get(domain, 0) + score
-            if inst.scoring == "sum" and len(scores) == inst.item_count and None not in scores:
+            if not demo and inst.scoring == "sum" and len(scores) == inst.item_count and None not in scores:
                 result.total = sum(scores)
             elif len(scores) != inst.item_count:
                 result.issues.append(f"неполная форма: найдено пунктов {len(scores)} из {inst.item_count}")
