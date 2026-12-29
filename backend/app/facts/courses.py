@@ -1,18 +1,11 @@
 """История назначений, сообщённого приёма и расхождения между источниками."""
 
-import re
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal
 from itertools import combinations
 
-_ACTIVE_ACTIONS = {"start", "change", "taking", "prescribed"}
-_DOSE = re.compile(
-    r"(?P<amount>\d+(?:[.,]\d+)?)\s*(?P<unit>мкг|мг|г|mcg|mg|g|мл|таб\.|капс\.|кап\.|ед|ме|доз|инг\.|вдох\.)"
-    r"(?P<daily>\s*/\s*(?:сут\.?|сутки|день|day))?"
-)
-_UNIT_FACTORS = {"мкг": 1, "мг": 1000, "г": 1000000, "mcg": 1, "mg": 1000, "g": 1000000}
+from .medication import ACTIVE_ACTIONS, dose_key, frequency_key, medication_state
 
 
 def _when(fact: dict, end: bool = False) -> date | None:
@@ -53,20 +46,11 @@ def _sort_key(fact: dict) -> tuple:
     )
 
 
-def _dose_key(value: str) -> tuple[str, bool, Decimal] | str:
-    text = " ".join(value.casefold().split())
-    if match := _DOSE.fullmatch(text):
-        factor = _UNIT_FACTORS.get(match["unit"])
-        unit = "мкг" if factor else match["unit"]
-        return unit, bool(match["daily"]), Decimal(match["amount"].replace(",", ".")) * (factor or 1)
-    return text
-
-
 def _estimated_end(fact: dict) -> date | None:
     """Срок относится к дате конкретного назначения, включая изменение дозы."""
     duration = fact.get("duration_days")
     start = _when(fact)
-    if not start or fact.get("precision") != "day" or not duration or duration < 1:
+    if not start or fact.get("precision") != "day" or fact.get("date_approximate") or not duration or duration < 1:
         return None
     if fact["action"] not in {"start", "prescribed", "change"} and not fact.get("since"):
         return None
@@ -105,15 +89,15 @@ def _add_fact(course: dict, fact: dict) -> None:
         course["start_precision"] = fact.get("precision", "unknown")
     dose = fact.get("dose")
     periods = course["periods"]
-    if dose and fact["action"] in _ACTIVE_ACTIONS:
+    if dose and fact["action"] in ACTIVE_ACTIONS:
         same_dose = (
             periods
             and not periods[-1].get("interrupted")
-            and _dose_key(periods[-1]["dose"]) == _dose_key(dose)
+            and dose_key(periods[-1]["dose"]) == dose_key(dose)
             and (
                 not fact.get("frequency")
                 or not periods[-1].get("frequency")
-                or fact["frequency"] == periods[-1]["frequency"]
+                or frequency_key(fact["frequency"]) == frequency_key(periods[-1]["frequency"])
             )
         )
         if same_dose:
@@ -122,7 +106,7 @@ def _add_fact(course: dict, fact: dict) -> None:
             periods[-1]["fact_ids"] = list(dict.fromkeys(periods[-1]["fact_ids"] + _fact_ids([fact])))
             periods[-1]["last_evidence_date"] = fact.get("date") or periods[-1]["last_evidence_date"]
         else:
-            if all(_dose_key(dose) != _dose_key(old_dose) for old_dose in course["doses"]):
+            if all(dose_key(dose) != dose_key(old_dose) for old_dose in course["doses"]):
                 course["doses"].append(dose)
             if periods and fact.get("date") and fact["action"] == "change":
                 periods[-1]["end"] = fact["date"]
@@ -158,7 +142,7 @@ def _courses(group: list[dict], basis: str, gap_days: int) -> list[dict]:
     current = None
     current_closed = False
     for fact in sorted(group, key=_sort_key):
-        handling_start = fact["action"] in _ACTIVE_ACTIONS
+        handling_start = fact["action"] in ACTIVE_ACTIONS
         if not current and not handling_start:
             if fact["action"] == "stop":
                 current = _course(fact, basis)
@@ -204,7 +188,7 @@ def _same_source(left: dict, right: dict) -> bool:
 
 def _span(fact: dict) -> tuple[date, date] | None:
     start = _when(fact)
-    if start is None:
+    if start is None or fact.get("date_approximate") or fact.get("precision") in {"approximate", "unknown"}:
         return None
     end = _when(fact, end=True)
     if end:
@@ -229,7 +213,7 @@ def _with_plan_ends(group: list[dict]) -> list[dict]:
                 end = None
             if explicit := _when(fact, end=True):
                 end = _last_day(explicit, fact.get("end_precision"))
-            elif fact["action"] in _ACTIVE_ACTIONS:
+            elif fact["action"] in ACTIVE_ACTIONS:
                 end = _estimated_end(fact) or end
                 if end:
                     fact = dict(fact, end_date=end.isoformat(), end_precision="day")
@@ -242,7 +226,7 @@ def _periods_cover(group: list[dict], planned: dict, observation: dict) -> bool:
     plan_date = _when(planned)
     observation_date = _when(observation)
     plan_end = _when(planned, end=True)
-    if plan_date is None or observation_date is None:
+    if not _span(planned) or not _span(observation) or plan_date is None or observation_date is None:
         return False
     if observation_date < plan_date:
         return _overlap(planned, observation)
@@ -256,7 +240,9 @@ def _periods_cover(group: list[dict], planned: dict, observation: dict) -> bool:
         and later.get("action") != "not_taking"
         and (later.get("dose") or later.get("action") in {"stop", "start"})
         and (later_date := _when(later)) is not None
-        and plan_date < later_date <= observation_date
+        and (plan_date < later_date <= observation_date or (
+            later["action"] == "stop" and plan_date == later_date
+        ))
         for later in group
     )
 
@@ -264,21 +250,17 @@ def _periods_cover(group: list[dict], planned: dict, observation: dict) -> bool:
 def _medication_conflicts(group: list[dict]) -> list[dict]:
     # При неизменной дозе и отсутствии отрицаний не нужно попарно сравнивать все визиты.
     if not any(item["action"] == "not_taking" for item in group):
-        doses = {_dose_key(item["dose"]) for item in group if item.get("dose")}
+        doses = {dose_key(item["dose"]) for item in group if item.get("dose")}
         if len(doses) < 2:
             return []
     conflicts = {}
     plans = _with_plan_ends(group)
     for (left, left_plan), (right, right_plan) in combinations(zip(group, plans, strict=True), 2):
-        if left.get("negated") and left["action"] != "not_taking":
-            continue
-        if right.get("negated") and right["action"] != "not_taking":
-            continue
         same_basis = _basis(left) == _basis(right)
         if (
             same_basis
             and right["action"] == "change"
-            and left["action"] in _ACTIVE_ACTIONS
+            and left["action"] in ACTIVE_ACTIONS
             and left.get("precision") == right.get("precision") == "day"
             and left.get("date") != right.get("date")
         ):
@@ -291,8 +273,8 @@ def _medication_conflicts(group: list[dict]) -> list[dict]:
             and {left["action"], right["action"]}.intersection({"start", "change", "stop"})
         ):
             continue
-        if all(fact["action"] in _ACTIVE_ACTIONS and fact.get("dose") for fact in (left, right)):
-            a, b = _dose_key(left["dose"]), _dose_key(right["dose"])
+        if all(fact["action"] in ACTIVE_ACTIONS and fact.get("dose") for fact in (left, right)):
+            a, b = dose_key(left["dose"]), dose_key(right["dose"])
             # Например, количество таблеток и массу нельзя сравнить без пересчёта.
             if not isinstance(a, tuple) or not isinstance(b, tuple) or a[:2] != b[:2] or a == b:
                 continue
@@ -319,7 +301,7 @@ def _medication_conflicts(group: list[dict]) -> list[dict]:
                 conflict["fact_ids"] = list(dict.fromkeys(conflict["fact_ids"] + _fact_ids([left, right])))
         elif {left["action"], right["action"]}.intersection({"not_taking"}):
             absent, active = (left, right) if left["action"] == "not_taking" else (right, left)
-            if active["action"] not in _ACTIVE_ACTIONS:
+            if active["action"] not in ACTIVE_ACTIONS:
                 continue
             same_time = _overlap(absent, active)
             if _basis(active) == "prescribed" and _basis(absent) == "actual":
@@ -364,11 +346,14 @@ def summarize(facts: list[dict], *, gap_days: int = 0) -> dict:
     medications = defaultdict(list)
     findings = defaultdict(list)
     for fact in facts:
-        if fact.get("status", "unconfirmed") == "rejected" or fact.get("uncertain") or fact.get("review_reason"):
+        if (
+            fact.get("status") == "rejected" or fact.get("uncertain") or fact.get("review_reason")
+            or fact.get("subject", "patient") != "patient"
+        ):
             continue
         key = fact.get("code") or fact["label"].casefold()
-        if fact["fact_type"] == "medication" and fact.get("action") in _ACTIVE_ACTIONS | {"stop", "not_taking"}:
-            if not fact.get("negated") or fact["action"] == "not_taking":
+        if fact["fact_type"] == "medication":
+            if medication_state(fact) is not None:
                 medications[key].append(fact)
         elif fact["fact_type"] in {"diagnosis", "symptom", "event"}:
             findings[(fact["fact_type"], key)].append(fact)

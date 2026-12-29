@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..assistant import fragments, hints, review
+from ..assistant.grouping import MAX_REVIEW_FACTS
 from ..assistant.plans import Changed, consume, issue, signature
 from ..auth.access import clinical_session_active
 from ..db import get_session
@@ -53,7 +54,7 @@ class Excerpt(Confirmation):
 
 class Selection(Confirmation):
     task: review.Task
-    fact_ids: list[UUID] = Field(min_length=1, max_length=12)
+    fact_ids: list[UUID] = Field(min_length=1, max_length=MAX_REVIEW_FACTS)
 
     @model_validator(mode="after")
     def unique(self):
@@ -84,19 +85,12 @@ def _process(db, patient, body, prepare, kind):
             if kind == "fragment_assist":
                 fields = plan.preview()
             else:
-                if not plan.options:
-                    help_text = {
-                        "changes": "Выберите связанные записи за разные дни с точными датами.",
-                        "discrepancies": "Выберите записи об одном понятии с различающимися сведениями.",
-                        "clarify": "Нет оснований для уточнения в этих полях. Можно проверить сами цитаты.",
-                    }
-                    raise HTTPException(422, "Запрос к модели не нужен. " + help_text[body.task])
                 fields = {
                     "records": plan.records,
                     "observations": plan.observations(),
                     "option_count": len(plan.options),
                 }
-            if not route or (kind == "fact_assist" and len(plan.options) == 1):
+            if not route or (kind == "fact_assist" and len(plan.options) < 2):
                 return {"token": None, "route": None, **fields}
             return {**issue(db, patient, route, signature(route, patient, kind, plan.fingerprint)), **fields}
         fingerprint = signature(route, patient, kind, plan.fingerprint)

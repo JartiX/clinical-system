@@ -9,6 +9,7 @@ from ..extraction.measurements import reference_status
 from ..ingest.questionnaires import can_confirm
 from ..instruments import scoring_key, standard_maxima
 from ..models import Fact
+from .medication import daily_count, medication_state
 
 
 def exact_day(fact: Fact):
@@ -91,7 +92,9 @@ def _checked_fields(fact: Fact, index: dict[tuple[str, str], Term]) -> dict:
     }
     if fact.fact_type == "measurement" and not (term.calculation == "ecg" and fact.value.get("qualitative")):
         item.update(checked_measurement(fact, term))
-    if fact.fact_type == "medication":
+    if fact.fact_type == "medication" and medication_state(fact.value) is True:
+        if count := daily_count(fact.value.get("frequency"), (source.quote for source in fact.sources)):
+            item["times_per_day"] = count
         dose = fact.value.get("dose")
         if isinstance(dose, str) and re.fullmatch(
             r"[0-9]{1,5}(?:[.,][0-9]{1,4})? (?:мг|мкг|г|мл|таб[.]|капс[.])(?:/сут)?", dose

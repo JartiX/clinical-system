@@ -153,6 +153,7 @@ interface Report {
 }
 export interface Overview {
   facts: Fact[];
+  related_groups: RelatedGroup[];
   comparisons: Comparison[];
   queued: boolean;
   courses: (Period & {
@@ -172,6 +173,16 @@ export interface Overview {
   model_plan: { id: string; title: string; date: string | null; parts: number; processed: number; total: number; failed: boolean }[];
   documents: number;
   last_run: { status: string; report: Partial<Report> } | null;
+}
+
+export interface RelatedGroup {
+  fact_ids: string[];
+  changes: { kind: "dose" | "frequency" | "intake" | "amount" | "polarity"; fact_ids: string[] }[];
+  conflicts: { message: string; kind: string; fact_ids: string[] }[];
+  gaps: { message: string; fact_ids: string[] }[];
+  plan_and_actual: boolean;
+  selection: { ids: string[]; task: "changes" | "discrepancies" | "clarify" } | null;
+  repetitions: { id: string; decision?: ComparisonDecision | null }[];
 }
 
 export const comparisonLabels = {

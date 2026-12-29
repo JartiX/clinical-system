@@ -121,7 +121,7 @@ function Workspace({ code }: { code: string }) {
           {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
           {pending > 0 && " · Ждут обработки: " + pending}
           {failed > 0 && " · Ошибок: " + failed}
-          {assisting && " · " + plural(facts.length, "факт", "факта", "фактов")}
+          {assisting && " · " + plural(facts.length, "факт из текста", "факта из текста", "фактов из текста")}
         </Text>
       </Stack>
       {selected && !fact && !review.isPending && !overview.isFetching && (
@@ -141,7 +141,7 @@ function Workspace({ code }: { code: string }) {
             ["facts", "Факты", facts.length],
             ...(facts.length ? [
               ["courses", "Курсы", courses.length],
-              ["conflicts", mobile ? "Расхождения" : "Противоречия", conflicts.length],
+              ["conflicts", "Расхождения", conflicts.length],
               ["comparisons", "Повторы", comparisons.filter(needsComparison).length],
             ] : []),
             ...(canAssist ? [["assistance", "Помощник", data.assistant_pending]] : []),
@@ -315,7 +315,7 @@ function Workspace({ code }: { code: string }) {
         </Tabs.Panel>
         <Tabs.Panel value="conflicts">
           <Stack gap="xs">
-            {!conflicts.length && <Text c="dimmed">Противоречий не найдено.</Text>}
+            {!conflicts.length && <Text c="dimmed">Расхождений для сверки не найдено.</Text>}
             {conflicts.map((conflict, i) => (
               <Paper withBorder p="sm" key={i}>
                 <Stack gap={6}>

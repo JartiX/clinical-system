@@ -1,4 +1,4 @@
-import { Alert, Anchor, Button, Checkbox, Group, Paper, Select, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Anchor, Button, Checkbox, Group, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -10,9 +10,21 @@ import { factTitle, type AssistantProps } from "./common";
 import styles from "./Assistance.module.css";
 
 const tasks = {
-  changes: "Проследить изменения",
-  clarify: "Что уточнить",
-  discrepancies: "Найти расхождения",
+  changes: {
+    title: "Проследить изменения",
+    help: "Сравните разные дни. Например, на первом визите симптом отрицали, на следующем отметили.",
+    requirement: "Выберите от 2 до 12 связанных записей с разными точными датами.",
+  },
+  discrepancies: {
+    title: "Найти расхождения",
+    help: "Сверьте сведения об одном понятии. Например, назначено 50 мг, а пациент сообщает о приёме 25 мг.",
+    requirement: "Выберите от 2 до 12 записей об одном препарате, симптоме или показателе.",
+  },
+  clarify: {
+    title: "Что уточнить",
+    help: "Проверьте, где не хватает точной даты, есть оговорка или единица измерения взята из справочника.",
+    requirement: "Выберите от 1 до 12 записей. Достаточно одного факта с неполными сведениями.",
+  },
 };
 type Task = keyof typeof tasks;
 type Route = Overview["model_route"];
@@ -28,17 +40,20 @@ type Result = {
   discarded: number;
   error?: string;
 };
-type Props = AssistantProps & { route: Route; eligible: Fact[]; close: () => void };
+export type ReviewSelection = { ids: string[]; task?: Task };
+type Props = AssistantProps & { route: Route; eligible: Fact[]; initial: ReviewSelection; close: () => void };
 
-export function FactReview({ code, eligible, route, busy, show, close }: Props) {
+export function FactReview({ code, eligible, route, initial, busy, show, close }: Props) {
   const client = useQueryClient();
   const url = "/api/patients/" + enc(code) + "/assistant/review";
-  const [picked, setPicked] = useState<Fact[]>([]);
-  const [task, setTask] = useState<Task>(eligible.length > 1 ? "changes" : "clarify");
+  const [picked, setPicked] = useState<Fact[]>(() => eligible.filter(f => initial.ids.includes(f.id)));
+  const [task, setTask] = useState<Task>(initial.task ?? (eligible.length > 1 ? "changes" : "clarify"));
   const [approved, setApproved] = useState(false);
   const [raw, setRaw] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const submitted = useRef(false);
+  const [direct, setDirect] = useState(initial.ids.length > 0);
+  const started = useRef(false);
   const stale = picked.some(f => !eligible.some(item => item.id === f.id && item.version === f.version));
   const preview = useMutation({
     retry: false,
@@ -64,12 +79,19 @@ export function FactReview({ code, eligible, route, busy, show, close }: Props) 
   const locked = busy || preview.isPending || send.isPending;
   const invalid = stale || (!!plan?.route && plan.route !== route);
   const finished = send.isSuccess || send.isError;
+  useEffect(() => {
+    if (!direct || started.current || busy || invalid || !picked.length) return;
+    started.current = true;
+    // Собираем только локальную сверку. Внешний запрос требует отдельного действия.
+    preview.mutate();
+  }, [direct, busy, invalid, picked.length, preview.mutate]);
   const submit = () => {
     if (submitted.current || !preview.data?.plan.token || locked || invalid || (route === "synthetic" && !approved)) return;
     submitted.current = true;
     send.mutate(preview.data);
   };
   const edit = () => {
+    setDirect(false);
     submitted.current = false;
     preview.reset();
     send.reset();
@@ -87,28 +109,46 @@ export function FactReview({ code, eligible, route, busy, show, close }: Props) 
           <Title ref={title} tabIndex={-1} order={4}>
             {finished ? "Результат сопоставления" : plan ? "Сверка записей" : "Сопоставить факты"}
           </Title>
-          <Anchor component="button" size="sm" onClick={close} disabled={send.isPending}>К подсказкам</Anchor>
+          <Anchor component="button" size="sm" onClick={close} disabled={send.isPending}>К связанным записям</Anchor>
         </Group>
         {invalid && <Alert color="orange">
           Доступность модели или выбранные записи изменились. Проверьте состав запроса заново.
         </Alert>}
-        {!plan ? <>
-          <Text size="sm">
-            Выберите {task === "clarify" ? "от 1" : "от 2"} до 12 принятых или исправленных фактов с кодом и источником.
-            Предпросмотр не вызывает модель.
-          </Text>
-          <Select label="Задача" value={task} disabled={locked} allowDeselect={false}
-            data={Object.entries(tasks).map(([value, label]) => ({ value, label }))}
-            onChange={value => { if (value) setTask(value as Task); preview.reset(); }} />
+        {!plan && direct ? <>
+          {preview.error ? <Alert color="orange">{preview.error.message}</Alert>
+            : !invalid && <Text size="sm" role="status">Сверяем выбранные записи в приложении…</Text>}
+          {(preview.error || invalid) && <Group><Button variant="default" onClick={edit}>Изменить выбор</Button></Group>}
+        </> : !plan ? <>
+          <div className={styles.tasks} role="group" aria-label="Задача сопоставления">
+            {(Object.keys(tasks) as Task[]).map(key => (
+              <button key={key} type="button" aria-pressed={key === task} disabled={locked}
+                onClick={() => { setTask(key); preview.reset(); }}>
+                <span>{tasks[key].title}</span>
+                <span>{tasks[key].help}</span>
+              </button>
+            ))}
+          </div>
+          <Stack gap={3}>
+            <Text size="sm" fw={550} aria-live="polite">{tasks[task].requirement}</Text>
+            <Text size="sm" c="dimmed">
+              Здесь доступны принятые и исправленные факты с кодом и источником. Первая сверка проходит без вызова модели.
+            </Text>
+          </Stack>
           <Picker eligible={eligible} picked={picked} disabled={locked}
             change={next => { setPicked(next); preview.reset(); }} />
           {preview.error && <Alert color="red">{preview.error.message}</Alert>}
+          {stale && <Group><Button variant="default" onClick={edit}>Убрать устаревшие</Button></Group>}
           <Group>
             <Button loading={preview.isPending} disabled={locked || invalid || picked.length < (task === "clarify" ? 1 : 2)}
               onClick={() => preview.mutate()}>Проверить данные</Button>
           </Group>
         </> : <>
-          <Text size="sm" fw={600}>{tasks[task]} · {plan.route === "local" ? "Локальная модель" : plan.route ? "Внешняя модель" : "Без модели"}</Text>
+          <Group justify="space-between" gap="xs">
+            <Text size="sm" fw={600}>{tasks[task].title} · {finished
+              ? plan.route === "local" ? "Локальная модель" : "Внешняя модель"
+              : "Сверка в приложении"}</Text>
+            {!finished && plan.route && <Button variant="default" size="xs" onClick={edit} disabled={locked}>Изменить выбор</Button>}
+          </Group>
           {!stale && !!plan.observations.length && <div className={styles.comparison}>
             <Stack gap="xs" miw={0}>
               <Text size="sm" fw={600}>Основания</Text>
@@ -159,15 +199,17 @@ export function FactReview({ code, eligible, route, busy, show, close }: Props) 
             {!!send.data?.discarded && <Text size="sm" c="dimmed">Отброшено при проверке — {send.data.discarded}</Text>}
             <Group><Button variant="default" onClick={edit}>К выбору фактов</Button></Group>
           </> : !plan.route || plan.option_count < 2 ? <>
-            <Text size="sm" c="dimmed">{plan.option_count === 1
+            <Text size="sm" c="dimmed">{!plan.option_count
+              ? "В выбранных полях нет оснований для вопросов по этой задаче. Можно сверить цитаты или изменить выбор. Запрос к модели не отправлен."
+              : plan.option_count === 1
               ? "Найден один вопрос для сверки. Дополнительный запрос к модели не требуется."
               : "Для этой карты вызов модели отключён."}</Text>
             <Group><Button variant="default" onClick={edit}>Изменить выбор</Button></Group>
           </> : <>
             <Title order={5}>Что получит модель</Title>
             <Text size="sm">
-              F1, F2 и далее — номера в порядке выбора. День 0 — первая точная дата среди выбранных фактов.
-              Ниже все передаваемые значения. Цитаты и названия документов остаются в карте.
+              {plan.route === "synthetic" ? "Внешняя модель" : "Локальная модель"} пока не вызывалась.
+              День 0 — первая точная дата среди выбранных фактов. Цитаты и названия документов остаются в карте.
             </Text>
             <Checkbox size="sm" label="Показать исходные значения полей" checked={raw}
               onChange={event => setRaw(event.currentTarget.checked)} />
@@ -178,7 +220,6 @@ export function FactReview({ code, eligible, route, busy, show, close }: Props) 
               onChange={e => setApproved(e.currentTarget.checked)}
               label="Я проверил(а), что все данные синтетические, и разрешаю платный внешний запрос" />}
             <Group gap="xs">
-              <Button variant="default" onClick={edit} disabled={locked}>Изменить выбор</Button>
               <Button loading={send.isPending} disabled={locked || invalid || (plan.route === "synthetic" && !approved)}
                 onClick={submit}>Выбрать приоритетные вопросы</Button>
             </Group>
@@ -198,25 +239,27 @@ function Picker({ eligible, picked, disabled, change }: {
   const matches = eligible.filter(f => !q || nameKey([
     factTitle(f), f.code, f.date, summary(f), ...f.sources.flatMap(s => [s.title, s.quote]),
   ].join(" ")).includes(q));
-  const remove = (fact: Fact) => change(picked.filter(f => f !== fact));
+  const remove = (fact: Fact) => change(picked.filter(f => f.id !== fact.id));
   return <>
     <TextInput label="Найти по названию, коду, дате или цитате" leftSection={<IconSearch size={16} />}
       value={search} onChange={e => { setSearch(e.currentTarget.value); setLimit(20); }} />
-    <Stack gap="sm" mah={320} style={{ overflowY: "auto" }} p={4} key={q}>
+    <Stack gap="xs" p={4} key={q}>
       {!matches.length && <Text size="sm" c="dimmed">По вашему запросу фактов нет.</Text>}
       {matches.slice(0, limit).map(f => {
         const selected = picked.find(item => item.id === f.id);
         const detail = summary({ ...f, dose: null, amount: null });
         const description = f.code && !detail.startsWith(f.code) ? [f.code, detail].filter(Boolean).join(" · ") : detail;
-        return <Checkbox key={f.id} checked={!!selected} disabled={disabled || (!selected && picked.length >= 12)}
-          label={<>
+        return <label key={f.id} className={styles.choice}>
+          <input type="checkbox" checked={!!selected} disabled={disabled || (!selected && picked.length >= 12)}
+            onChange={() => selected ? remove(selected) : change([...picked, f])} />
+          <span>
             <Text component="span" fw={600} size="sm">{factTitle(f)}</Text>
             <Text component="span" display="block" size="sm">{description}</Text>
             <Text component="span" display="block" size="sm" c="dimmed">
               {f.sources[0].title} · «{f.sources[0].quote}»
             </Text>
-          </>}
-          onChange={() => selected ? remove(selected) : change([...picked, f])} />;
+          </span>
+        </label>;
       })}
       {matches.length > limit && <Anchor component="button" size="sm" onClick={() => setLimit(limit + 20)}>
         Показать ещё · осталось {matches.length - limit}
@@ -238,6 +281,7 @@ function Picker({ eligible, picked, disabled, change }: {
 const labels: Record<string, string> = {
   type: "Тип", code: "Код", term: "Термин", day: "День", negated: "Отрицание", uncertain: "Под вопросом",
   missing: "Значение отсутствует", author: "Автор", intent: "Характер записи", action: "Действие", dose: "Доза",
+  has_dose: "Доза указана", times_per_day: "Приёмов в сутки",
   amount: "Значение", unit: "Единица", derived: "Расчётное", unit_inferred: "Единица определена косвенно",
   reference_status: "Относительно интервала", comparator: "Знак сравнения",
 };

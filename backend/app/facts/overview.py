@@ -3,6 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..assistant.grouping import group_facts
 from ..assistant.hints import pending_count
 from ..config import settings
 from ..extraction.catalog import active_catalog
@@ -68,9 +69,14 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
     if verified_only:
         # Повторный расчёт исключает влияние непроверенных назначений на границы курсов.
         items = [f for f in items if f["status"] in {"confirmed", "corrected"} and not f.get("review_reason")]
-    items.sort(key=lambda i: (
-        i.get("date") or "9999", i["sources"][0]["doc_id"] if i["sources"] else "", i["start"], i["label"]
-    ))
+    items.sort(
+        key=lambda i: (
+            i.get("date") or "9999",
+            i["sources"][0]["doc_id"] if i["sources"] else "",
+            i["start"],
+            i["label"],
+        )
+    )
     latest = session.scalar(
         select(IngestionRun)
         .where(
@@ -82,10 +88,17 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         .limit(1)
     )
     summary = summarize(items, gap_days=settings.course_gap_days)
+    groups = group_facts(items, summary["conflicts"])
+    # Разные значения за один период нужно сверить и перед групповым принятием.
+    # Одинаковые ссылки на дозы и отрицания уже есть в сводке курсов.
+    summary["conflicts"].extend(
+        issue for group in groups for issue in group["conflicts"] if issue["kind"] in {"amount", "frequency"}
+    )
     return {
         "facts": items,
         "comparisons": comparisons if not verified_only else [],
         **summary,
+        "related_groups": groups if not verified_only else [],
         "pending": states.count("pending"),
         "failed": states.count("failed") + states.count("model_failed"),
         "model_failed": states.count("model_failed"),

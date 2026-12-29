@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from ..extraction.catalog import active_catalog
+from ..extraction.measurements import normalized_unit
+from ..facts.medication import dose_key, medication_state
 from ..facts.model_fields import fact_records
 from ..hypotheses.repository import verified_facts
 from ..model_privacy import require_safe_text, sources_match
@@ -33,6 +35,9 @@ QUESTIONS = {
         "Что в документах подтверждает фактический приём назначенного препарата?",
     ),
     "dose": ("Различаются записи о дозе", "Когда и в каком контексте указаны разные дозы одного препарата?"),
+    "frequency": ("Различается частота приёма", "Какой режим назначен и в какие дни он соблюдался?"),
+    "dosage": ("Уточнить дозу", "Указана ли доза в документе или её нужно уточнить при беседе?"),
+    "mention": ("Препарат только упомянут", "Было ли назначение или сообщение о фактическом приёме?"),
     "value": ("Различаются значения", "Сопоставимы ли условия и способ измерения?"),
     "action": (
         "Разные действия с препаратом",
@@ -125,17 +130,41 @@ class ReviewPlan:
 def _differences(a, b):
     if (a["type"], a["code"]) != (b["type"], b["code"]):
         return
-    if a["negated"] != b["negated"]:
+    if any(row.get("uncertain") or row.get("missing") for row in (a, b)):
+        return
+    if a["type"] != "medication" and a["negated"] != b["negated"]:
         yield "polarity"
     if a["type"] == "medication":
+        states = medication_state(a), medication_state(b)
+        if None in states:
+            return
         if {a.get("intent"), b.get("intent")} == {"actual", "prescription"}:
             yield "exposure"
-        for field in ("dose", "action"):
-            if a.get(field) and b.get(field) and a[field] != b[field]:
-                yield field
+        if all(states) and a.get("dose") and b.get("dose"):
+            first, second = dose_key(a["dose"]), dose_key(b["dose"])
+            if (
+                isinstance(first, tuple)
+                and isinstance(second, tuple)
+                and first[:2] == second[:2]
+                and first != second
+            ):
+                yield "dose"
+        if (
+            all(states)
+            and a.get("times_per_day")
+            and b.get("times_per_day")
+            and a["times_per_day"] != b["times_per_day"]
+        ):
+            yield "frequency"
+        if a.get("action") and b.get("action") and a["action"] != b["action"]:
+            yield "action"
     if (
         a["type"] == "measurement"
-        and a.get("unit") == b.get("unit")
+        and a.get("unit")
+        and b.get("unit")
+        and normalized_unit(a["unit"]) == normalized_unit(b["unit"])
+        and not any(r.get("negated") or r.get("comparator") or r.get("unit_inferred") for r in (a, b))
+        and bool(a.get("derived")) == bool(b.get("derived"))
         and ("amount" in a and "amount" in b and a["amount"] != b["amount"])
     ):
         yield "value"
@@ -152,6 +181,11 @@ def _questions(task: Task, records: dict[str, dict]):
                 yield "timing", [key]
             if row.get("unit_inferred"):
                 yield "units", [key]
+            if row["type"] == "medication":
+                if row.get("action") in {None, "mention"}:
+                    yield "mention", [key]
+                elif medication_state(row) is True and not row.get("has_dose"):
+                    yield "dosage", [key]
     for (first, a), (second, b) in combinations(records.items(), 2):
         dated = "day" in a and "day" in b and a["day"] != b["day"]
         if task == "changes" and not dated:
@@ -165,7 +199,10 @@ def _questions(task: Task, records: dict[str, dict]):
             and not any(
                 row["negated"]
                 or row["uncertain"]
-                or (row["type"] == "medication" and row.get("intent") != "actual")
+                or (
+                    row["type"] == "medication"
+                    and (row.get("intent") != "actual" or medication_state(row) is not True)
+                )
                 for row in (a, b)
             )
         ):
@@ -183,6 +220,10 @@ def prepare(db: Session, patient: Patient, task: Task, fact_ids: list[UUID]) -> 
         raise Changed()
     with active_catalog(db):
         rows = fact_records(selected)
+    for key, fact in selected.items():
+        if fact.fact_type == "medication":
+            # Не превращаем нестандартную, исключённую из пакета дозу в «отсутствующую».
+            rows[key]["has_dose"] = bool(fact.value.get("dose"))
     for row in rows.values():
         require_safe_text(
             *(str(value) for value in row.values() if not isinstance(value, bool)),

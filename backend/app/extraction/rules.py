@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
+from ..facts.medication import FREQUENCY as _FREQUENCY
 from .catalog import Term
 from .catalog import terms as _terms
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
@@ -76,11 +77,6 @@ _DOSE_RE = re.compile(
     r"(?P<daily>\s*/\s*(?:сутки|сут|день|day)|\s+в\s+(?:сутки|день))?(?!\w|\s*/)"
 )
 _STRENGTH = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:мкг|мг|mg|mcg)\s*/\s*(?:доз\w*|вдох\w*|мл|ml)\b")
-_FREQUENCY = re.compile(
-    r"\b(?:\d+\s*(?:р\.?|раз(?:а)?)\s*(?:в|/)\s*(?:день|сутки|сут|д)|ежедневно|утром|вечером|"
-    r"(?:дважды|трижды)\s+в\s+(?:день|сутки)|каждое\s+утро|каждый\s+вечер|"
-    r"на\s+ночь|по\s+(?:потребности|необходимости)|не\s*регулярно|через\s+день)\b"
-)
 _HALF_OF_PRESCRIPTION = re.compile(
     r"\b(?:половин[ауеы]|пол|1/2)\s+(?:от\s+)?(?:назначенн\w*|прописанн\w*|рекомендованн\w*)\s+доз\w*"
 )
