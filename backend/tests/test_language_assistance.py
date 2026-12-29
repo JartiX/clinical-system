@@ -563,3 +563,46 @@ def test_changed_provider_stops_automatic_continuation(client, engine, monkeypat
     view = client.get(URL).json()
     assert not view["queued"] and view["model_failed"] == 1
     assert view["last_run"]["report"]["reason"] == "route_changed"
+
+
+def test_invalid_long_reply_is_split_without_duplicate_or_lost_span(monkeypatch):
+    intro = "Вводное предложение. " * 92
+    quote = "Беспокоит звон в ушах"
+    tail = "Ещё одно предложение. " * 100
+    text = intro + quote + ". " + tail
+    doc = SimpleNamespace(text=text, doc_type="interview_transcript", doc_date=None, data_class="synthetic")
+    calls = []
+
+    def respond(prompt):
+        calls.append({"status":"ok"})
+        if len(calls)==1:
+            calls[-1]["status"]="failed"
+            raise GatewayError("invalid_response")
+        rows=[_item("symptom",quote,"звон в ушах")] if quote in prompt else []
+        return json.dumps({"extractions":rows},ensure_ascii=False)
+
+    gateway = SimpleNamespace(data_class="synthetic",complete=respond,calls=calls)
+    monkeypatch.setattr(settings, "model_max_calls", 5)
+    (item,), discarded = model_candidates(doc, gateway)
+    assert not discarded and len(calls)==3 and calls[0]["subdivided"]
+    assert item["start"]==len(intro) and text[item["start"]:item["end"]]==quote
+
+
+def test_invalid_long_reply_stops_on_small_parts_and_privacy_is_not_retried(monkeypatch):
+    from app.extraction.model import InterruptedExtraction
+
+    doc = SimpleNamespace(text="Текст. "*600, doc_type="interview_transcript", doc_date=None, data_class="synthetic")
+    for reason in ("invalid_response","privacy","unavailable"):
+        calls = []
+        def respond(prompt, error=reason, log=calls):
+            log.append({"status":"failed"})
+            raise GatewayError(error)
+        gateway = SimpleNamespace(data_class="synthetic",complete=respond,calls=calls)
+        monkeypatch.setattr(settings, "model_max_calls", 20)
+        with pytest.raises(InterruptedExtraction,match=reason) as exc:
+            model_candidates(doc, gateway)
+        assert exc.value.cursor==0
+        if reason=="invalid_response":
+            assert 2<=len(calls)<=5
+        else:
+            assert len(calls)==1

@@ -27,7 +27,7 @@ from .model_context import (
 )
 from .model_request import request_extractions
 from .rules import _fold, extract
-from .windows import SIZE, Window, windows
+from .windows import SIZE, Window, subdivide, windows
 
 
 def _conditional_advice(text: str) -> bool:
@@ -118,7 +118,9 @@ def model_candidates(
     if local_candidates is None:
         local_candidates = extract(doc.text, doc.doc_date, doc.doc_type)
     cursor = getattr(doc, "model_cursor", 0) or 0
-    for window in [focus] if focus else windows(doc.text, cursor):
+    queue = [focus] if focus else list(reversed(list(windows(doc.text, cursor))))
+    while queue:
+        window = queue.pop()
         text = outbound[window.start : window.end]
         if not text.replace("■", "").strip():
             continue
@@ -131,6 +133,16 @@ def model_candidates(
             if hidden and getattr(gateway, "calls", None):
                 gateway.calls[-1]["masked"] = True
         except GatewayError as exc:
+            # Не зацикливаемся на границе партии, если ещё нет успешного ответа.
+            if (
+                not focus and str(exc) == "invalid_response"
+                and len(getattr(gateway, "calls", ())) < settings.model_max_calls
+                and (parts := subdivide(outbound, window))
+            ):
+                if getattr(gateway, "calls", None):
+                    gateway.calls[-1]["subdivided"] = True
+                queue.extend(reversed(parts))
+                continue
             raise InterruptedExtraction(str(exc), window.cursor, items, discarded) from None
         found, rejected = _validate_window(
             doc, window, hits, local_candidates, blocked_spans, ambiguous_spans

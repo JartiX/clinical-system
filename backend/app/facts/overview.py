@@ -114,7 +114,9 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "model_route": ("local" if route.local else "synthetic") if route else None,
         "model_progress": {
             "processed": sum(call.get("status") == "ok" for call in queued.report.get("model_calls", [])),
-            "total": queued.report["total_parts"],
+            "total": queued.report["total_parts"] + sum(
+                bool(call.get("subdivided")) for call in queued.report.get("model_calls", [])
+            ),
         } if queued and queued.report.get("total_parts") else None,
         "model_plan": plan,
         "queued": queued is not None,

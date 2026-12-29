@@ -41,3 +41,17 @@ def windows(text: str, cursor: int = 0):
         end = len(text) if limit >= len(text) else _edge(text, limit - 800, limit, last=True)
         yield Window(start, cursor, end)
         cursor = end
+
+
+def subdivide(text: str, window: Window) -> tuple[Window, Window] | None:
+    """При обрыве ответа сократить только неразобранную часть, оставив контекст на стыке."""
+    size = window.end - window.cursor
+    if window.selection or size < 1400:
+        return None
+    middle = window.cursor + size // 2
+    pivot = _edge(text, middle - size // 10, middle + size // 10, last=True)
+    if not window.cursor < pivot < window.end:
+        return None
+    overlap = min(OVERLAP, size // 5)
+    start = _edge(text, max(window.start, pivot - overlap - 120), pivot - overlap, last=False)
+    return Window(window.start, window.cursor, pivot), Window(start, pivot, window.end)
