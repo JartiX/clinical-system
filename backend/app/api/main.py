@@ -38,6 +38,7 @@ from .measurements import router as measurement_router
 from .repetitions import router as repetitions_router
 from .suggestions import router as suggestions_router
 from .terminology import router as terminology_router
+from .terminology_imports import router as terminology_imports_router
 
 # документация под /api, чтобы открываться через прокси веб-интерфейса
 app = FastAPI(
@@ -76,6 +77,7 @@ app.include_router(hypotheses_router)
 app.include_router(measurement_router)
 app.include_router(repetitions_router)
 app.include_router(suggestions_router)
+app.include_router(terminology_imports_router)
 app.include_router(terminology_router)
 app.include_router(links_router)
 

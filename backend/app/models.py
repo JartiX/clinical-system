@@ -295,6 +295,21 @@ class HypothesisRevision(Base):
     source_ids: Mapped[dict] = mapped_column(JSONB)
 
 
+class TerminologyImport(Base):
+    """Партия без исходного файла и содержимого исключённых строк."""
+
+    __tablename__ = "terminology_import"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    duplicates: Mapped[list] = mapped_column(JSONB)
+    excluded: Mapped[list] = mapped_column(JSONB)
+    rolled_back_by: Mapped[str | None] = mapped_column(String(64))
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class TerminologyProposal(Base):
     """Пополнение общего словаря, связанное только с участниками проверки."""
 
@@ -309,6 +324,7 @@ class TerminologyProposal(Base):
             name="ck_terminology_fact_type",
         ),
         Index("ix_terminology_proposal_status", "status"),
+        UniqueConstraint("import_id", "line", name="uq_terminology_import_line"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -323,3 +339,10 @@ class TerminologyProposal(Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    import_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("terminology_import.id"))
+    line: Mapped[int | None] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    versions: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]", deferred=True)
+    edited_by: Mapped[str | None] = mapped_column(String(64))
+    updated_by: Mapped[str | None] = mapped_column(String(64))
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

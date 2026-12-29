@@ -29,6 +29,7 @@ _UNIT = re.compile(rf"{_UNIT_ATOM}(?:\s*/\s*{_UNIT_ATOM})?", re.IGNORECASE)
 def term_name(value: str) -> str:
     if (
         not 2 <= len(value) <= 120
+        or value.lstrip().startswith(("=", "+", "-", "@"))
         or not _NAME.fullmatch(value)
         or not re.search(r"[A-Za-zА-Яа-яЁё]{2}", value)
         or _UNSAFE.search(value)
