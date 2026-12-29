@@ -1,5 +1,6 @@
 """Запрос проверяемых предложений без автоматической записи гипотез."""
 
+import json
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -14,8 +15,9 @@ from ..extraction.catalog import active_catalog
 from ..facts.repetitions import compare_records
 from ..facts.repository import as_dict, load_facts, lock_patient
 from ..hypotheses.repository import Conflict
-from ..hypotheses.suggestions import prepare, selected, validate
+from ..hypotheses.suggestions import PROMPT, prepare, selected, validate
 from ..model_gateway import Gateway, GatewayError, route_for
+from ..model_privacy import PRIVACY_MESSAGE, require_safe_text, sources_match
 from ..models import IngestionRun, Patient
 from .hypotheses import Reference
 
@@ -39,8 +41,24 @@ def _source_ids(facts):
     return {key: {s.id for s in f.sources} for key, f in facts.items()}
 
 
-def _check_repeated_evidence(db, patient, ids):
+def _check_prompt(prompt, patient):
+    # Проверяем именно отправляемые поля, включая названия из изменяемого
+    # справочника и комментарии КР. Служебные ссылки F1/G1 не являются текстом.
+    packet = json.loads(prompt.removeprefix(PROMPT))
+    for group in packet.values():
+        for row in group.values():
+            for value in row.values():
+                if value is None or isinstance(value, bool):
+                    continue
+                if not isinstance(value, (str, int, float)):
+                    raise GatewayError("privacy")
+                require_safe_text(str(value), patient_code=patient.code, aliases=patient.aliases)
+
+
+def _check_evidence(db, patient, facts, ids):
     """Запретить двойной учёт непроверенного совпадения только в предложениях модели."""
+    if not sources_match(db, patient, (s.fragment.document_id for f in facts.values() for s in f.sources)):
+        raise Conflict("Выберите актуальные источники этой карты")
     if len(ids) < 2:
         return
     items = [as_dict(f) for f in load_facts(db, patient.id)]
@@ -60,7 +78,7 @@ def suggest(code: str, body: Selection, db: Database):
     fact_ids = [str(fid) for fid in body.fact_ids]
     try:
         facts, items = selected(db, patient, fact_ids, body.guideline_ids)
-        _check_repeated_evidence(db, patient, fact_ids)
+        _check_evidence(db, patient, facts, fact_ids)
         with active_catalog(db):
             prompt, records = prepare(facts, items)
     except Conflict as exc:
@@ -74,20 +92,30 @@ def suggest(code: str, body: Selection, db: Database):
     gateway = Gateway(route_for(patient.data_class), patient.data_class)
     result = {"suggestions": [], "discarded": 0}
     try:
+        _check_prompt(prompt, patient)
         response = gateway.complete(prompt, suggestions=True)
         # Не держим блокировку карты во время сетевого вызова. Перед выдачей
         # сверяем версии и набор источников, включая удаление одной из цитат.
         db.expire_all()
         current = lock_patient(db, patient_id)
         facts, items = selected(db, current, fact_ids, body.guideline_ids)
-        _check_repeated_evidence(db, current, fact_ids)
-        if current.data_class != gateway.data_class or _source_ids(facts) != source_ids:
+        _check_evidence(db, current, facts, fact_ids)
+        if (
+            current.code != code
+            or current.data_class != gateway.data_class
+            or _source_ids(facts) != source_ids
+        ):
+            raise Conflict()
+        with active_catalog(db):
+            current_prompt, _ = prepare(facts, items)
+        if current_prompt != prompt:
             raise Conflict()
         result["suggestions"], result["discarded"] = validate(response, records, facts, items)
-    except Conflict:
+    except (Conflict, ValueError):
         result["error"] = "За время запроса изменились основания. Обновите карту и выберите их заново."
     except GatewayError as exc:
         result["error"] = {
+            "privacy": PRIVACY_MESSAGE,
             "blocked": "Для этой карты нет доступного маршрута модели.",
             "invalid_response": "Ответ модели не прошёл проверку формата.",
             "refused": "Шлюз отклонил запрос.",

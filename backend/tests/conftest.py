@@ -11,6 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import models  # noqa: F401  регистрирует таблицы
+from app.config import settings
 from app.content import Content, load_content
 from app.db import Base
 from app.vocabulary import sync_vocabulary
@@ -18,6 +19,15 @@ from app.vocabulary import sync_vocabulary
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+psycopg://clinical:clinical@localhost:55440/clinical_test"
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_model_routes(monkeypatch):
+    """В тестах нет доступа к рабочим адресам и ключам модели из окружения."""
+    monkeypatch.setattr(settings, "model_provider", "openrouter")
+    for prefix in ("", "local_"):
+        for field in ("url", "model", "key"):
+            monkeypatch.setattr(settings, prefix + "litellm_" + field, None)
 
 
 @pytest.fixture(scope="session")

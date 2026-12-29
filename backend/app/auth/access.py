@@ -38,7 +38,7 @@ def token_hash(token: str) -> str:
 
 
 def clinical_report(report: dict) -> dict:
-    return {k: v for k, v in report.items() if k != "model_calls"}
+    return {k: v for k, v in report.items() if k not in {"model_calls", "route_revision"}}
 
 
 def _clinical_access(request: Request, db: Session, account: Account) -> None:

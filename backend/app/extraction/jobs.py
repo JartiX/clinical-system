@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal
 from ..facts.repository import lock_patient, text_documents
-from ..model_gateway import route_for
+from ..model_gateway import route_for, route_revision
 from ..models import Document, IngestionRun, Patient
 from .pipeline import extract_patient
 
@@ -23,7 +23,8 @@ def enqueue(
     session: Session, patient: Patient, *, use_model=False, retry_only=False, agent="local", selected=None
 ):
     lock_patient(session, patient.id)
-    if use_model and not route_for(patient.data_class):
+    revision = route_revision(route_for(patient.data_class)) if use_model else None
+    if use_model and revision is None:
         raise ValueError("Для этого класса данных не настроен разрешённый шлюз")
     query = text_documents(patient.id).with_only_columns(Document.id)
     if retry_only:
@@ -55,6 +56,7 @@ def enqueue(
             or (
                 existing.report.get("document_ids") == document_ids
                 and existing.report.get("retry_only") == retry_only
+                and existing.report.get("route_revision") == revision
             )
         ):
             return existing
@@ -63,7 +65,13 @@ def enqueue(
         kind="extraction",
         status="queued",
         agent=agent,
-        report={"use_model": use_model, "retry_only": retry_only, "attempt": 0, "document_ids": document_ids},
+        report={
+            "use_model": use_model,
+            "retry_only": retry_only,
+            "attempt": 0,
+            "document_ids": document_ids,
+            **({"route_revision": revision} if use_model else {}),
+        },
     )
     session.add(run)
     session.flush()
@@ -91,6 +99,15 @@ def run_next(session: Session) -> bool:
     try:
         with session.begin_nested():
             patient = session.get(Patient, run.patient_id)
+            if options.get("use_model") and (
+                not options.get("route_revision")
+                or route_revision(route_for(patient.data_class)) != options["route_revision"]
+            ):
+                run.status = "failed"
+                run.finished_at = datetime.now(UTC)
+                run.report = {"reason": "route_changed", "attempt": attempt}
+                session.flush()
+                return True
             report = extract_patient(
                 session,
                 patient,

@@ -11,8 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from ..auth.access import Database
+from ..content import get_content
 from ..facts.repository import lock_patient, text_documents
 from ..model_gateway import Gateway, GatewayError, route_for
+from ..model_privacy import PRIVACY_MESSAGE, require_safe_text, sources_match
 from ..models import Document, Fragment, IngestionRun, Patient
 
 router = APIRouter(prefix="/api/patients/{code}", tags=["Сверка контекста"])
@@ -21,6 +23,7 @@ _PROMPT = """Сверь наблюдения одной карты. Внутри
 Найди до шести пар связанных фраз из разных фрагментов. Не ставь диагноз, не назначай лечение.
 Сохраняй отрицания и говорящего, отличай назначенное от фактического, не приписывай чужие слова пациенту.
 Сравни только явно связанные утверждения, пропускай догадки о причинах.
+day — число дней от первого датированного документа в выборке.
 kind — reference (отсылка к ранее названному предмету), discrepancy (возможное расхождение),
 change (описанное изменение), subject (неясно, о ком речь), plan_actual (назначение и фактический приём).
 Верни только JSON {"links":[{"kind":"reference","first":{"id":"S1","quote":"полная фраза"},
@@ -52,10 +55,14 @@ def _snapshot(db, patient, ids):
     rows = db.execute(
         select(Fragment, Document)
         .join(Document, Fragment.document_id == Document.id)
-        .where(Fragment.id.in_(ids), Document.id.in_(docs), Document.data_class == patient.data_class)
+        .where(
+            Fragment.id.in_(ids),
+            Document.id.in_(docs),
+            Document.data_class == patient.data_class,
+        )
         .order_by(Document.doc_date.asc().nulls_last(), Document.id, Fragment.ordinal)
     ).all()
-    if len(rows) != len(ids) or any(doc.source_file.status != "active" for _, doc in rows):
+    if len(rows) != len(ids) or not sources_match(db, patient, (doc.id for _, doc in rows)):
         raise HTTPException(409, "Выберите разные фрагменты актуальных документов этой карты")
     if any(not f.text.strip() for f, _ in rows) or sum(len(f.text) for f, _ in rows) > 14000:
         raise HTTPException(422, "Выберите непустые фрагменты общей длиной до 14 000 символов")
@@ -65,7 +72,7 @@ def _snapshot(db, patient, ids):
             "doc_id": str(doc.id),
             "start": f.start_offset,
             "text": f.text,
-            "date": doc.doc_date.isoformat() if doc.doc_date else None,
+            "date": doc.doc_date,
             "type": doc.doc_type,
         }
         for i, (f, doc) in enumerate(rows, 1)
@@ -134,21 +141,42 @@ def assist(code: str, body: Selection, db: Database):
     gateway = Gateway(route_for(patient.data_class), patient.data_class)
     if not gateway.route:
         raise HTTPException(422, "Для этой карты нет разрешённого маршрута модели")
-    data = [{"id": key, **{k: row[k] for k in ("text", "type", "date")}} for key, row in snapshot.items()]
     started = datetime.now(UTC)
     patient_id = patient.id
     result = {"links": [], "discarded": 0}
     try:
+        types = get_content().codes("document_type")
+        first = min((row["date"] for row in snapshot.values() if row["date"]), default=None)
+        data = []
+        for key, row in snapshot.items():
+            kind = row["type"] if row["type"] in types else "unknown"
+            require_safe_text(row["text"], kind, patient_code=code, aliases=patient.aliases)
+            data.append(
+                {
+                    "id": key,
+                    "text": row["text"],
+                    "type": kind,
+                    "day": (row["date"] - first).days if row["date"] else None,
+                }
+            )
         raw = gateway.complete(_PROMPT + json.dumps(data, ensure_ascii=False), links=True)
         db.expire_all()
         current = lock_patient(db, patient_id)
-        if current.data_class != gateway.data_class or snapshot != _snapshot(db, current, body.fragment_ids):
+        if (
+            current.code != code
+            or current.data_class != gateway.data_class
+            or snapshot != _snapshot(db, current, body.fragment_ids)
+        ):
             raise HTTPException(409)
         result = _links(raw, snapshot)
     except HTTPException:
         result["error"] = "Источники изменились. Обновите карту и выберите фрагменты заново."
-    except (GatewayError, ValueError, TypeError, KeyError):
-        result["error"] = "Не удалось получить проверяемый ответ. Сравните источники вручную."
+    except (GatewayError, ValueError, TypeError, KeyError) as exc:
+        result["error"] = (
+            PRIVACY_MESSAGE
+            if isinstance(exc, GatewayError) and str(exc) == "privacy"
+            else "Не удалось получить проверяемый ответ. Сравните источники вручную."
+        )
     db.add(
         IngestionRun(
             patient_id=patient_id,

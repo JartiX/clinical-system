@@ -5,6 +5,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from time import monotonic
 
 import httpx
@@ -26,9 +27,12 @@ class Route:
 
 
 def route_for(data_class: str) -> Route | None:
-    if data_class not in ("synthetic", "deidentified", "personal"):
+    provider = settings.model_provider
+    if provider not in {"openrouter", "local"} or data_class not in ("synthetic", "deidentified", "personal"):
         return None
-    local = data_class != "synthetic" or not settings.litellm_url
+    if provider == "openrouter" and data_class != "synthetic":
+        return None
+    local = provider == "local"
     url, model, key = (
         (
             settings.local_litellm_url,
@@ -46,6 +50,13 @@ def route_for(data_class: str) -> Route | None:
         if parsed.port is not None and not 1 <= parsed.port <= 65535:
             return None
         host = parsed.host
+        if local and settings.litellm_url:
+            external = httpx.URL(settings.litellm_url)
+            # Разный путь, протокол или запись loopback не делают прокси локальной моделью.
+            if external.host in {"localhost", "127.0.0.1", "::1"} and (
+                external.port or (443 if external.scheme == "https" else 80)
+            ) == (parsed.port or (443 if parsed.scheme == "https" else 80)):
+                return None
     except (ValueError, httpx.InvalidURL):
         return None
     loopback = host in {"127.0.0.1", "::1", "localhost"}
@@ -56,7 +67,21 @@ def route_for(data_class: str) -> Route | None:
         or (not loopback and (local or parsed.scheme != "https"))
     ):
         return None
-    return Route(str(parsed).rstrip("/") + "/chat/completions", model, key, local)
+    endpoint = str(parsed).rstrip("/")
+    # Старые установки хранили только базовый URL API. Любой полный путь берём буквально.
+    if not parsed.path.strip("/") or re.search(r"/v[0-9]+$", endpoint):
+        endpoint += "/chat/completions"
+    return Route(endpoint, model, key, local)
+
+
+def route_revision(route: Route | None) -> str | None:
+    """Смена провайдера, назначения или параметров требует нового подтверждения."""
+    if route is None:
+        return None
+    fields = [settings.model_provider, route.url, route.model, route.local]
+    if not route.local:
+        fields.append(settings.synthetic_reasoning_effort)
+    return sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def _unique_keys(pairs):
@@ -67,7 +92,12 @@ def _unique_keys(pairs):
 
 
 def _content(
-    response: httpx.Response, *, suggestions: bool = False, comparison: bool = False, links: bool = False
+    response: httpx.Response,
+    *,
+    suggestions: bool = False,
+    comparison: bool = False,
+    links: bool = False,
+    review: bool = False,
 ) -> str:
     choice = response.json(object_pairs_hook=_unique_keys)["choices"][0]
     message = choice["message"]
@@ -79,6 +109,14 @@ def _content(
     if len(result) > 65536:
         raise ValueError()
     parsed = json.loads(result, object_pairs_hook=_unique_keys)
+    if review:
+        if (
+            not isinstance(parsed, dict)
+            or set(parsed) != {"findings"}
+            or not isinstance(parsed["findings"], list)
+        ):
+            raise ValueError()
+        return result
     if links:
         if not isinstance(parsed, dict) or set(parsed) != {"links"} or not isinstance(parsed["links"], list):
             raise ValueError()
@@ -118,7 +156,13 @@ class Gateway:
     calls: list[dict] = field(default_factory=list)
 
     def complete(
-        self, prompt: str, *, suggestions: bool = False, comparison: bool = False, links: bool = False
+        self,
+        prompt: str,
+        *,
+        suggestions: bool = False,
+        comparison: bool = False,
+        links: bool = False,
+        review: bool = False,
     ) -> str:
         # Проверяем маршрут заново у самой границы передачи. URL из документов не открываем.
         if (
@@ -139,9 +183,12 @@ class Gateway:
         self.calls.append(entry)
         payload = {
             "model": self.route.model,
-            "temperature": 0,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if not self.route.local and settings.synthetic_reasoning_effort:
+            payload["reasoning_effort"] = settings.synthetic_reasoning_effort
+        else:
+            payload["temperature"] = 0
         headers = {}
         if self.route.key:
             headers["Authorization"] = "Bearer " + self.route.key.get_secret_value()
@@ -163,7 +210,9 @@ class Gateway:
                     and math.isfinite(float(cost))
                 ):
                     entry["cost_usd"] = cost
-                result = _content(response, suggestions=suggestions, comparison=comparison, links=links)
+                result = _content(
+                    response, suggestions=suggestions, comparison=comparison, links=links, review=review
+                )
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             raise GatewayError(

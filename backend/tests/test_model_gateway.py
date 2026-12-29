@@ -67,11 +67,13 @@ def _run(proxy, text, *extractions):
 
 @pytest.mark.parametrize("data_class", ["personal", "deidentified"])
 def test_class_and_route_rechecked_before_send(proxy, monkeypatch, data_class):
+    external = route_for("synthetic")
+    monkeypatch.setattr(settings, "model_provider", "local")
     gateway = Gateway(route_for(data_class), data_class)
     with pytest.raises(GatewayError, match="blocked"):
-        model_candidates(_document("Текст", data_class), Gateway(route_for("synthetic"), "synthetic"))
+        model_candidates(_document("Текст", data_class), Gateway(external, "synthetic"))
     with pytest.raises(GatewayError, match="blocked"):
-        Gateway(route_for("synthetic"), data_class).complete("Текст")
+        Gateway(external, data_class).complete("Текст")
     for address in (
         None,
         "https://gateway.invalid/v1",
@@ -102,7 +104,8 @@ def test_class_and_route_rechecked_before_send(proxy, monkeypatch, data_class):
         (403, "refused"),
     ],
 )
-def test_failure_redacts_provider_and_never_redirects(proxy, status, reason):
+def test_failure_redacts_provider_and_never_redirects(proxy, status, reason, monkeypatch):
+    monkeypatch.setattr(settings, "model_provider", "local")
     proxy.status = status
     proxy.content = "PRIVATE"
     gateway = Gateway(route_for("personal"), "personal")

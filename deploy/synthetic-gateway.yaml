@@ -1,5 +1,5 @@
 model_list:
-  - model_name: clinical-synthetic
+  - model_name: os.environ/SYNTHETIC_MODEL
     litellm_params:
       model: os.environ/SYNTHETIC_MODEL
       api_key: os.environ/OPENROUTER_API_KEY

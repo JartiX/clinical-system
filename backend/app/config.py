@@ -1,13 +1,19 @@
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[1] / ".env",
+        env_ignore_empty=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
 
     database_url: str = "postgresql+psycopg://clinical:clinical@localhost:55440/clinical"
     content_dir: Path = REPO_ROOT / "content"
@@ -15,8 +21,10 @@ class Settings(BaseSettings):
     tika_url: str | None = None
     default_data_class: str = "synthetic"
     # Адреса доверенных шлюзов задаёт администратор, клиент их не передаёт.
+    model_provider: Literal["openrouter", "local", "disabled"] = "disabled"
+    synthetic_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     litellm_url: str | None = None
-    litellm_model: str | None = None
+    litellm_model: str | None = Field(None, validation_alias=AliasChoices("SYNTHETIC_MODEL", "LITELLM_MODEL"))
     litellm_key: SecretStr | None = None
     local_litellm_url: str | None = None
     local_litellm_model: str | None = None
