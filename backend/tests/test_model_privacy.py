@@ -235,6 +235,8 @@ def test_synthetic_lines_are_masked_without_changing_positions():
     assert "123456" not in cleaned and "900" not in cleaned and len(ranges)==2
     assert len(original)==len(cleaned) and original.index("пульс")==cleaned.index("пульс")
     assert original.count("\n")==cleaned.count("\n")
+    masked, _ = model_privacy.screened_synthetic_text("Работаю в Москве\nТревога.", "DEMO", [])
+    assert "Москве" not in masked and masked.endswith("\nТревога.")
     with pytest.raises(GatewayError,match="privacy"):
         model_privacy.screened_synthetic_text("Карта № 123456","DEMO",[])
     with pytest.raises(GatewayError,match="privacy"):

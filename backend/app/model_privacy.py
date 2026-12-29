@@ -20,6 +20,16 @@ _REPLICA = re.compile(r"\b(?i:пациент(?:ка)?):[ \t]+[ЯСВУКИАО](
 _UUID = re.compile(r"(?i)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 
 
+def _places(text: str):
+    """Географическое название бывает и в реплике без слова «адрес»."""
+    for match in _WORD.finditer(text):
+        word = match[0]
+        if word.istitle() and len(word) >= 3:
+            parsed = analyzer().parse(word)[0]
+            if parsed.is_known and "Geox" in parsed.tag and parsed.normal_form != "россия":
+                yield match.start(), match.end(), "place"
+
+
 def _unsafe(text: str, terms: list[str]) -> bool:
     text = unicodedata.normalize("NFC", text).replace("\xa0", " ").replace("\u202f", " ")
     risks = scan(text, terms)
@@ -27,14 +37,8 @@ def _unsafe(text: str, terms: list[str]) -> bool:
         clarified = _REPLICA.sub(" ", _CLINICAL_WORD.sub(" ", text))
         if clarified != text:
             risks = scan(clarified, terms)
-    if risks or _UUID.search(text):
+    if risks or _UUID.search(text) or next(_places(text), None):
         return True
-    # В реплике может быть назван город без слова «адрес».
-    for word in _WORD.findall(text):
-        if word.istitle() and len(word) >= 3:
-            parsed = analyzer().parse(word)[0]
-            if parsed.is_known and "Geox" in parsed.tag and parsed.normal_form != "россия":
-                return True
     # Короткий местный номер может не подходить под формат полного телефона.
     folded = text.casefold().replace("тел.", "телефон ").replace("полиса", "полис")
     for header in PRIVATE_HEADER.finditer(folded):
@@ -65,10 +69,10 @@ def screened_synthetic_text(text: str, patient_code: str, aliases: Sequence[str]
         terms = [patient_code, *aliases]
         if not _unsafe(text, terms):
             return text, []
-        hits = list(_personal(text, terms))
+        hits = [*_personal(text, terms), *_places(text)]
         allowed = {
             "person", "dictionary", "patronymic", "latin_name", "record", "address",
-            "birth", "phone", "contact", "identifier", "facility",
+            "birth", "phone", "contact", "identifier", "facility", "place",
         }
         if not hits or any(kind not in allowed for _, _, kind in hits):
             raise ValueError()
