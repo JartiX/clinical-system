@@ -41,6 +41,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const { data: patients, isError, refetch } = usePatients();
   const [code, setCode] = useState(initialCode);
   const [searching, setSearching] = useState(false);
+  const [newCode, setNewCode] = useState<string>();
   const expert = useUser().role === "expert";
   const [dataClass, setDataClass] = useState<string | null>(null);
   const [aliases, setAliases] = useState<string[]>([]);
@@ -58,7 +59,9 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const patientCode = existing?.code ?? code.trim();
   const invalidCode = [".", ".."].includes(patientCode) || [...patientCode].length > 128 ||
     [...patientCode].some(char => char === "/" || char === "\\" || char.charCodeAt(0) < 32);
-  const effectiveClass = !patients || isError || ambiguous || invalidCode ? null :
+  const partial = !!query && !!suggestions.length && !existing && !ambiguous && !invalidCode &&
+    !isError && newCode !== patientCode;
+  const effectiveClass = !patients || isError || ambiguous || invalidCode || partial ? null :
     existing?.data_class ?? (expert ? "synthetic" : dataClass);
   const synthetic = effectiveClass === "synthetic";
   const prepared = effectiveClass === "deidentified" && !expert;
@@ -144,7 +147,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
       setError("За один раз можно загрузить один подтверждённый пакет. Чтобы заменить его, уберите выбранный файл.");
       return;
     }
-    setBound(destination);
+    setBound(partial ? { ...destination, code: "" } : destination);
     setError(null);
     if (!files.some(looksLikeTable)) setPreviewAllowed(synthetic && !!patientCode);
     setFiles((prev) => [...prev, ...added]);
@@ -153,7 +156,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
   };
 
   const submit = async () => {
-    if (busy || changed || !effectiveClass || (!prepared && !synthetic)) return;
+    if (busy || changed || partial || !effectiveClass || (!prepared && !synthetic)) return;
     setChecking(true);
     setError(null);
     try {
@@ -231,7 +234,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
                 ambiguous ? "Совпадает несколько кодов. Выберите точный код из списка." :
                 invalidCode ? "Проверьте код пациента." :
                 !patientCode ? "Выберите карту или введите новый код." :
-                searching && !existing && suggestions.length ? "Найдено " + plural(suggestions.length, "совпадение", "совпадения", "совпадений") + ". Выберите карту из списка." :
+                partial ? "Найдено " + plural(suggestions.length, "совпадение", "совпадения", "совпадений") + ". Выберите карту из списка." :
                 <>{existing ? "Выбрана карта" : "Будет создана новая карта"} <strong>{patientCode}</strong></>}
             </span>
           }
@@ -264,18 +267,26 @@ export function UploadModal({ initialCode, onClose }: Props) {
           }}
           onChange={(value) => {
             if (existing) setDataClass(null);
+            setNewCode(undefined);
             setCode(value);
             setError(null);
           }}
           onBlur={() => {
             if (existing) setCode(existing.code);
-            if (files.length && !changed && patientCode && patients && !ambiguous && !invalidCode) setBound(destination);
+            if (files.length && !changed && patientCode && patients && !ambiguous && !invalidCode && !partial) setBound(destination);
           }}
           disabled={busy}
           required
         />
         {isError && <Button variant="default" onClick={() => refetch()}>Повторить загрузку списка карт</Button>}
-        {existing ? (
+        {partial ? (
+          <Group style={{ visibility: searching ? "hidden" : "visible" }}>
+            <Button size="xs" variant="default" disabled={searching} onClick={() => {
+              setNewCode(patientCode);
+              if (files.length && !bound?.code) setBound({ ...destination, kind: expert ? "synthetic" : dataClass });
+            }}>Использовать «{patientCode}» как новый код</Button>
+          </Group>
+        ) : existing ? (
           <Group gap="xs">
             <Text size="sm" fw={550}>{dataClassLabel(existing.data_class)}</Text>
             <Text size="sm" c="dimmed">{plural(existing.documents, "документ", "документа", "документов")} в карте</Text>
@@ -463,7 +474,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
             disabled={changed || incompatible || needsPreview || (!synthetic && !prepared) || !patientCode || files.length === 0 || unresolved || readingNames ||
               !!needsName || (tableFiles.length > 0 && !tables)}
           >
-            {patientCode && !existing && !ambiguous && patients && !isError ? "Создать карту и загрузить" : "Загрузить"}
+            {patientCode && !partial && !existing && !ambiguous && !invalidCode && patients && !isError ? "Создать карту и загрузить" : "Загрузить"}
           </Button>
         </Group>
       </Stack>
