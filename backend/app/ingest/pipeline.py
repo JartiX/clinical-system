@@ -85,13 +85,14 @@ def _same_document(doc: Document, draft: DocumentDraft) -> bool:
 def _save_document(
     session: Session, patient: Patient, source: SourceFile, run: IngestionRun, draft: DocumentDraft
 ) -> tuple[Document, str]:
-    prev = session.scalar(
-        select(Document).where(
-            Document.patient_id == patient.id,
-            Document.logical_key == draft.logical_key,
-        ).order_by(Document.version.desc()).limit(1)
+    versions = select(Document).where(
+        Document.patient_id == patient.id, Document.logical_key == draft.logical_key,
     )
-    if prev is not None and prev.is_current and _same_document(prev, draft):
+    latest = session.scalar(versions.order_by(Document.version.desc()).limit(1))
+    # Возврат файла может сделать текущей более раннюю версию. Новую версию
+    # нумеруем после архива, а заменяем именно действующий документ.
+    prev = latest if not latest or latest.is_current else session.scalar(versions.where(Document.is_current))
+    if prev is not None and _same_document(prev, draft):
         return prev, "unchanged"
 
     doc = Document(
@@ -100,9 +101,9 @@ def _save_document(
         source_file_id=source.id,
         ingestion_run_id=run.id,
         logical_key=draft.logical_key,
-        version=prev.version + 1 if prev else 1,
+        version=latest.version + 1 if latest else 1,
         is_current=True,
-        supersedes_id=prev.id if prev else None,
+        supersedes_id=(prev or latest).id if latest else None,
         doc_type=draft.doc_type,
         author_specialty=draft.specialty,
         title=draft.title,
@@ -133,7 +134,7 @@ def _save_document(
         session.flush()
     session.add(doc)
     session.flush()
-    return doc, "new_version" if prev else "created"
+    return doc, "new_version" if latest else "created"
 
 
 def _measurement_value(m: MeasurementDraft, content: Content) -> dict:
@@ -162,12 +163,9 @@ def _save_measurements(
     saved = 0
     for m in draft.measurements:
         fragment = doc.fragments[m.fragment_ordinal]
-        prev = session.scalar(
-            select(Fact).where(
-                Fact.patient_id == patient.id,
-                Fact.logical_key == m.logical_key,
-            ).order_by(Fact.version.desc()).limit(1)
-        )
+        versions = select(Fact).where(Fact.patient_id == patient.id, Fact.logical_key == m.logical_key)
+        latest = session.scalar(versions.order_by(Fact.version.desc()).limit(1))
+        prev = latest if not latest or latest.is_current else session.scalar(versions.where(Fact.is_current))
         inst = content.instruments[m.result.code]
         day = m.timestamp.date() if m.timestamp else None
         fact = Fact(
@@ -175,8 +173,8 @@ def _save_measurements(
             patient_id=patient.id,
             ingestion_run_id=run.id,
             logical_key=m.logical_key,
-            version=prev.version + 1 if prev else 1,
-            supersedes_id=prev.id if prev else None,
+            version=latest.version + 1 if latest else 1,
+            supersedes_id=(prev or latest).id if latest else None,
             fact_type="measurement",
             code=inst.loinc_total or inst.code,
             value=_measurement_value(m, content),

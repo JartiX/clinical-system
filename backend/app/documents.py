@@ -7,7 +7,7 @@
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .content import Content
@@ -89,13 +89,17 @@ def edit_document(
     session.add(activity)
     session.flush()
 
+    # При возврате файла текущая версия может предшествовать последней архивной.
+    last_version = session.scalar(select(func.max(Document.version)).where(
+        Document.patient_id == doc.patient_id, Document.logical_key == doc.logical_key
+    ))
     new = Document(
         id=uuid.uuid4(),
         patient_id=doc.patient_id,
         source_file_id=doc.source_file_id,
         ingestion_run_id=activity.id,
         logical_key=doc.logical_key,
-        version=doc.version + 1,
+        version=last_version + 1,
         is_current=True,
         supersedes_id=doc.id,
         doc_type=new_type,
@@ -148,6 +152,11 @@ def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun,
         .options(selectinload(Fact.sources))
         .distinct()
     ).all()
+    versions = dict(session.execute(
+        select(Fact.logical_key, func.max(Fact.version))
+        .where(Fact.patient_id == activity.patient_id, Fact.logical_key.in_([f.logical_key for f in facts]))
+        .group_by(Fact.logical_key)
+    ).all())
     for fact in facts:
         if is_text_fact(fact) and not same_context:
             continue
@@ -156,7 +165,7 @@ def _repoint_facts(session: Session, fragment_map: dict, activity: IngestionRun,
             patient_id=fact.patient_id,
             ingestion_run_id=activity.id,
             logical_key=fact.logical_key,
-            version=fact.version + 1,
+            version=versions[fact.logical_key] + 1,
             supersedes_id=fact.id,
             fact_type=fact.fact_type,
             code=fact.code,

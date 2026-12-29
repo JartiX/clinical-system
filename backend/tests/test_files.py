@@ -3,6 +3,7 @@
 import pytest
 from sqlalchemy import func, select
 
+from app.documents import edit_document
 from app.files import (
     FileActionError,
     delete_file,
@@ -114,3 +115,51 @@ def test_delete_file_with_edited_document_versions(session, content):
     session.commit()
     assert result["documents_deleted"] == 3
     assert session.scalar(select(func.count()).select_from(Document)) == 1  # остался только опросник
+
+
+def test_correcting_restored_document_uses_free_versions(session, content):
+    code = "GAD7"
+    spec = next(iter(content.codes("specialty")))
+    def put(index):
+        answers = {(code, n): scale_labels(content, code)[index] for n in content.instruments[code].items}
+        form = make_form_xlsx(content, [{"ts": 46000.0, "name": "С", "answers": answers}], [code])
+        ingest_files(session, "T-1", [IncomingFile("опросник.xlsx", form)], data_class="synthetic", content=content)
+        doc = session.scalar(select(Document).where(Document.is_current))
+        assert doc.version == index + 1
+        retract_file(session, doc.source_file_id, "Другая выгрузка", "tester")
+        return doc
+
+    initial = put(0)
+    put(1)
+    restore_file(session, initial.source_file_id, "tester")
+    previous = session.scalar(select(Fact).where(Fact.is_current))
+    assert previous.version == 1
+    current = edit_document(session, initial.id, {"specialty": spec}, agent="tester", content=content)
+    session.flush()
+    active = session.scalar(select(Fact).where(Fact.is_current))
+    assert (current.version, current.supersedes_id) == (3, initial.id)
+    assert (active.version, active.supersedes_id) == (3, previous.id)
+    assert active.value == previous.value
+    assert active.sources[0].fragment.document_id == current.id
+    assert session.scalars(select(Fact.version).order_by(Fact.version)).all() == [1, 2, 3]
+
+
+def test_third_upload_replaces_the_restored_version(session, content):
+    def upload_form(index):
+        code = "GAD7"
+        answers = {(code, n): scale_labels(content, code)[index] for n in content.instruments[code].items}
+        form = make_form_xlsx(content, [{"ts": 46000.0, "name": "С", "answers": answers}], [code])
+        ingest_files(session, "T-1", [IncomingFile("опросник.xlsx", form)], data_class="synthetic", content=content)
+        return session.scalars(select(Document).where(Document.is_current)).one()
+
+    initial = upload_form(0)
+    old = session.scalars(select(Fact).where(Fact.is_current)).one()
+    retract_file(session, initial.source_file_id, "Другая выгрузка", "tester")
+    later = upload_form(1)
+    retract_file(session, later.source_file_id, "Возврат первой выгрузки", "tester")
+    restore_file(session, initial.source_file_id, "tester")
+    current = upload_form(2)
+    assert (current.version, current.supersedes_id) == (3, initial.id)
+    (active,) = session.scalars(select(Fact).where(Fact.is_current)).all()
+    assert active.version == 3 and active.supersedes_id == old.id
+    assert active.sources[0].fragment.document_id == current.id
