@@ -105,13 +105,29 @@ def seed_guidelines(db: Session, directory: Path) -> int:
     for existing in db.scalars(select(GuidelineEdition).where(GuidelineEdition.display_titles.is_(None))):
         existing.display_titles = initial_titles(existing)
     db.flush()
-    incoming = [doc for path in sorted(directory.glob("KR*.json")) for doc in read_guidelines(path)]
+    paths = sorted(directory.glob("KR*.json"))
+    incoming = [doc for path in paths for doc in read_guidelines(path)]
     if not incoming:
         return 0
     if len({doc.id for doc in incoming}) != len(incoming):
         raise ValueError("Для начальной загрузки оставьте одну редакцию каждой рекомендации")
     known = set(db.scalars(select(GuidelineEdition.guideline_id)))
-    return install(db, [doc for doc in incoming if doc.id not in known], kind="initial")
+    count = install(db, [doc for doc in incoming if doc.id not in known], kind="initial")
+    # Берём только соседний файл комплекта. Поле source_file из разметки не является путём.
+    for path, doc in zip(paths, incoming, strict=True):
+        source = path.with_suffix(".pdf")
+        if not source.is_file() or source.is_symlink():
+            continue
+        edition = db.get(GuidelineEdition, edition_key(doc))
+        if edition is None or edition.original_pdf is not None:
+            continue
+        from .printed_pages import check_pdf
+
+        with source.open("rb") as stream:
+            pdf = stream.read(MAX_BYTES + 1)
+        check_pdf(pdf, doc.pages)
+        edition.original_pdf = pdf
+    return count
 
 
 def initial_titles(edition: GuidelineEdition) -> dict[str, str]:
@@ -138,13 +154,17 @@ def initial_titles(edition: GuidelineEdition) -> dict[str, str]:
     }
 
 
+def edition_key(doc: Guideline) -> str:
+    canonical = json.dumps(doc.model_dump(exclude_none=True), sort_keys=True, ensure_ascii=False)
+    return f"{doc.id}:{hashlib.sha256(canonical.encode()).hexdigest()[:12]}"
+
+
 def install(db: Session, docs: list[Guideline], *, kind="import", reason: str | None = None) -> int:
     # Смена редакции атомарна для всего архива. Ранее выданные ссылки остаются проверяемыми.
     db.execute(text("LOCK TABLE guideline_edition IN SHARE ROW EXCLUSIVE MODE"))
     for doc in docs:
-        canonical = json.dumps(doc.model_dump(exclude_none=True), sort_keys=True, ensure_ascii=False)
-        digest = hashlib.sha256(canonical.encode()).hexdigest()[:12]
-        key = f"{doc.id}:{digest}"
+        key = edition_key(doc)
+        digest = key.split(":")[1]
         metadata = doc.model_dump(exclude={"id", "items"})
         items = [
             dict(

@@ -27,6 +27,7 @@ const actions: Record<string, string> = {
   "POST /guidelines/checks": "Запуск сверки документа",
   "GET /guidelines/checks/{}": "Результаты сверки документа",
   "GET /guidelines/checks/{}/pages/{}": "Изображение страницы оригинала",
+  "GET /guidelines/originals/{}/pages/{}": "Оригинал рекомендации",
   "POST /guidelines/checks/{}/control": "Управление сверкой документа",
   "POST /guidelines/checks/{}/decision": "Решение по замечанию к рекомендации",
   "POST /guidelines/checks/{}/draft": "Открытие черновика для сверки",

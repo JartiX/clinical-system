@@ -311,6 +311,7 @@ class GuidelineEdition(Base):
     is_current: Mapped[bool] = mapped_column(Boolean)
     items: Mapped[list] = mapped_column(JSONB)
     display_titles: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    original_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
 class GuidelinePublication(Base):
@@ -344,6 +345,7 @@ class GuidelineDraft(Base):
     title: Mapped[str] = mapped_column(String(512))
     kind: Mapped[str] = mapped_column(String(16))
     payload: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    original_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
 class GuidelineCheck(Base):

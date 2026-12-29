@@ -80,7 +80,7 @@ export const saveDraft = (body: GuidelineDraftContent & { kind: DraftKind; id?: 
 export const discardDraft = (draft: Pick<GuidelineDraft, "id" | "version">) =>
   http.post<void>(root + "/drafts/" + enc(draft.id) + "/discard", { version: draft.version });
 export const previewFile = (form: FormData) =>
-  http.postForm<PreviewDocument & {check?: CheckSummary}>(root + "/preview", form);
+  http.postForm<PreviewDocument & {check?: CheckSummary; draft_id?: string}>(root + "/preview", form);
 export const publishEdition = (body: PreviewDocument & {
   verified: true;
   confirm_incomplete_check?: boolean;

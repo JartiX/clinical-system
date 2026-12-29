@@ -6,6 +6,7 @@ import { useIsMobile } from "../../lib/useIsMobile";
 import { checksKey, runCheck, useGuidelineChecks } from "./guidelineChecks";
 import { draftsKey, getDraft, getEdition, previewFile, type GuidelineDocument } from "./guidelineDocuments";
 import { FileName } from "./GuidelineFields";
+import { OriginalPages } from "./OriginalPages";
 import type { GuidelineWorkspaceRequest } from "./ImportGuidelines";
 import styles from "./GuidelineEditor.module.css";
 
@@ -50,40 +51,46 @@ export function ExistingProof({ request, openCheck, close, original }: Actions &
 }
 
 type UploadProps = Actions & { document: GuidelineDocument } & (
-  | { request: Target; form?: never; skip?: never }
-  | { request?: never; form: FormData; skip: (pdf: File | null) => void }
+  | { request: Target; form?: never; skip?: never; openDraft?: never }
+  | { request?: never; form: FormData; skip: (pdf: File | null) => void; openDraft: (id: string) => void }
 );
 
-export function CheckUpload({ document: doc, original, form, request, skip, openCheck, close }: UploadProps) {
+export function CheckUpload({ document: doc, original, form, request, skip, openDraft, openCheck, close }: UploadProps) {
   const mobile = useIsMobile();
   const client = useQueryClient();
   const checks = useGuidelineChecks(true);
   const config = checks.data;
   const [pdf, setPdf] = useState(original ?? null);
+  const [preview, setPreview] = useState(false);
+  const stored = !!request && !!config?.originals?.includes(request.id);
+  const available = stored || !!pdf;
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const ready = !!config?.route && !!config.revision && !checks.isError;
   const consent = ready && confirmed === config.revision;
   const start = useMutation({
-    mutationFn: async () => {
-      if (!pdf || !consent || !confirmed) throw new Error("Подтвердите сверку с оригиналом.");
+    mutationFn: async (mode: "check" | "save") => {
+      if (!available || (mode === "check" && !consent)) throw new Error("Подтвердите сверку с оригиналом.");
       if (request) {
         return runCheck(request.type === "proof"
           ? { edition_id: request.id }
-          : { draft_id: request.id, draft_version: request.version }, pdf, config);
+          : { draft_id: request.id, draft_version: request.version }, stored ? null : pdf, config!);
       }
       const body = new FormData();
       form.forEach((value, key) => body.set(key, value));
       body.set("public_pdf", "true");
-      body.set("check_revision", confirmed);
-      if (!original) body.set("original_pdf", pdf);
-      const { check } = await previewFile(body);
+      if (mode === "save") body.set("keep_original", "true");
+      else body.set("check_revision", confirmed!);
+      if (!original && pdf) body.set("original_pdf", pdf);
+      const { check, draft_id } = await previewFile(body);
+      if (mode === "save" && draft_id) return draft_id;
       if (!check) throw new Error("Сервер не вернул сведения о сверке. Проверьте список черновиков.");
       return check;
     },
     onSuccess: check => {
       void client.invalidateQueries({ queryKey: checksKey });
       void client.invalidateQueries({ queryKey: draftsKey });
-      openCheck(check.id, request?.point);
+      if (typeof check === "string") openDraft?.(check);
+      else openCheck(check.id, request?.point);
     },
     onError: () => {
       setConfirmed(null);
@@ -98,12 +105,22 @@ export function CheckUpload({ document: doc, original, form, request, skip, open
           <Text fw={650}>{doc.title}</Text>
           <Text size="sm" c="dimmed">{doc.id} · {doc.version} · {plural(doc.pages, "страница", "страницы", "страниц")} · {plural(doc.items.length, "пункт", "пункта", "пунктов")}</Text>
         </div>
-        {form && original ? <Text size="sm">Оригинал · {original.name}</Text> : (
+        {stored && request ? <>
+          <Group gap="xs" justify="space-between">
+            <Text size="sm" fw={600}>Оригинал сохранён · {doc.source_file}</Text>
+            <Button size="compact-xs" variant="subtle" onClick={() => setPreview(!preview)}>
+              {preview ? "Скрыть оригинал" : "Посмотреть оригинал"}
+            </Button>
+          </Group>
+          {preview && <OriginalPages stored report={{ id: request.id, pages: doc.pages }} start={1} end={1} />}
+        </>
+          : form && original ? <Text size="sm">Оригинал · {original.name}</Text> : (<>
+          {request && <Text size="sm">Сохранена только разметка. Для сравнения с печатным текстом один раз приложите PDF этой редакции.</Text>}
           <FileInput label="Оригинал рекомендации в PDF" placeholder="Выберите PDF" accept=".pdf" clearable
             clearButtonProps={{ "aria-label": "Убрать оригинал" }} classNames={{ input: styles.fileInput }}
             valueComponent={FileName} value={pdf} disabled={start.isPending}
             onChange={value => { setPdf(value); setConfirmed(null); start.reset(); }} />
-        )}
+        </>)}
         {ready ? (
           <>
             <Text size="sm">
@@ -113,9 +130,9 @@ export function CheckUpload({ document: doc, original, form, request, skip, open
               {config.route === "openrouter"
                 ? "Изображения страниц и текст пунктов будут отправлены через OpenRouter. Запросы оплачиваются по тарифу модели."
                 : "Изображения страниц и текст пунктов получит локальная модель."}
-              {" "}Оригинал PDF сохранится на сервере вместе с отчётом.{form && " Редакция сохранится в черновиках."}
+              {!stored && " Оригинал PDF сохранится на сервере."}{form && " Редакция сохранится в черновиках."}
             </Alert>
-            <Checkbox disabled={!pdf || start.isPending} checked={consent}
+            <Checkbox disabled={!available || start.isPending} checked={consent}
               onChange={event => setConfirmed(event.currentTarget.checked ? config.revision : null)}
               label="Подтверждаю, что это публичная рекомендация без данных пациентов, и разрешаю сверку всего документа." />
           </>
@@ -126,10 +143,11 @@ export function CheckUpload({ document: doc, original, form, request, skip, open
         )}
         {start.error && <Alert color="red">{start.error.message}</Alert>}
         <Group gap="xs">
-          <Button disabled={!pdf || !consent} loading={start.isPending} onClick={() => start.mutate()}>Запустить сверку</Button>
-          {skip && <Button variant="default" disabled={start.isPending} onClick={() => skip(pdf)}>Открыть без сверки</Button>}
+          <Button disabled={!available || !consent || start.isPending} loading={start.isPending && start.variables === "check"} onClick={() => start.mutate("check")}>Запустить сверку</Button>
+          {skip && <Button variant="default" disabled={start.isPending} loading={start.isPending && start.variables === "save"}
+            onClick={() => pdf ? start.mutate("save") : skip(null)}>Открыть без сверки</Button>}
         </Group>
-        {skip && <Text size="xs" c="dimmed">Сверку можно запустить позже из сохранённого черновика или библиотеки.</Text>}
+        {skip && <Text size="xs" c="dimmed">{pdf ? "Без сверки публичный PDF сохранится в личном черновике. Модель не вызывается." : "PDF можно приложить позже из сохранённого черновика или библиотеки."}</Text>}
       </Stack>
     </Modal>
   );

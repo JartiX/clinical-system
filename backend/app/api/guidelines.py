@@ -13,6 +13,7 @@ from ..auth.access import Database
 from ..hypotheses.editions import basis, document, history
 from ..hypotheses.guideline_exchange import export_csv, parse_csv
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, install, parse_document
+from ..hypotheses.printed_pages import check_pdf, render_page
 from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 
 router = APIRouter(prefix="/api/guidelines", tags=["Клинические рекомендации"])
@@ -84,6 +85,7 @@ def preview(
     version: Annotated[str, Form()] = "",
     check_revision: Annotated[str, Form(max_length=64)] = "",
     public_pdf: Annotated[bool, Form()] = False,
+    keep_original: Annotated[bool, Form()] = False,
     original_pdf: Annotated[UploadFile | None, File()] = None,
 ):
     _expert(db)
@@ -108,16 +110,24 @@ def preview(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     preview = {"document": doc, **basis(db, doc.id)}
-    if check_revision:
+    if check_revision or keep_original:
         from .guideline_checks import Start, queue
 
         if not public_pdf:
-            raise HTTPException(422, "Подтвердите отправку публичной рекомендации.")
+            raise HTTPException(422, "Подтвердите, что это публичная рекомендация без данных пациентов.")
         if not name.lower().endswith(".pdf"):
             if not original_pdf:
                 raise HTTPException(422, "Приложите исходную рекомендацию в PDF.")
             data = original_pdf.file.read(MAX_BYTES + 1)
+        if not check_revision:
+            try:
+                check_pdf(data, doc.pages)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         draft = save_draft(Draft(**preview, kind="import", original=doc), db)
+        if not check_revision:
+            _draft(db, draft["id"]).original_pdf = data
+            return {**preview, "draft_id": draft["id"]}
         body = Start(
             draft_id=draft["id"],
             draft_version=draft["version"],
@@ -261,6 +271,25 @@ def get_draft(draft_id: UUID, db: Database):
     return _draft_view(_draft(db, draft_id))
 
 
+@router.get("/originals/{target_id}/pages/{number}")
+def original_page(target_id: str, number: int, db: Database):
+    _expert(db)
+    if ":" in target_id:
+        target = _edition(db, target_id)
+    else:
+        try:
+            target = _draft(db, UUID(target_id))
+        except ValueError:
+            raise HTTPException(404, "Черновик недоступен.") from None
+    if not target.original_pdf:
+        raise HTTPException(404, "Оригинал не прикреплён.")
+    try:
+        image, _ = render_page(target.original_pdf, number)
+    except Exception:  # noqa: BLE001 — внутренние ошибки PDF не выводим
+        raise HTTPException(422, "Не удалось показать страницу.") from None
+    return Response(image, media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff"})
+
+
 @router.post("/drafts")
 def save_draft(body: Draft, db: Database):
     _expert(db)
@@ -293,6 +322,8 @@ def save_draft(body: Draft, db: Database):
             guideline_id=body.document.id,
             kind=body.kind,
         )
+        if body.kind == "edit":
+            row.original_pdf = _edition(db, body.source_edition).original_pdf
         db.add(row)
     row.title = body.document.title
     row.payload = payload
@@ -377,6 +408,18 @@ def publish(body: Import, db: Database):
     if body.kind == "restore":
         doc = document(_edition(db, body.source_edition), raw=True)
     elif body.previous and doc == document(_edition(db, body.previous)):
+        if draft and (check or draft.original_pdf):
+            attached = check.pdf if check else draft.original_pdf
+            original = _edition(db, body.previous)
+            if original.original_pdf is None:
+                original.original_pdf = attached
+            elif original.original_pdf != attached:
+                raise HTTPException(409, "У действующей редакции уже есть другой оригинал.")
+            if check:
+                from ..hypotheses.checks import finalize_publication
+
+                finalize_publication(check, doc, body.previous)
+            db.delete(draft)
         return {"count": len(doc.items), "changed": False}
     if (body.previous or "kind" in body.model_fields_set or body.reason) and len(body.reason.strip()) < 3:
         raise HTTPException(422, "Укажите причину публикации.")
@@ -385,6 +428,14 @@ def publish(body: Import, db: Database):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     published = basis(db, doc.id)["previous"]
+    target = _edition(db, published)
+    if target.original_pdf is None:
+        if check:
+            target.original_pdf = check.pdf
+        elif draft and draft.original_pdf:
+            target.original_pdf = draft.original_pdf
+        elif body.source_edition:
+            target.original_pdf = _edition(db, body.source_edition).original_pdf
     if draft:
         if check:
             from ..hypotheses.checks import finalize_publication

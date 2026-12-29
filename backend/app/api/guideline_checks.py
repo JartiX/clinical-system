@@ -24,7 +24,7 @@ from ..hypotheses.checks import (
 from ..hypotheses.editions import basis, document
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, Item
 from ..hypotheses.printed_pages import check_pdf, render_page
-from ..models import GuidelineCheck, GuidelineDraft
+from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 from .guidelines import Draft, _draft, _edition, _expert, _lock_check_links, save_draft
 
 router = APIRouter(prefix="/api/guidelines/checks", tags=["Сверка рекомендаций"])
@@ -108,22 +108,30 @@ def checks(db: Database):
         result.append(item)
         if row.published_id and row.published_id != row.edition_id:
             result.append({**item, "edition_id": row.published_id})
-    return {**config(), "checks": result}
+    editions = db.scalars(select(GuidelineEdition.id).where(GuidelineEdition.original_pdf.is_not(None)))
+    drafts = db.scalars(
+        select(GuidelineDraft.id).where(
+            GuidelineDraft.owner_id == actor, GuidelineDraft.original_pdf.is_not(None)
+        )
+    )
+    return {**config(), "checks": result, "originals": [*editions, *drafts]}
 
 
 @router.post("")
 def start(
-    db: Database, source: Annotated[UploadFile, File()], request: Annotated[str, Form(max_length=2048)]
+    db: Database,
+    request: Annotated[str, Form(max_length=2048)],
+    source: Annotated[UploadFile | None, File()] = None,
 ):
     _expert(db)
     try:
         body = Start.model_validate_json(request)
     except ValidationError:
         raise HTTPException(422, "Проверьте параметры сверки.") from None
-    return queue(db, body, source.file.read(MAX_BYTES + 1))
+    return queue(db, body, source.file.read(MAX_BYTES + 1) if source else None)
 
 
-def queue(db, body: Start, pdf: bytes):
+def queue(db, body: Start, pdf: bytes | None):
     route = _confirm(body)
     if bool(body.edition_id) == bool(body.draft_id) or bool(body.draft_id) != bool(body.draft_version):
         raise HTTPException(422, "Выберите одну публикацию или сохранённый черновик.")
@@ -134,13 +142,21 @@ def queue(db, body: Start, pdf: bytes):
         if not edition.is_current:
             raise HTTPException(409, "Выберите действующую редакцию.")
         doc = document(edition)
+        stored = edition.original_pdf
     else:
         draft = _draft(db, body.draft_id, body.draft_version)
         doc = Guideline.model_validate(draft.payload["document"])
+        stored = draft.original_pdf
         if basis(db, doc.id)["revision"] != draft.payload["revision"]:
             raise HTTPException(
                 409, "Публикация изменилась. Сначала сверьте черновик с действующей редакцией."
             )
+    if pdf is None:
+        pdf = stored
+    elif stored is not None and stored != pdf:
+        raise HTTPException(409, "У этой редакции уже есть другой оригинал. Откройте её заново.")
+    if pdf is None:
+        raise HTTPException(422, "У этой редакции сохранён только текст. Приложите оригинал в PDF.")
     try:
         check_pdf(pdf, doc.pages)
     except ValueError as exc:

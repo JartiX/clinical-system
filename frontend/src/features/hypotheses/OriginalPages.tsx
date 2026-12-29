@@ -2,16 +2,16 @@ import { ActionIcon, Alert, Button, Group, Loader, Stack, Text } from "@mantine/
 import { IconChevronLeft, IconChevronRight, IconZoomIn, IconZoomOut } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { http } from "../../api/client";
+import { enc, http } from "../../api/client";
 import { checkUrl, type Report } from "./guidelineChecks";
 import styles from "./GuidelineCheckDialog.module.css";
 
-function ImagePage({ id, page, zoom, toggle, loaded }: {
-  id: string; page: number; zoom: boolean; toggle: () => void; loaded: (n: number) => void;
+function ImagePage({ urlBase, page, zoom, toggle, loaded }: {
+  urlBase: string; page: number; zoom: boolean; toggle: () => void; loaded: (n: number) => void;
 }) {
   const image = useQuery({
-    queryKey: ["guideline-image", id, page],
-    queryFn: () => http.getBlob(checkUrl(id) + "/pages/" + page),
+    queryKey: ["guideline-image", urlBase, page],
+    queryFn: () => http.getBlob(urlBase + "/pages/" + page),
     staleTime: Infinity, gcTime: 60000, retry: false,
   });
   const [url, setUrl] = useState("");
@@ -29,9 +29,10 @@ function ImagePage({ id, page, zoom, toggle, loaded }: {
   </button>;
 }
 
-export function OriginalPages({ report, start, end, loaded = () => {} }: {
-  report: Pick<Report, "id" | "pages">; start: number; end: number; loaded?: (n: number) => void;
+export function OriginalPages({ report, start, end, stored = false, loaded = () => {} }: {
+  report: Pick<Report, "id" | "pages">; start: number; end: number; stored?: boolean; loaded?: (n: number) => void;
 }) {
+  const urlBase = stored ? "/api/guidelines/originals/" + enc(report.id) : checkUrl(report.id);
   const [page, setPage] = useState(start);
   const [zoom, setZoom] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
@@ -55,7 +56,7 @@ export function OriginalPages({ report, start, end, loaded = () => {} }: {
     {pair && <Text size="xs" c="dimmed">Страница {end} ниже. Прокрутите оригинал или перейдите стрелкой.</Text>}
     <div className={styles.viewport} ref={viewport} tabIndex={0} aria-label="Оригинал PDF">
       {(pair ? [page, end] : [page]).map(n =>
-        <ImagePage key={n} id={report.id} page={n} zoom={zoom} toggle={toggle} loaded={loaded} />)}
+        <ImagePage key={urlBase + "/" + n} urlBase={urlBase} page={n} zoom={zoom} toggle={toggle} loaded={loaded} />)}
     </div>
   </Stack>;
 }

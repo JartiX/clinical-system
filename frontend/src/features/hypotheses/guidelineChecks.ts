@@ -51,14 +51,14 @@ export function isChecking(check: CheckSummary) {
 export function useGuidelineChecks(enabled: boolean) {
   return useQuery({
     queryKey: checksKey,
-    queryFn: () => http.get<CheckConfig & { checks: CheckSummary[] }>(checksUrl),
+    queryFn: () => http.get<CheckConfig & { checks: CheckSummary[]; originals: string[] }>(checksUrl),
     enabled,
     refetchInterval: query => enabled && query.state.data?.checks.some(isChecking) ? 2500 : false,
   });
 }
-export function runCheck(target: { edition_id?: string; draft_id?: string; draft_version?: number }, pdf: File, config: CheckConfig) {
+export function runCheck(target: { edition_id?: string; draft_id?: string; draft_version?: number }, pdf: File | null, config: CheckConfig) {
   const form = new FormData();
-  form.set("source", pdf);
+  if (pdf) form.set("source", pdf);
   form.set("request", JSON.stringify({ ...target, route_revision: config.revision, confirmed: true }));
   return http.postForm<CheckSummary>(checksUrl, form);
 }

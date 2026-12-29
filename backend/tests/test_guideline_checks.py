@@ -473,3 +473,83 @@ def test_addition_requires_details_and_protects_manual_changes(expert, edit, wor
     assert expert.post(DRAFTS, json=draft).status_code == 200
     _decide(expert, url, expert.get(url).json(), "1-0", "undo", 409)
     assert expert.get(draft_url).json()["document"] == draft["document"]
+
+
+def test_saved_original_survives_manual_publication(expert, edit, worker):
+    preview = editorial.LIBRARY + "/preview"
+    files = {
+        "file": ("KR789.json", json.dumps(edit["document"]).encode()),
+        "original_pdf": ("source.pdf", PDF),
+    }
+    data = {"keep_original": "true", "public_pdf": "true"}
+    assert expert.post(preview, files=files, data={"keep_original": "true"}).status_code == 422
+    response = expert.post(preview, files=files, data=data)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    key = saved["draft_id"]
+    assert key in expert.get(ROOT).json()["originals"]
+    assert not worker.run()
+    original = editorial.LIBRARY + "/originals/"
+    assert expert.get(original + key + "/pages/1").content.startswith(b"\xff\xd8")
+    login(expert)
+    assert (
+        expert.post(USERS, json={"login": "peer", "password": PASSWORD, "role": "expert"}).status_code == 201
+    )
+    login(expert, "peer")
+    assert expert.get(original + key + "/pages/1").status_code == 404
+    assert key not in expert.get(ROOT).json()["originals"]
+    login(expert, "expert")
+    edition = _publish(
+        expert,
+        {**saved, "draft_version": 1, "verified": True, "kind": "import", "reason": "Проверка оригинала"},
+    )["previous"]
+    assert edition in expert.get(ROOT).json()["originals"]
+    assert expert.get(original + edition + "/pages/1").status_code == 200
+    request = {"edition_id": edition, **_consent(expert)}
+    assert _upload(expert, request, _pdf(*(["Замена"] * 7))).status_code == 409
+    response = expert.post(ROOT, data={"request": json.dumps(request)})
+    assert response.status_code == 200, response.text
+    assert worker.run()
+    assert expert.post(ROOT, data={"request": json.dumps(request)}).json()["id"] == response.json()["id"]
+    login(expert, "doctor")
+    assert expert.get(original + edition + "/pages/1").status_code == 403
+
+
+def test_seed_attaches_only_matching_edition(expert, edit, worker, session, tmp_path):
+    from app.hypotheses.import_guidelines import seed_guidelines
+
+    edition = edit["previous"]
+    source = expert.get(EDITIONS + edition).json()["document"]
+    params = {"edition_id": edition, **_consent(expert)}
+    assert expert.post(ROOT, data={"request": json.dumps(params)}).status_code == 422
+    path = tmp_path / "KR789.json"
+    path.with_suffix(".pdf").write_bytes(PDF)
+    path.write_text(json.dumps(edit["document"]))
+    assert seed_guidelines(session, tmp_path) == 0
+    session.commit()
+    assert edition not in expert.get(ROOT).json()["originals"]
+    path.write_text(json.dumps(source))
+    assert seed_guidelines(session, tmp_path) == 0
+    session.commit()
+    assert edition in expert.get(ROOT).json()["originals"]
+    draft = _draft(expert, edit)
+    params = {"draft_id": draft["id"], "draft_version": draft["version"], **_consent(expert)}
+    result = expert.post(ROOT, data={"request": json.dumps(params)})
+    assert result.status_code == 200, result.text
+    assert worker.run()
+
+
+def test_unchanged_edition_can_gain_an_original(expert, edit, worker):
+    source = expert.get(EDITIONS + edit["previous"]).json()["document"]
+    preview = expert.post(
+        editorial.LIBRARY + "/preview",
+        files={"file": ("KR789.json", json.dumps(source).encode()), "original_pdf": ("source.pdf", PDF)},
+        data={"keep_original": "true", "public_pdf": "true"},
+    ).json()
+    response = expert.post(IMPORT, json={
+        **preview, "draft_version": 1, "verified": True, "kind": "import", "reason": "Прикрепление оригинала",
+    })
+    assert response.status_code == 200 and not response.json()["changed"]
+    assert edit["previous"] in expert.get(ROOT).json()["originals"]
+    assert not expert.get(DRAFTS).json()
+    assert not worker.run()

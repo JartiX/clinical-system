@@ -49,6 +49,7 @@ export function ImportGuidelines({ request, open }: Props) {
   };
   const editor = {
     close, restart,
+    openDraft: (id: string) => open({ type: "draft", id }),
     openCheck: (id: string, point?: string) => open({ type: "check", id, point }),
     openProof: (id: string, version: number) => open({ type: "draftProof", id, version }),
   };
@@ -77,6 +78,7 @@ export function ImportGuidelines({ request, open }: Props) {
 
 type EditorRequest = Extract<GuidelineWorkspaceRequest, { type: "draft" | "edit" | "restore" }>;
 type EditorActions = {
+  openDraft: (id: string) => void;
   close: () => void;
   restart: (editionId: string, point?: string) => void;
   openCheck: (id: string, point?: string) => void;
@@ -104,7 +106,7 @@ function Upload(editor: EditorActions) {
   if (preview.data && file) {
     if (manualPdf === undefined && preview.variables) {
       return <CheckUpload document={preview.data.document} original={pdf ? file : null}
-        form={preview.variables} skip={setManualPdf} close={close} openCheck={openCheck} />;
+        form={preview.variables} skip={setManualPdf} openDraft={editor.openDraft} close={close} openCheck={openCheck} />;
     }
     const seed: EditSession = {
       ...preview.data,

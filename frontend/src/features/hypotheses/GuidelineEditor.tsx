@@ -48,7 +48,8 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const [reason, setReason] = useState(seed.reason);
   const [reviewed, setReviewed] = useState(() => new Set(seed.reviewed_ids));
   const [draft, setDraft] = useState(seed.draft);
-  const checks = useGuidelineChecks(!!draft);
+  const checks = useGuidelineChecks(!!draft || !!seed.source_edition);
+  const originalId = [draft?.id, seed.source_edition].find(id => id && checks.data?.originals?.includes(id));
   const check = draft && checks.data?.checks.find(row => row.draft_id === draft.id);
   const incomplete = !!check && check.done < check.pages;
   const [unverified, setUnverified] = useState(false);
@@ -703,12 +704,13 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                       <Tabs.Panel value="source" pt="sm">
                         <Stack gap="sm">
                           {editing && <DocumentFields doc={doc} change={changeDocument} errors={errors.document} disabled={pending} importing={false} />}
-                          {check ? <>
+                          {check || originalId ? <>
                             {sourcePage && sourcePage !== active.page && <Text size="sm">
                               На странице {sourcePage} нет отдельного пункта. Выбран ближайший пункт {active.id}.
                             </Text>}
-                            <OriginalPages key={active.id + "-" + (sourcePage ?? active.page)} report={check}
-                              start={sourcePage ?? active.page} end={Math.min(check.pages, (sourcePage ?? active.page) + 1)} />
+                            <OriginalPages key={active.id + "-" + (sourcePage ?? active.page)} stored={!check}
+                              report={check ?? { id: originalId!, pages: doc.pages }}
+                              start={sourcePage ?? active.page} end={Math.min(doc.pages, (sourcePage ?? active.page) + 1)} />
                             <ItemReading item={active} label="Текст для сверки" />
                           </> : <OriginalPdf file={file} setFile={setFile} checked={pdf} doc={doc} item={active} />}
                         </Stack>
