@@ -107,16 +107,17 @@ def corrected_value(original: dict, changes: dict) -> dict:
         raise ValueError("Укажите точность даты")
     if fixed["end_date"] and fixed["date"] and fixed["date"] > fixed["end_date"]:
         raise ValueError("Дата позже окончания периода")
-    if not any(original.get(k) != v for k, v in fixed.items()):
+    changed = {key for key in changes if original.get(key) != fixed.get(key)}
+    if not changed:
         raise ValueError("Измените хотя бы одно поле")
     result = original | fixed
-    if fixed["date"] != original.get("date") or "precision" in changes:
+    if changed.intersection({"date", "precision"}):
         result.update(date_origin="manual")
         result.pop("date_approximate", None)
-    if "end_date" in changes:
+    if "end_date" in changed:
         result["end_precision"] = "day" if fixed["end_date"] else "unknown"
         result.pop("duration_days", None)
-    if "dose" in changes:
+    if "dose" in changed:
         for name in ("dose_text", "prior_dose", "strength", "dose_fraction"):
             result.pop(name, None)
     if fixed["fact_type"] != original["fact_type"]:
@@ -131,9 +132,9 @@ def corrected_value(original: dict, changes: dict) -> dict:
             "dose_fraction",
         ):
             result.pop(name, None)
-    if "amount" in changes:
+    if "amount" in changed:
         result.pop("missing", None)
-    if "unit" in changes:
+    if "unit" in changed:
         result.pop("unit_inferred", None)
     if original.get("calculation") == "bazett":
         raise ValueError("Исправьте исходные показатели расчёта")

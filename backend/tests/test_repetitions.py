@@ -42,7 +42,9 @@ def test_shared_fact_with_two_quotes_is_never_relabelled_by_comparison(client, e
     (item,) = view["facts"]
     (group,) = view["comparisons"]
     assert len(item["sources"]) == 2 and len(group["entries"]) == 2
-    client.post(COMPARE + "/review", json={"group_id": group["id"], "decision": "unresolved"}).raise_for_status()
+    client.post(
+        COMPARE + "/review", json={"group_id": group["id"], "decision": "unresolved"}
+    ).raise_for_status()
     (current,) = client.get(VIEW).json()["facts"]
     assert current["sources"] == item["sources"] and current["status"] == "unconfirmed"
 
@@ -168,7 +170,9 @@ def test_remove_and_restore_never_point_at_missing_source(client, engine, pair):
     assert client.post(COMPARE + "/assist", json={"group_id": key, "left": 0, "right": 1}).status_code == 409
     client.post(path + "/restore").raise_for_status()
     assert len(client.get(VIEW).json()["comparisons"]) == 1
-    client.post(path + "/delete", json={"reason": "Проверка", "confirm_name": one["file_name"]}).raise_for_status()
+    client.post(
+        path + "/delete", json={"reason": "Проверка", "confirm_name": one["file_name"]}
+    ).raise_for_status()
     assert not client.get(VIEW).json()["comparisons"]
     assert client.get(BASE + "/files").json()[0]["id"] == two["id"]
 
@@ -179,7 +183,11 @@ def test_model_needs_both_original_quotes_and_never_decides(client, session, mon
     assert client.post(url, json=payload).status_code == 422
     monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
     monkeypatch.setattr(settings, "litellm_model", "test")
-    reply = {"assessment": "retrospective", "first": "Принимаю сертралин 50 мг", "second": "Выдуманная цитата"}
+    reply = {
+        "assessment": "retrospective",
+        "first": "Принимаю сертралин 50 мг",
+        "second": "Выдуманная цитата",
+    }
 
     def ask(self, prompt, **kwargs):
         assert "ClinicTest" not in prompt and "беседа 2025" not in prompt
@@ -223,8 +231,124 @@ def test_change_during_analysis_invalidates_result(client, engine, pair, monkeyp
                 )
             )
         return json.dumps(
-            {"assessment": "unclear", "first": "Принимаю сертралин 50 мг", "second": "Принимаю сертралин 50 мг"}
+            {
+                "assessment": "unclear",
+                "first": "Принимаю сертралин 50 мг",
+                "second": "Принимаю сертралин 50 мг",
+            }
         )
 
     monkeypatch.setattr(Gateway, "complete", ask)
     assert "изменились" in client.post(COMPARE + "/assist", json=payload).json()["error"]
+
+
+def test_confirming_facts_does_not_reopen_same_comparison(client, engine, pair):
+    (group,) = pair["comparisons"]
+    payload = {"group_id": group["id"], "decision": "separate"}
+    revision = client.post(COMPARE + "/review", json=payload).raise_for_status().json()["revision"]
+    assert client.post(COMPARE + "/review", json={**payload, "revision": revision}).status_code == 409
+    for original in pair["facts"]:
+        path = f"/api/facts/{original['id']}/review"
+        result = client.post(path, json={"status": "confirmed"}).raise_for_status().json()
+        current = client.get(VIEW).json()
+        (checked,) = current["comparisons"]
+        assert checked["id"] == group["id"] and checked["decision"] == "separate"
+        assert checked["revision"] == revision
+        assert result["id"] in [r["fact_id"] for r in checked["entries"]]
+        assert (
+            client.post(f"/api/facts/{result['id']}/review", json={"status": "confirmed"}).status_code == 409
+        )
+        assert len(client.get(f"/api/facts/{result['id']}/versions").json()) == 2
+    assert len([r for r in client.get(BASE + "/runs").json() if r["kind"] == "comparison_review"]) == 1
+    client.post(BASE + "/extract", json={}).raise_for_status()
+    work(engine)
+    after = client.get(VIEW).json()
+    assert after["comparisons"] == current["comparisons"]
+    assert all(f["status"] == "confirmed" for f in after["facts"])
+    before = after["facts"][0]
+    client.post(
+        f"/api/facts/{before['id']}/review", json={"status": "corrected", "changes": {"dose": "100 мг"}}
+    ).raise_for_status()
+    changed = client.get(VIEW).json()
+    assert not changed["comparisons"] and sorted(f["dose"] for f in changed["facts"]) == ["100 мг", "50 мг"]
+
+
+def test_rejected_then_reinstated_opens_new_comparison(client, pair):
+    (group,) = pair["comparisons"]
+    client.post(
+        COMPARE + "/review", json={"group_id": group["id"], "decision": "same_event"}
+    ).raise_for_status()
+    fact = pair["facts"][0]
+    reviewed = (
+        client.post(f"/api/facts/{fact['id']}/review", json={"status": "rejected"}).raise_for_status().json()
+    )
+    assert not client.get(VIEW).json()["comparisons"]
+    path = f"/api/facts/{reviewed['id']}/review"
+    assert client.post(path, json={"status": "rejected"}).status_code == 409
+    client.post(path, json={"status": "confirmed", "note": "Пересмотрено по источнику"}).raise_for_status()
+    (current,) = client.get(VIEW).json()["comparisons"]
+    assert current["id"] != group["id"] and not current.get("decision")
+
+
+def test_legacy_repeated_acceptance_uses_last_compatible_decision(client, session, pair):
+    from app.facts.repository import save_version
+    from app.models import Fact
+
+    group = pair["comparisons"][0]
+
+    def decide(group, choice):
+        data = {"group_id": group["id"], "revision": group.get("revision"), "decision": choice}
+        return client.post(COMPARE + "/review", json=data).raise_for_status().json()["revision"]
+
+    def old_confirm(key):
+        fact = session.get(Fact, key)
+        run = IngestionRun(
+            patient_id=fact.patient_id,
+            kind="fact_review",
+            status="done",
+            agent="врач",
+            finished_at=datetime.now(UTC),
+            report={"status": "confirmed", "changed_fields": []},
+        )
+        session.add(run)
+        session.flush()
+        saved = save_version(
+            session,
+            run,
+            fact.logical_key,
+            fact.data_class,
+            {**fact.value, "reviewer": "врач"},
+            fact.sources,
+            fact,
+            status="confirmed",
+        )
+        session.commit()
+        return str(saved.id)
+
+    first = decide(group, "same_event")
+    a, b = [item["id"] for item in pair["facts"]]
+    a = old_confirm(a)
+    b = old_confirm(b)
+    second = client.get(VIEW).json()["comparisons"][0]
+    assert second["revision"] == first and second["decision"] == "same_event"
+    latest = decide(second, "separate")
+    for _ in range(4):
+        a = old_confirm(a)
+    b = old_confirm(b)
+    (current,) = client.get(VIEW).json()["comparisons"]
+    assert current["revision"] == latest and current["decision"] == "separate"
+    assert {e["fact_id"] for e in current["entries"]} == {a, b}
+    assert decide(current, "unresolved") == client.get(VIEW).json()["comparisons"][0]["revision"]
+    assert len([r for r in client.get(BASE + "/runs").json() if r["kind"] == "comparison_review"]) == 3
+
+
+def test_repeated_decision_does_not_cross_corrected_values(client, pair):
+    group = pair["comparisons"][0]
+    client.post(
+        COMPARE + "/review", json={"group_id": group["id"], "decision": "separate"}
+    ).raise_for_status()
+    for item in pair["facts"]:
+        path = f"/api/facts/{item['id']}/review"
+        client.post(path, json={"status": "corrected", "changes": {"dose": "100 мг"}}).raise_for_status()
+    (changed,) = client.get(VIEW).json()["comparisons"]
+    assert changed["id"] != group["id"] and not changed.get("decision")

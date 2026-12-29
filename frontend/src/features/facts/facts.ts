@@ -189,6 +189,10 @@ export interface Comparison {
   reviewed_at?: string;
 }
 
+export function needsComparison(group: { decision?: ComparisonDecision | null }) {
+  return !group.decision || group.decision === "unresolved";
+}
+
 export function dateLabel(date?: string | null, precision?: string | null) {
   if (!date || !precision || precision === "unknown") return "Без даты";
   if (precision === "year") return date.slice(0, 4);

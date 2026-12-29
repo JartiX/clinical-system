@@ -17,10 +17,9 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import styles from "./FactsPage.module.css";
 import { IconCheck, IconPencil, IconX } from "@tabler/icons-react";
-import { Fragment, useState } from "react";
-import { Link } from "react-router-dom";
+import { Fragment, useRef, useState } from "react";
+import { Link, useBeforeUnload, useBlocker } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useUser } from "../access/session";
 import { TermProposal } from "../terminology/Proposal";
@@ -33,6 +32,7 @@ import {
   comparisonLabels,
   factDate,
   methods,
+  needsComparison,
   statuses,
   summary,
   types,
@@ -43,11 +43,12 @@ import {
   type useFacts,
   type Draft,
 } from "./facts";
+import styles from "./FactsPage.module.css";
 
 export function Flags({ fact }: { fact: Fact }) {
   const flag =
     fact.reference_status === "below" ? "Ниже интервала" : fact.reference_status === "above" ? "Выше интервала" : null;
-  const similar = fact.comparisons?.[0];
+  const similar = fact.comparisons?.find(needsComparison) ?? fact.comparisons?.[0];
   if (!fact.term_candidate && !fact.negated && !fact.uncertain && !fact.review_reason && !similar && !flag && !fact.unit_inferred) return null;
   return (
     <Group component="span" gap={4}>
@@ -72,7 +73,7 @@ export function Flags({ fact }: { fact: Fact }) {
         </Badge>
       )}
       {fact.negated && (
-        <Badge color="red" variant="light">
+        <Badge color="blue" variant="light" tt="none">
           Отрицание
         </Badge>
       )}
@@ -256,7 +257,8 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
           key={row.id}
           to={"/patients/" + enc(code) + "/facts?comparison=" + enc(row.id)}
         >
-          Сравнить записи{fact.comparisons!.length > 1 ? " · " + (i + 1) : ""}
+          {needsComparison(row) ? "Сравнить записи" : "Открыть решение о повторе"}
+          {fact.comparisons!.length > 1 ? " · " + (i + 1) : ""}
         </Anchor>
       ))}
       {fact.reason && <Text size="sm">Причина: {fact.reason}</Text>}
@@ -304,7 +306,7 @@ function Versions({ fact, code }: { fact: Fact; code: string }) {
 
 const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 
-function Correction({ fact, update }: { fact: Fields; update: (patch: Partial<Fields>) => void }) {
+function Correction({ fact, original, update }: { fact: Fields; original: Fields; update: (patch: Partial<Fields>) => void }) {
   const field = (key: "code" | "dose" | "unit" | "reason" | "date" | "end_date" | "frequency", label: string) => (
     <TextInput
       label={label}
@@ -312,7 +314,10 @@ function Correction({ fact, update }: { fact: Fields; update: (patch: Partial<Fi
       value={fact[key] ?? ""}
       onChange={(e) => {
         const value = e.currentTarget.value || null;
-        update(key === "date" ? { date: value, precision: value ? "day" : "unknown" } : { [key]: value });
+        if (key !== "date") return update({ [key]: value });
+        const precision = fact.precision !== "unknown" ? fact.precision
+          : original.date && original.precision !== "unknown" ? original.precision : "day";
+        update({ date: value, precision: value ? precision : "unknown" });
       }}
     />
   );
@@ -346,7 +351,10 @@ function Correction({ fact, update }: { fact: Fields; update: (patch: Partial<Fi
         maxLength={250}
         label="Формулировка"
         value={fact.label}
-        onChange={(e) => update({ label: e.currentTarget.value, code: null })}
+        onChange={event => {
+          const label = event.currentTarget.value;
+          update({ label, code: label.trim() === original.label && fact.fact_type === original.fact_type ? original.code : null });
+        }}
       />
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
         <Select
@@ -354,20 +362,21 @@ function Correction({ fact, update }: { fact: Fields; update: (patch: Partial<Fi
           data={options(types)}
           value={fact.fact_type}
           allowDeselect={false}
-          onChange={(value) =>
-            value &&
+          onChange={(value) => {
+            if (!value || value === fact.fact_type) return;
+            const reset = value === original.fact_type;
             update({
               fact_type: value,
-              code: null,
-              action: null,
-              intent: null,
-              dose: null,
-              frequency: null,
-              amount: null,
-              unit: null,
-              comparator: null,
-            })
-          }
+              code: reset && fact.label.trim() === original.label ? original.code : null,
+              action: reset ? original.action : null,
+              intent: reset ? original.intent : null,
+              dose: reset ? original.dose : null,
+              frequency: reset ? original.frequency : null,
+              amount: reset ? original.amount : null,
+              unit: reset ? original.unit : null,
+              comparator: reset ? original.comparator : null,
+            });
+          }}
         />
         <Select
           label="Автор сведений"
@@ -476,9 +485,26 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
   const [decision, setDecision] = useState<Decision | undefined>(draft?.status);
   const [note, setNote] = useState(draft?.note ?? "");
   const [verified, setVerified] = useState(false);
+  const reviewed = fact.status !== "unconfirmed";
+  const [revising, setRevising] = useState(!!draft);
   const needsContext = !!fact.review_reason && decision !== "rejected";
   const [changes, setChanges] = useState<Partial<Fields>>(draft?.changes ?? {});
-  const changed = Object.entries(changes).some(([k, v]) => v !== fact[k as keyof Fields]);
+  const normalize = (value: unknown) => typeof value === "string" ? value.trim() || null : value ?? null;
+  const changed = Object.entries(changes).some(([k, v]) => normalize(v) !== normalize(fact[k as keyof Fields]));
+  const emptyCorrection = decision === "corrected" && (!changed || !(changes.label ?? fact.label).trim()
+    || !Number.isFinite(changes.amount ?? 0));
+  const sending = useRef(false);
+  const dirty = !sending.current && !!decision && (note !== (draft?.note ?? "")
+    || [...new Set([...Object.keys(changes), ...Object.keys(draft?.changes ?? {})])].some(key => {
+      const field = key as keyof Fields;
+      const before = draft?.changes && field in draft.changes ? draft.changes[field] : fact[field];
+      return normalize(field in changes ? changes[field] : fact[field]) !== normalize(before);
+    }));
+  const leave = () => !dirty || window.confirm("Закрыть без сохранения введённых изменений? Чтобы вернуться к ним позже, сохраните черновик.");
+  useBlocker(() => !sending.current && (review.isPending || !leave()));
+  useBeforeUnload(event => {
+    if (dirty || review.isPending) event.preventDefault();
+  });
   const choose = (value?: Decision) => {
     review.reset();
     setChanges({});
@@ -496,11 +522,20 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
       )}
       {versions && <Versions fact={fact} code={code} />}
       <Divider />
-      {!decision ? (
+      {reviewed && !revising && !decision ? (
+        <Group justify="space-between" gap="xs">
+          <Text size="sm" c="dimmed">
+            {fact.status === "rejected" ? "Факт отклонён." : "Проверка завершена."}
+          </Text>
+          <Button variant="default" onClick={() => setRevising(true)}>Пересмотреть решение</Button>
+        </Group>
+      ) : !decision ? (
         <Group gap="xs" className={styles.decisions}>
-          <Button leftSection={<IconCheck size={16} />} onClick={() => choose("confirmed")}>
-            Принять
-          </Button>
+          {(!reviewed || fact.status === "rejected") && (
+            <Button leftSection={<IconCheck size={16} />} onClick={() => choose("confirmed")}>
+              {reviewed ? "Вернуть и принять" : "Принять"}
+            </Button>
+          )}
           {fact.calculation !== "bazett" && (
             <Button variant="default" leftSection={<IconPencil size={16} />} onClick={() => choose("corrected")}>
               Исправить
@@ -517,15 +552,16 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
               Открыть предложенную правку
             </Button>
           )}
-          <Button variant="light" color="red" leftSection={<IconX size={16} />} onClick={() => choose("rejected")}>
+          {fact.status !== "rejected" && <Button variant="light" color="red" leftSection={<IconX size={16} />} onClick={() => choose("rejected")}>
             Отклонить
-          </Button>
+          </Button>}
+          {reviewed && <Button variant="subtle" onClick={() => setRevising(false)}>Отмена</Button>}
         </Group>
       ) : (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (review.isPending) return;
+            if (review.isPending || emptyCorrection || (needsContext && !verified)) return;
             review.mutate(
               {
                 id: fact.id,
@@ -534,7 +570,7 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
                 verified_context: needsContext && verified,
                 changes: decision === "corrected" ? changes : undefined,
               },
-              { onSuccess: ({ id }) => saved(id) },
+              { onSuccess: ({ id }) => { sending.current = true; saved(id); } },
             );
           }}
         >
@@ -544,9 +580,13 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
               {decision === "corrected" && (
                 <Correction
                   fact={{ ...fact, ...changes }}
+                  original={fact}
                   update={(patch) => setChanges((prev) => ({ ...prev, ...patch }))}
                 />
               )}
+              {decision === "corrected" && !changed && <Text c="dimmed" size="sm">
+                Измените хотя бы одно поле факта, чтобы сохранить правку.
+              </Text>}
               <Text size="sm">Проверяет: {user.login}</Text>
               {needsContext && (
                 <Checkbox
@@ -572,15 +612,18 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
                   loading={review.isPending}
                   disabled={
                     (needsContext && !verified) ||
-                    (decision === "corrected" && (!changed || !(changes.label ?? fact.label).trim()))
+                    emptyCorrection
                   }
                 >
                   {{ confirmed: "Принять факт", corrected: "Сохранить правку", rejected: "Отклонить факт" }[decision]}
                 </Button>
                 <Button
                   variant="light"
-                  disabled={review.isPending || !Number.isFinite(changes.amount ?? 0)}
-                  onClick={() => saveDraft({ id: fact.id, version: fact.version, status: decision, changes, note })}
+                  disabled={review.isPending || emptyCorrection}
+                  onClick={() => {
+                    sending.current = true;
+                    saveDraft({ id: fact.id, version: fact.version, status: decision, changes, note });
+                  }}
                 >
                   Сохранить черновик
                 </Button>
@@ -588,8 +631,11 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
                   variant="default"
                   disabled={review.isPending}
                   onClick={() => {
+                    if (draft && !window.confirm("Удалить сохранённый черновик этого решения?")) return;
+                    if (!draft && !leave()) return;
                     if (draft) saveDraft();
                     choose();
+                    setRevising(false);
                   }}
                 >
                   {draft ? "Удалить черновик" : "Отмена"}

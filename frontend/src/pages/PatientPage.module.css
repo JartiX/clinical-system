@@ -35,6 +35,10 @@
 @media (width < 48em) {
   .page { gap: 16px; }
   .header { padding: 12px; }
+  .header .identity { flex-wrap: wrap; row-gap: 8px; }
+  .identity h1 { font-size: 1.125rem; }
+  .identity > :first-child { max-width: 100%; }
+  .identity > :last-child { margin-left: auto; }
   .tabs { gap: 2px; }
   .tabs a {
     white-space: nowrap;

@@ -63,13 +63,22 @@
 }
 
 @media (width < 48em) {
-  .views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+  .workspace .views {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .views :global(.mantine-Tabs-tab) { grid-column: span 2; border: 0; border-radius: 6px; }
+  .views :global(.mantine-Tabs-tab):nth-of-type(n+4) { grid-column: span 3; }
   .views::before { display: none; }
-  .views :global(.mantine-Tabs-tab) { border: 0; border-radius: 6px; }
   .views :global(.mantine-Tabs-tab)[data-active] { background: var(--active); }
-  .views :global(.mantine-Tabs-tab):last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .views :global(.mantine-Tabs-tab):nth-of-type(4):last-of-type { grid-column: 1 / -1; }
+  .views :global(.mantine-Tabs-tab):first-of-type:nth-last-of-type(2),
+  .views :global(.mantine-Tabs-tab):nth-of-type(2):last-of-type { grid-column: span 3; }
+  .views :global(.mantine-Tabs-tabLabel) { overflow-wrap: anywhere; }
+  .comparisonTabs button { padding-inline: 8px; flex: 1 1 0; }
   .filters > :first-child { grid-column: 1 / -1; }
   .row { padding: 14px; }
   .decisions > button { flex: 1 1 120px; }
-  .decisions > button:last-child { flex-basis: 100%; }
+  .decisions > button:last-child:nth-child(odd) { flex-basis: 100%; }
 }

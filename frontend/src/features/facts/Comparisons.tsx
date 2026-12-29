@@ -19,8 +19,11 @@ import { enc, http } from "../../api/client";
 import { formatDate, formatDateTime, plural } from "../../lib/format";
 import {
   authors,
+  colors,
   comparisonLabels,
   factDate,
+  needsComparison,
+  statuses,
   summary,
   type Comparison,
   type ComparisonDecision,
@@ -42,36 +45,59 @@ type Props = {
   show: (id: string, ids: string[]) => void;
   model: boolean;
   active?: string | null;
-  select: (id: string) => void;
+  select: (id?: string) => void;
   busy: boolean;
 };
 
 export function Comparisons({ groups, active, select, ...props }: Props) {
-  const [unresolved, only] = useState(false);
-  const rows = groups.filter((g) => !unresolved || !g.decision || g.decision === "unresolved");
+  const [archive, setArchive] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const focused = groups.find(g => g.id === active);
+  const completed = focused ? !needsComparison(focused) : archive;
+  const rows = groups.filter(g => needsComparison(g) !== completed);
   const current = rows.find((g) => g.id === active) ?? rows[0];
-  const count = groups.filter((g) => !g.decision || g.decision === "unresolved").length;
+  const count = groups.filter(needsComparison).length;
+  const visited = groups.length - count;
+  const switchList = (next: boolean) => {
+    setNotice(undefined);
+    setArchive(next);
+    select();
+  };
+  const finish = (decision: ComparisonDecision) => {
+    const pending = decision === "unresolved";
+    const outcome = pending ? "Группа остаётся на сверке." :
+      completed ? "Решение обновлено." : "Группа перенесена в «Сверенные».";
+    setNotice("Сохранено · " + comparisonLabels[decision] + ". " + outcome);
+    if (pending) {
+      setArchive(false);
+      select(current.id);
+    } else {
+      setArchive(completed);
+      const index = rows.indexOf(current);
+      select(completed ? current.id : rows[index + 1]?.id ?? rows[index - 1]?.id);
+    }
+  };
   return (
     <Stack gap="sm">
       <Text size="sm" c="dimmed">
-        Совпадение текста не доказывает копирование. Даты ниже относятся к документам. Решение о сходстве не удаляет
-        факты и не меняет курсы.
+        Сверьте, описывают ли записи одно событие. Все цитаты сохранятся. Каждый факт проверяется отдельно.
       </Text>
       {!groups.length ? (
         <Text size="sm">Нет похожих записей для сравнения.</Text>
       ) : (
         <>
-          <Group gap="xs">
-            <Button size="xs" variant={!unresolved ? "filled" : "default"} onClick={() => only(false)}>
-              Все группы · {groups.length}
-            </Button>
-            <Button size="xs" variant={unresolved ? "filled" : "default"} onClick={() => only(true)}>
+          <Group gap="xs" className={styles.comparisonTabs}>
+            <Button size="sm" aria-pressed={!completed} variant={!completed ? "filled" : "default"} onClick={() => switchList(false)}>
               Требуют сверки · {count}
             </Button>
+            <Button size="sm" aria-pressed={completed} variant={completed ? "filled" : "default"} onClick={() => switchList(true)}>
+              Сверенные · {visited}
+            </Button>
           </Group>
+          {notice && <Text size="sm" role="status" c="var(--accent)">{notice}</Text>}
           {current ? (
-            <div className={styles.comparisonGrid}>
-              <Stack gap={4} style={{ maxHeight: "45vh", overflowY: "auto", minWidth: 0 }}>
+            <div className={rows.length > 1 ? styles.comparisonGrid : undefined}>
+              {rows.length > 1 && <Stack gap={4} style={{ maxHeight: "45vh", overflowY: "auto", minWidth: 0 }}>
                 {rows.map((g) => {
                   const item = props.byId.get(g.entries[0].fact_id)!;
                   return (
@@ -85,7 +111,7 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
                       aria-pressed={g === current}
                       bg={g === current ? "var(--mantine-primary-color-light)" : undefined}
                       style={{ cursor: "pointer", color: "inherit", overflowWrap: "anywhere" }}
-                      onClick={() => select(g.id)}
+                      onClick={() => { setNotice(undefined); select(g.id); }}
                     >
                       <Text fw={600} size="sm">
                         {item.label} · {g.entries.length}
@@ -101,13 +127,17 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
                     </Paper>
                   );
                 })}
-              </Stack>
-              <ComparisonDetail key={current.id} group={current} {...props} />
+              </Stack>}
+              <ComparisonDetail key={current.id + (current.revision ?? "")} group={current} finish={finish} {...props} />
             </div>
           ) : (
-            <Text size="sm" c="dimmed">
-              Все группы сверены.
-            </Text>
+            <Paper withBorder p="md" role="status">
+              <Text fw={600}>{completed ? "Сверенных групп пока нет" : "Все группы сверены"}</Text>
+              <Text size="sm" c="dimmed" mt={4}>{completed
+                ? "После выбора «Одно событие» или «Разные события» группа появится здесь."
+                : "Сохранённые решения можно открыть и пересмотреть в разделе «Сверенные»."}</Text>
+              {!completed && <Button mt="sm" variant="light" onClick={() => switchList(true)}>Открыть сверенные группы</Button>}
+            </Paper>
           )}
         </>
       )}
@@ -122,12 +152,14 @@ function ComparisonDetail({
   model,
   busy,
   show,
-}: Omit<Props, "groups" | "active" | "select"> & { group: Comparison }) {
+  finish,
+}: Omit<Props, "groups" | "active" | "select"> & { group: Comparison; finish: (value: ComparisonDecision) => void }) {
   const client = useQueryClient();
   const [left, setLeft] = useState(0);
   const [right, setRight] = useState(1);
   const base = "/api/patients/" + enc(code);
   const target = { group_id: group.id, revision: group.revision ?? null };
+  const [revising, setRevising] = useState(false);
   const source = (i: number) => {
     const row = group.entries[i];
     const fact = byId.get(row.fact_id)!;
@@ -140,7 +172,7 @@ function ComparisonDetail({
   const refresh = () => client.invalidateQueries({ queryKey: ["patient", code] });
   const save = useMutation({
     mutationFn: (decision: ComparisonDecision) => http.post(base + "/comparisons/review", { ...target, decision }),
-    onSuccess: refresh,
+    onSuccess: () => { void refresh(); },
   });
   const advice = useMutation({
     mutationFn: () => http.post<Advice>(base + "/comparisons/assist", { ...target, left, right }),
@@ -155,11 +187,13 @@ function ComparisonDetail({
     return (
       <Paper key={side} p="sm" withBorder style={{ minWidth: 0 }}>
         <Stack gap="xs">
-          <Select
+          {group.entries.length === 2 ? (
+            <Text size="sm" fw={600}>{side === 0 ? "Первая запись" : "Вторая запись"} · {src.doc_date ? formatDate(src.doc_date) : "Без даты"}</Text>
+          ) : <Select
             label={side === 0 ? "Первая запись" : "Вторая запись"}
             value={String(i)}
             data={options.map((o) => ({ ...o, disabled: Number(o.value) === (side === 0 ? right : left) }))}
-            disabled={disabled || group.entries.length === 2}
+            disabled={disabled}
             allowDeselect={false}
             onChange={(v) => {
               if (v !== null) {
@@ -168,7 +202,7 @@ function ComparisonDetail({
                 advice.reset();
               }
             }}
-          />
+          />}
           <Anchor
             size="sm"
             component={Link}
@@ -185,9 +219,13 @@ function ComparisonDetail({
             <Mark color="yellow">{src.quote}</Mark>
             {src.after}
           </Text>
-          <Button size="xs" variant="subtle" disabled={disabled} onClick={() => show(fact.id, ids)}>
-            Проверить факт
-          </Button>
+          <Group justify="space-between" gap="xs">
+            <Badge variant="light" color={colors[fact.status]} tt="none">Факт · {statuses[fact.status]}</Badge>
+            <Button size="sm" variant={fact.status === "unconfirmed" ? "light" : "default"}
+              disabled={disabled} onClick={() => show(fact.id, ids)}>
+              {fact.status === "unconfirmed" ? "Проверить факт" : "Открыть факт"}
+            </Button>
+          </Group>
         </Stack>
       </Paper>
     );
@@ -227,7 +265,7 @@ function ComparisonDetail({
         {showEntry(left, 0)}
         {showEntry(right, 1)}
       </SimpleGrid>
-      {model && (
+      {model && (needsComparison(group) || revising) && (
         <>
           <Group gap="xs">
             <Button
@@ -262,20 +300,25 @@ function ComparisonDetail({
           Сверка · {comparisonLabels[group.decision]} · {group.reviewer} · {formatDateTime(group.reviewed_at)}
         </Text>
       )}
-      <Text size="sm">Решение относится ко всей группе. Если часть сведений различается, оставьте «Неясно».</Text>
+      {!needsComparison(group) && !revising ? (
+        <Group><Button variant="default" disabled={disabled} onClick={() => setRevising(true)}>Пересмотреть сверку</Button></Group>
+      ) : <>
+      <Text size="sm">Решение относится ко всей группе. «Неясно» оставит её в очереди для дальнейшей сверки.</Text>
       <Group gap="xs">
         {(Object.keys(comparisonLabels) as ComparisonDecision[]).map((d) => (
           <Button
             key={d}
             variant="default"
-            size="xs"
+            size="sm"
             disabled={disabled || group.decision === d || (d !== "unresolved" && seen.size < count)}
-            onClick={() => save.mutate(d)}
+            onClick={() => save.mutate(d, { onSuccess: () => finish(d) })}
           >
             {comparisonLabels[d]}
           </Button>
         ))}
+        {revising && <Button variant="subtle" size="sm" disabled={disabled} onClick={() => setRevising(false)}>Отмена</Button>}
       </Group>
+      </>}
       {save.error && (
         <Alert color="red">
           {save.error.message}{" "}

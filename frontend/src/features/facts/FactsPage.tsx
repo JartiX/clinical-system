@@ -35,6 +35,7 @@ import {
   summary,
   types,
   useFacts,
+  needsComparison,
   type Fact,
   type Overview,
 } from "./facts";
@@ -60,15 +61,12 @@ function Workspace({ code }: { code: string }) {
   const [selection, setSelection] = useState<string[]>([]);
   const [params, setParams] = useSearchParams();
   const selected = params.get("fact");
-  const setSelected = (id?: string) =>
-    setParams(
-      (prev) => {
-        if (id) prev.set("fact", id);
-        else prev.delete("fact");
-        return prev;
-      },
-      { replace: true },
-    );
+  const setSelected = (id?: string) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set("fact", id);
+    else next.delete("fact");
+    setParams(next, { replace: true });
+  };
   const drafts = useDrafts(code);
   const active = params.get("comparison");
   const canAssist = useUser().role !== "admin";
@@ -76,6 +74,7 @@ function Workspace({ code }: { code: string }) {
   const assisting = !active && view === "assistance" && canAssist;
   const setTab = (next: string | null) => setParams(next && next !== "facts" ? { view: next } : {}, { replace: true });
   const [queue, setQueue] = useState<string[]>([]);
+  const [savedFact, setSavedFact] = useState<string>();
   const data = overview.data;
   if (overview.isLoading) return <Loader />;
   if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
@@ -95,6 +94,7 @@ function Workspace({ code }: { code: string }) {
   const route = data.model_route === "local" ? "Локальный маршрут" : "Шлюз для синтетики";
   const unverified = (ids: string[]) => ids.some((id) => byId.get(id)?.status === "unconfirmed");
   const show = (id: string, ids: string[]) => {
+    setSavedFact(undefined);
     setQueue(ids);
     setSelected(id);
     review.reset();
@@ -115,98 +115,25 @@ function Workspace({ code }: { code: string }) {
   const position = fact ? visibleQueue.indexOf(fact.id) : -1;
   return (
     <Stack gap="sm" className={styles.workspace}>
-      <Group justify="space-between">
-        <Stack gap={2}>
-          <Title order={3}>{assisting ? "Помощник по карте" : "Проверка фактов"}</Title>
-          <Text size="sm" c="dimmed">
-            {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
-            {pending > 0 && " · Ждут обработки: " + pending}
-            {failed > 0 && " · Ошибок: " + failed}
-            {assisting && " · " + plural(facts.length, "факт", "факта", "фактов")}
-            {!assisting && !busy && last_run?.status === "done" && " · " + runSummary(last_run.status, last_run.report)}
-          </Text>
-        </Stack>
-        {!assisting && documents > 0 && (
-          <Group gap="sm">
-            {data.model_available && (
-              <Checkbox
-                label="Использовать модель"
-                checked={model}
-                disabled={busy}
-                onChange={(e) => { setModel(e.currentTarget.checked); setSelection(plan.map((item) => item.id)); }}
-              />
-            )}
-            <Button
-              variant={last_run ? "default" : "filled"}
-              leftSection={<IconTextScan2 size={18} />}
-              loading={extract.isPending}
-              disabled={busy || (withModel && (!parts || selectedDocs.length !== selection.length))}
-              onClick={() => extract.mutate({ use_model: withModel, document_ids: withModel ? selection : undefined })}
-            >
-              {last_run ? "Повторить извлечение" : "Извлечь факты"}
-            </Button>
-          </Group>
-        )}
-      </Group>
-      {!assisting && withModel && (
-        <Paper withBorder p="sm">
-          <Stack gap="xs">
-            <Group justify="space-between">
-              <Text fw={600} size="sm">{route} · Выбрано документов — {selectedDocs.length} из {plan.length}</Text>
-              <Group gap="sm">
-                <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection(plan.map((item) => item.id))}>Выбрать все</Anchor>
-                <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection([])}>Снять выбор</Anchor>
-              </Group>
-            </Group>
-            <MultiSelect label="Документы для модели" searchable clearable disabled={busy}
-              data={plan.map((item, index) => ({ value: item.id, label: (index + 1) + ". " + item.title + (item.date ? " · " + item.date : "") }))}
-              value={selection} onChange={setSelection} placeholder={selection.length ? undefined : "Выберите документы"}
-              styles={{ pill: { maxWidth: "100%", height: "auto" }, input: { overflowWrap: "anywhere" } }} />
-            <Text size="sm" c={parts > data.model_limit ? "orange" : "dimmed"}>
-              Модель получит текст выбранных документов. Запланировано частей — {parts}. Лимит вызовов за запуск — {data.model_limit}.
-              {data.model_route === "synthetic" && " Возможна платная внешняя отправка."}
-              {parts > data.model_limit && " Обработку можно продолжить с места остановки."}
-            </Text>
-          </Stack>
-        </Paper>
-      )}
-      {!assisting && data.model_available && documents > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
-      {extract.error && <Alert color="red">{extract.error.message}</Alert>}
+      <Stack gap={2}>
+        <Title order={3}>{assisting ? "Помощник по карте" : "Проверка фактов"}</Title>
+        <Text size="sm" c="dimmed">
+          {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
+          {pending > 0 && " · Ждут обработки: " + pending}
+          {failed > 0 && " · Ошибок: " + failed}
+          {assisting && " · " + plural(facts.length, "факт", "факта", "фактов")}
+        </Text>
+      </Stack>
       {selected && !fact && !review.isPending && !overview.isFetching && (
         <Alert color="orange" withCloseButton onClose={() => setSelected()}>
           Эта версия факта больше не доступна. Выберите актуальную запись в списке.
         </Alert>
       )}
-      {busy ? (
+      {busy && (
         <Group role="status" gap="xs">
           <Loader size="sm" />
           <Text size="sm">Идёт обработка документов. Список обновится автоматически.</Text>
         </Group>
-      ) : (
-        !assisting && last_run &&
-        (last_run.status !== "done" || failed > 0) && (
-          <Group gap="xs">
-            <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
-              {runSummary(last_run.status, last_run.report)}
-            </Text>
-            {!!incomplete.length && (
-              <Text size="sm">
-                {last_run.report.failed_documents?.some((item) => item.reason === "limit") && "Достигнут лимит вызовов. "}
-                Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
-                {blocked
-                  ? " Передача остановлена. Проверьте обезличивание, в том числе имена и контакты в соседних фразах."
-                  : changedCatalog
-                  ? " Словарь изменился. Выберите нужные документы и запустите извлечение с моделью заново."
-                  : " Продолжение отправит оставшиеся части с перекрытием."} {route}.
-              </Text>
-            )}
-            {data.model_failed > 0 && data.model_available && !changedCatalog && !blocked && (
-              <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true, document_ids: incomplete.map((item) => item.id) })}>
-                Продолжить разбор моделью
-              </Button>
-            )}
-          </Group>
-        )
       )}
       <Tabs value={tab} onChange={setTab}>
         <Tabs.List className={styles.views} mb="sm">
@@ -214,18 +141,90 @@ function Workspace({ code }: { code: string }) {
             ["facts", "Факты", facts.length],
             ...(facts.length ? [
               ["courses", "Курсы", courses.length],
-              ["conflicts", "Противоречия", conflicts.length],
-              ["comparisons", "Повторы", comparisons.length],
+              ["conflicts", mobile ? "Расхождения" : "Противоречия", conflicts.length],
+              ["comparisons", "Повторы", comparisons.filter(needsComparison).length],
             ] : []),
             ...(canAssist ? [["assistance", "Помощник", data.assistant_pending]] : []),
           ].map(([value, label, count]) => (
             <Tabs.Tab key={value} value={String(value)} px={{ base: 6, sm: "md" }} fz={{ base: "xs", sm: "sm" }}>
               {label}
-              {!!count && " · " + count}
+              {(!!count || value === "comparisons") && " · " + count}
             </Tabs.Tab>
           ))}
         </Tabs.List>
         <Tabs.Panel value="facts">
+          {documents > 0 && <Stack gap="sm" mb="sm">
+            <Group gap="sm">
+              {data.model_available && (
+                <Checkbox
+                  label="Использовать модель"
+                  checked={model}
+                  disabled={busy}
+                  onChange={(e) => { setModel(e.currentTarget.checked); setSelection(plan.map((item) => item.id)); }}
+                />
+              )}
+              <Button
+                variant={last_run ? "default" : "filled"}
+                leftSection={<IconTextScan2 size={18} />}
+                loading={extract.isPending}
+                disabled={busy || (withModel && (!parts || selectedDocs.length !== selection.length))}
+                onClick={() => extract.mutate({ use_model: withModel, document_ids: withModel ? selection : undefined })}
+              >
+                {last_run ? "Повторить извлечение" : "Извлечь факты"}
+              </Button>
+            </Group>
+            {withModel && (
+              <Paper withBorder p="sm">
+                <Stack gap="xs">
+                  <Group justify="space-between">
+                    <Text fw={600} size="sm">{route} · Выбрано документов — {selectedDocs.length} из {plan.length}</Text>
+                    <Group gap="sm">
+                      <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection(plan.map((item) => item.id))}>Выбрать все</Anchor>
+                      <Anchor component="button" size="sm" disabled={busy} onClick={() => setSelection([])}>Снять выбор</Anchor>
+                    </Group>
+                  </Group>
+                  <MultiSelect label="Документы для модели" searchable clearable disabled={busy}
+                    data={plan.map((item, index) => ({ value: item.id, label: (index + 1) + ". " + item.title + (item.date ? " · " + item.date : "") }))}
+                    value={selection} onChange={setSelection} placeholder={selection.length ? undefined : "Выберите документы"}
+                    styles={{ pill: { maxWidth: "100%", height: "auto" }, input: { overflowWrap: "anywhere" } }} />
+                  <Text size="sm" c={parts > data.model_limit ? "orange" : "dimmed"}>
+                    Модель получит текст выбранных документов. Запланировано частей — {parts}. Лимит вызовов за запуск — {data.model_limit}.
+                    {data.model_route === "synthetic" && " Возможна платная внешняя отправка."}
+                    {parts > data.model_limit && " Обработку можно продолжить с места остановки."}
+                  </Text>
+                </Stack>
+              </Paper>
+            )}
+            {!busy && !failed && last_run?.status === "done" && <Text size="xs" c="dimmed">
+              Последнее извлечение · {runSummary(last_run.status, last_run.report)}
+            </Text>}
+            {data.model_available && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
+            {extract.error && <Alert color="red">{extract.error.message}</Alert>}
+            {!busy && last_run &&
+            (last_run.status !== "done" || failed > 0) && (
+              <Group gap="xs">
+                <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
+                  {runSummary(last_run.status, last_run.report)}
+                </Text>
+                {!!incomplete.length && (
+                  <Text size="sm">
+                    {last_run.report.failed_documents?.some((item) => item.reason === "limit") && "Достигнут лимит вызовов. "}
+                    Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
+                    {blocked
+                      ? " Передача остановлена. Проверьте обезличивание, в том числе имена и контакты в соседних фразах."
+                      : changedCatalog
+                      ? " Словарь изменился. Выберите нужные документы и запустите извлечение с моделью заново."
+                      : " Продолжение отправит оставшиеся части с перекрытием."} {route}.
+                  </Text>
+                )}
+                {data.model_failed > 0 && data.model_available && !changedCatalog && !blocked && (
+                  <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true, document_ids: incomplete.map((item) => item.id) })}>
+                    Продолжить разбор моделью
+                  </Button>
+                )}
+              </Group>
+            )}
+          </Stack>}
           {!facts.length ? (
             busy ? null : (
               <Paper withBorder p="xl">
@@ -264,7 +263,7 @@ function Workspace({ code }: { code: string }) {
               model={data.model_available}
               busy={busy}
               active={active}
-              select={(id) => setParams({ comparison: id }, { replace: true })}
+              select={(id) => setParams(id ? { comparison: id } : { view: "comparisons" }, { replace: true })}
             />
           )}
         </Tabs.Panel>
@@ -330,10 +329,11 @@ function Workspace({ code }: { code: string }) {
       </Tabs>
       <Modal
         opened={!!fact}
+        transitionProps={{ duration: 0 }}
         onClose={() => !review.isPending && setSelected(undefined)}
         fullScreen={mobile}
         size="lg"
-        title="Проверка факта"
+        title={fact?.status === "unconfirmed" ? "Проверка факта" : "Карточка факта"}
         closeButtonProps={{ "aria-label": "Закрыть" }}
       >
         {fact && (
@@ -361,6 +361,7 @@ function Workspace({ code }: { code: string }) {
                 </Button>
               </Group>
             )}
+            {savedFact === fact.id && <Text c="teal" size="sm" role="status">Решение по факту сохранено</Text>}
             <Review
               key={fact.id + ":" + fact.version}
               fact={fact}
@@ -373,6 +374,7 @@ function Workspace({ code }: { code: string }) {
               }}
               saved={(id) => {
                 drafts.update([], [fact.id]);
+                setSavedFact(id);
                 setQueue(queue.map((item) => (item === fact.id ? id : item)));
                 setSelected(id);
               }}

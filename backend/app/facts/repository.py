@@ -167,6 +167,15 @@ def save_version(
     return fact
 
 
+def check_transition(fact: Fact, status: str) -> None:
+    """Исправленный факт уже проверен. Новая версия требует изменения решения или полей."""
+    previous = fact.confirmation_status
+    if status == "confirmed" and previous in {"confirmed", "corrected"}:
+        raise StaleFact("Факт уже принят. Чтобы изменить сведения, откройте пересмотр решения.")
+    if status == "rejected" and previous == "rejected":
+        raise StaleFact("Факт уже отклонён. Повторно отклонять его не требуется.")
+
+
 def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
     owner = session.scalar(select(Fact.patient_id).where(Fact.id == fact_id))
     if owner is None:
@@ -177,6 +186,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
         raise LookupError("Факт не найден")
     if not fact.is_current or any(not s.fragment.document.is_current for s in fact.sources):
         raise StaleFact("Факт изменился. Обновите карту и проверьте актуальную версию")
+    check_transition(fact, decision.status)
     value = dict(fact.value)
     if value.get("review_reason") and decision.status != "rejected":
         if not decision.verified_context:
@@ -219,6 +229,15 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
         "version": new.version,
         "changed_fields": sorted(decision.changes),
     }
+    if (
+        decision.status == "confirmed" and fact.confirmation_status == "unconfirmed"
+        and not fact.value.get("review_reason") and not decision.changes
+        and value.get("code") == fact.code and value.get("label") == fact.value.get("label")
+    ):
+        # Утверждение и привязка к источнику остались прежними. Сохраняем адрес
+        # уже выполненной сверки. При правке, смене источника или возврате из
+        # отклонённых этот адрес не наследуется.
+        run.report = {**run.report, "comparison_origin": str(fact.id)}
     session.flush()
     return new
 

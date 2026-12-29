@@ -1,5 +1,6 @@
 """Проверка выбранных версий и перенос предложений по одной карте."""
 
+from collections.abc import Iterator
 from typing import Literal
 from uuid import UUID
 
@@ -10,7 +11,13 @@ from sqlalchemy.orm import Session, aliased
 from ..extraction.pipeline import refresh
 from ..models import Fact, IngestionRun, Patient
 from .overview import overview
-from .repository import StaleFact, load_facts, lock_patient, review_fact
+from .repository import (
+    StaleFact,
+    check_transition,
+    load_facts,
+    lock_patient,
+    review_fact,
+)
 from .schema import Review, corrected_value
 
 
@@ -92,7 +99,15 @@ def accept(db: Session, patient: Patient, selection: Selection) -> int:
     return len(results)
 
 
-def _saved(db: Session, patient: Patient) -> dict[UUID, Proposal]:
+def _changed_fields(original: dict, fixed: dict, fields) -> dict:
+    changes = {key: fixed.get(key) for key in fields if fixed.get(key) != original.get(key)}
+    if "date" in changes:
+        # Без точности обработчик дат принял бы начало месяца или года за точный день.
+        changes["precision"] = fixed["precision"]
+    return changes
+
+
+def _saved(db: Session, patient: Patient) -> Iterator[tuple[UUID, Proposal, str | None]]:
     # Передаём решение относительно версии, которую видел проверяющий. После смены
     # источников автоматический перенос статуса не считается новой ручной проверкой.
     previous = aliased(Fact)
@@ -108,19 +123,14 @@ def _saved(db: Session, patient: Patient) -> dict[UUID, Proposal]:
             Fact.logical_key.startswith("extracted:"),
         )
     )
-    return {
-        fact.id: Proposal(
+    for fact, original, report in rows:
+        decision = Proposal(
             id=fact.supersedes_id,
             version=fact.version - 1,
             status=fact.confirmation_status,
-            changes={
-                key: fact.value.get(key)
-                for key in report["changed_fields"]
-                if fact.value.get(key) != original.get(key)
-            },
+            changes=_changed_fields(original, fact.value, report["changed_fields"]),
         )
-        for fact, original, report in rows
-    }
+        yield fact.id, decision, original.get("precision")
 
 
 def _validate(db: Session, patient: Patient, items: list[Proposal]) -> list[Proposal]:
@@ -139,10 +149,11 @@ def _validate(db: Session, patient: Patient, items: list[Proposal]) -> list[Prop
         ):
             raise StaleFact("Версия факта недоступна в этой карте. Сверьте файл с текущими данными")
         # Комментарии, отметки о сверке цитаты и имя проверяющего не переносятся.
+        check_transition(fact, item.status)
         Review(status=item.status, changes=item.changes, reviewer=db.info["actor"])
         if item.changes:
             fixed = corrected_value(fact.value, item.changes)
-            changes = {k: fixed[k] for k in item.changes if fixed[k] != fact.value.get(k)}
+            changes = _changed_fields(fact.value, fixed, item.changes)
             if not changes:
                 raise ValueError("Нет изменений для переноса")
             item = item.model_copy(update={"changes": changes})
@@ -155,7 +166,7 @@ def export_decisions(db: Session, patient: Patient, body: Export) -> Transfer:
     drafts = _validate(db, patient, body.drafts)
     replaced = {item.id for item in drafts}
     if body.include_saved:
-        drafts.extend(item for key, item in _saved(db, patient).items() if key not in replaced)
+        drafts.extend(item for key, item, _ in _saved(db, patient) if key not in replaced)
     return Transfer(format="clinical.fact-decisions.v1", patient_id=patient.id, decisions=drafts)
 
 
@@ -163,8 +174,22 @@ def import_decisions(db: Session, patient: Patient, body: Transfer) -> dict:
     if patient.id != body.patient_id:
         raise StaleFact("Этот файл относится к другой карте")
     lock_patient(db, patient.id)
-    existing = {item.id: item for item in _saved(db, patient).values()}
+    existing = {item.id: (item, precision) for _, item, precision in _saved(db, patient)}
     if len({item.id for item in body.decisions}) != len(body.decisions):
         raise ValueError("Повторяющийся факт")
-    pending = [item for item in body.decisions if existing.get(item.id) != item]
+    pending = [item for item in body.decisions if not _already_saved(existing.get(item.id), item)]
     return {"drafts": _validate(db, patient, pending), "unchanged": len(body.decisions) - len(pending)}
+
+
+def _already_saved(previous: tuple[Proposal, str | None] | None, incoming: Proposal) -> bool:
+    if not previous:
+        return False
+    saved, precision = previous
+    if incoming.version != saved.version or incoming.status != saved.status:
+        return False
+    fields = incoming.changes
+    if "date" in fields and "precision" not in fields and saved.changes.get("precision") == precision:
+        # Старые выгрузки опускали неизменившуюся точность. Сравниваем только
+        # с уже принятым решением той же версии, не достраивая новые черновики.
+        fields = {**fields, "precision": precision}
+    return fields == saved.changes

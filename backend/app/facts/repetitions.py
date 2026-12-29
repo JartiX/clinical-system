@@ -6,9 +6,10 @@ import re
 from collections import defaultdict
 
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from ..extraction.rules import _actions, _fold, _matches
-from ..models import IngestionRun
+from ..models import Fact, IngestionRun
 
 # Различия этих свойств важнее похожести фраз. Даты документов показываем рядом,
 # а различающиеся даты события из текста не считаем повтором.
@@ -82,16 +83,23 @@ def _fingerprint(quote, item):
     return numeric, tuple(sorted(tokens))
 
 
-def _identifier(records):
-    # Решение врача относится к конкретным версиям и фрагментам. Новый источник
-    # должен открыть сравнение заново, сохранённый ответ не содержит текстов.
-    body = sorted((r["fact_id"], r["fragment_id"], r["start"], r["end"]) for r in records)
+def _identifier(records, origins):
+    # У смены только статуса проверки остаются прежние факт и фрагменты.
+    # Любая новая цитата, правка или другая версия источника меняет состав группы.
+    body = sorted(
+        (origins.get(r["fact_id"], r["fact_id"]), r["fragment_id"], r["start"], r["end"]) for r in records
+    )
     return hashlib.sha256(json.dumps(body).encode()).hexdigest()
 
 
 def _occurrences(items):
     for item in items:
-        if item.get("derived") or item.get("missing") or item.get("review_reason") or item["status"] == "rejected":
+        if (
+            item.get("derived")
+            or item.get("missing")
+            or item.get("review_reason")
+            or item["status"] == "rejected"
+        ):
             continue
         for index, src in enumerate(item["sources"]):
             if not src["quote"].strip():
@@ -131,7 +139,7 @@ def _occurrences(items):
             )
 
 
-def groups_for(items):
+def groups_for(items, origins=None):
     grouped = defaultdict(list)
     for item, entry in _occurrences(items):
         quote = _quote_key(entry["quote"])
@@ -146,7 +154,11 @@ def groups_for(items):
         records.sort(key=lambda r: (r["doc_date"] or "9999", r["doc_id"], r["start"], -r["end"]))
         distinct = []
         for record in records:
-            if distinct and record["doc_id"] == distinct[-1]["doc_id"] and record["start"] < distinct[-1]["end"]:
+            if (
+                distinct
+                and record["doc_id"] == distinct[-1]["doc_id"]
+                and record["start"] < distinct[-1]["end"]
+            ):
                 continue
             distinct.append(record)
         if len(distinct) < 2:
@@ -154,7 +166,7 @@ def groups_for(items):
         same = len({_quote_key(r["quote"]) for r in distinct}) == 1
         result.append(
             {
-                "id": _identifier(distinct),
+                "id": _identifier(distinct, origins or {}),
                 "kind": "wording" if same else "similar",
                 "entries": [{"fact_id": r["fact_id"], "source": r["source"]} for r in distinct],
             }
@@ -162,31 +174,114 @@ def groups_for(items):
     return result
 
 
+def _legacy_confirmations(session, patient_id):
+    """Раньше повторное принятие создавало версии без ссылки на исходную сверку."""
+    previous = aliased(Fact)
+    rows = session.execute(
+        select(Fact.id, Fact.supersedes_id, Fact.value, previous.value, IngestionRun.finished_at)
+        .join(IngestionRun, IngestionRun.id == Fact.ingestion_run_id)
+        .join(previous, previous.id == Fact.supersedes_id)
+        .where(
+            Fact.patient_id == patient_id,
+            previous.patient_id == patient_id,
+            IngestionRun.patient_id == patient_id,
+            Fact.logical_key == previous.logical_key,
+            Fact.data_class == previous.data_class,
+            Fact.version == previous.version + 1,
+            Fact.confirmation_status == "confirmed",
+            previous.confirmation_status.in_(("unconfirmed", "confirmed")),
+            IngestionRun.kind == "fact_review",
+            IngestionRun.status == "done",
+            IngestionRun.finished_at.is_not(None),
+            ~IngestionRun.report.has_key("comparison_origin"),
+        )
+    )
+    ignored = {
+        "reviewer",
+        "review_note",
+        "model_suggestion",
+        "model_subject",
+        "negation_scope",
+        "alias_candidate",
+    }
+    return {
+        str(key): (str(parent), at)
+        for key, parent, current, prior, at in rows
+        if not prior.get("review_reason")
+        and all(current.get(k) == prior.get(k) for k in (current.keys() | prior.keys()) - ignored)
+    }
+
+
+def _previous_identifiers(group, by_id, origins, transitions):
+    # Воспроизводим только существовавшие сочетания версий в обратном порядке.
+    # Хеш проверяет совпадение всех неизменяемых фрагментов и границ цитат.
+    records = []
+    changes = []
+    for entry in group["entries"]:
+        key = entry["fact_id"]
+        source = by_id[key]["sources"][entry["source"]]
+        records.append({"fact_id": key, **source})
+    for key in {entry["fact_id"] for entry in group["entries"]}:
+        cursor = origins.get(key, key)
+        while cursor in transitions:
+            cursor, at = transitions[cursor]
+            changes.append((at, key, cursor))
+    versions = {r["fact_id"]: origins.get(r["fact_id"], r["fact_id"]) for r in records}
+    for _, key, parent in sorted(changes, reverse=True):
+        versions[key] = parent
+        yield _identifier(records, versions)
+
+
 def compare_records(session, patient_id, items):
-    groups = groups_for(items)
+    origins = {
+        str(key): origin
+        for key, origin in session.execute(
+            select(Fact.id, IngestionRun.report["comparison_origin"].astext)
+            .join(IngestionRun, IngestionRun.id == Fact.ingestion_run_id)
+            .where(
+                Fact.patient_id == patient_id,
+                Fact.is_current,
+                Fact.confirmation_status == "confirmed",
+                IngestionRun.kind == "fact_review",
+                IngestionRun.report.has_key("comparison_origin"),
+            )
+        )
+    }
+    groups = groups_for(items, origins)
     if not groups:
         return []
     by_id = {item["id"]: item for item in items}
-    remaining = {group["id"]: group for group in groups}
     history = session.scalars(
         select(IngestionRun)
         .where(
             IngestionRun.patient_id == patient_id,
             IngestionRun.kind == "comparison_review",
+            IngestionRun.status == "done",
         )
         .order_by(IngestionRun.finished_at.desc(), IngestionRun.id.desc())
     )
+    decisions = {}
     for run in history:
-        group = remaining.pop(run.report["group_id"], None)
-        if group is not None:
+        decisions.setdefault(run.report["group_id"], run)
+    transitions = None
+    for group in groups:
+        run = decisions.get(group["id"])
+        ids = {e["fact_id"] for e in group["entries"]}
+        if (
+            not run
+            and decisions
+            and any(by_id[key]["status"] == "confirmed" and key not in origins for key in ids)
+        ):
+            if transitions is None:
+                transitions = _legacy_confirmations(session, patient_id)
+            older = _previous_identifiers(group, by_id, origins, transitions)
+            run = next((decisions[key] for key in older if key in decisions), None)
+        if run:
             group["decision"] = run.report["decision"]
             group["reviewer"] = run.agent
             group["reviewed_at"] = run.finished_at.isoformat()
             group["revision"] = str(run.id)
-        if not remaining:
-            break
-    for group in groups:
-        for fact_id in {r["fact_id"] for r in group["entries"]}:
+        for fact_id in ids:
             by_id[fact_id].setdefault("comparisons", []).append(
                 {
                     "id": group["id"],

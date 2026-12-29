@@ -70,6 +70,8 @@ def _target(db, code, body, *, lock):
 @router.post("/review")
 def review(code: str, body: Decision, db: Database):
     patient, group, _ = _target(db, code, body, lock=True)
+    if group.get("decision") == body.decision:
+        raise HTTPException(409, "Это решение уже сохранено. Выберите другой вариант для пересмотра.")
     # Отдельная запись в журнале. Повтор, отдельное наблюдение и отсутствие решения
     # не дают полномочий менять курсы или подтверждать сразу несколько источников.
     run = IngestionRun(
