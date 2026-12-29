@@ -73,3 +73,26 @@ def test_duplicate_names_in_one_drop_are_not_versions(client):
     )
     assert response.status_code == 422
     assert not client.get("/api/patients").json()
+
+
+def test_aliases_changed_in_another_tab_do_not_add_unselected_rows(client):
+    _send(client, "Начальная запись.", False, aliases="Анкета А").raise_for_status()
+    initial = client.get("/api/patients").json()[0]
+    assert initial["aliases"] == ["Анкета А"]
+    later = "Другая запись."
+    revision = _check(client, later)["revision"]
+    client.post(
+        URL,
+        data={"data_class": "synthetic", "aliases": "Анкета Б"},
+        files={"files": ("консультация 2026-03-01.txt", "Тремор.".encode())},
+    ).raise_for_status()
+    update = _send(
+        client, later, True, checked_revision=revision, expected_aliases=initial["aliases_revision"]
+    )
+    assert update.status_code == 409 and "Имена" in update.json()["detail"]
+    assert len(client.get(URL).json()) == 2
+    latest = client.get("/api/patients").json()[0]
+    assert latest["aliases_revision"] != initial["aliases_revision"]
+    _send(
+        client, later, True, checked_revision=revision, expected_aliases=latest["aliases_revision"]
+    ).raise_for_status()

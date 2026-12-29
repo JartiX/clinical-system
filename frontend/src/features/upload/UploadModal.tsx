@@ -66,12 +66,14 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const existingCode = existing?.code;
   const [files, setFiles] = useState<File[]>([]);
   // Файлы можно выбрать до кода. Запоминаем назначение, когда оно определено.
-  const [bound, setBound] = useState<{ code: string; kind: string | null; existing: boolean } | null>(null);
-  const destination = { code: patientCode, kind: effectiveClass, existing: !!existing };
+  const destination = { code: patientCode, kind: effectiveClass, existing: !!existing, aliasesRevision: existing?.aliases_revision };
+  const [bound, setBound] = useState<typeof destination | null>(null);
+  const aliasesChanged = !!bound && bound.existing && bound.code === patientCode && synthetic &&
+    bound.aliasesRevision !== destination.aliasesRevision && files.some(looksLikeTable);
   const createdElsewhere = bound && !bound.existing && bound.code === patientCode && existing;
   const changed = !!bound && (
     (!!bound.code && (bound.code !== patientCode || bound.existing !== !!existing)) ||
-    (!!bound.kind && bound.kind !== effectiveClass)
+    (!!bound.kind && bound.kind !== effectiveClass) || aliasesChanged
   );
   const hasPackage = files.some((file) => /\.deidentified\.json$/i.test(file.name));
   const packageMismatch = prepared && files.length > 0 && (files.length !== 1 || !hasPackage);
@@ -168,6 +170,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
       setResult(await upload.mutateAsync({
         code: patientCode, files, dataClass: effectiveClass, aliases, separate, existing: !!existing,
         revision: verified?.revision,
+        aliasesRevision: files.some(looksLikeTable) ? destination.aliasesRevision : undefined,
       }));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -256,7 +259,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
           onOptionSubmit={value => {
             const card = byCode.get(value);
             if (card && files.length && !bound?.code && (!bound?.kind || bound.kind === card.data_class)) {
-              setBound({ code: card.code, kind: card.data_class, existing: true });
+              setBound({ code: card.code, kind: card.data_class, existing: true, aliasesRevision: card.aliases_revision });
             }
           }}
           onChange={(value) => {
@@ -296,9 +299,11 @@ export function UploadModal({ initialCode, onClose }: Props) {
         )}
 
         {bound && changed && (
-          <Alert color="orange" title={createdElsewhere ? "Карта с этим кодом уже создана" : "Изменилось назначение файлов"}>
+          <Alert color="orange" title={aliasesChanged ? "Имена в карте изменились" :
+            createdElsewhere ? "Карта с этим кодом уже создана" : "Изменилось назначение файлов"}>
             <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-              {createdElsewhere ? <>Вы собирались создать новую карту. Проверьте, относятся ли файлы к карте <strong>{patientCode}</strong>, или введите другой код.</>
+              {aliasesChanged ? "Сверьте заново, чьи ответы брать из таблицы. Файлы ещё не загружены."
+                : createdElsewhere ? <>Вы собирались создать новую карту. Проверьте, относятся ли файлы к карте <strong>{patientCode}</strong>, или введите другой код.</>
                 : <>Вы выбрали файлы {bound.code ? <>для карты <strong>{bound.code}</strong></> : "до ввода кода"}
                   {bound.kind && <> (класс «{dataClassLabel(bound.kind)}»)</>}. Отправка приостановлена.</>}
             </Text>
@@ -311,7 +316,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
                 <Button size="xs" onClick={() => {
                   resetChecks();
                   setBound(destination);
-                }}>{bound.code === patientCode && existing ? "Добавить в эту карту" : "Перенести файлы"}</Button>
+                }}>{aliasesChanged ? "Проверить имена" : bound.code === patientCode && existing ? "Добавить в эту карту" : "Перенести файлы"}</Button>
               )}
               <Button size="xs" variant="subtle" color="red" onClick={() => {
                 resetChecks();
@@ -333,7 +338,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
             Перед отправкой браузер проверит код пациента и целостность пакета.
           </Alert>
         )}
-        {(!effectiveClass || synthetic || prepared) && <Dropzone onDrop={addFiles} multiple={!prepared} disabled={!canAdd}>
+        {(!effectiveClass || synthetic || prepared) && <Dropzone onDrop={addFiles} multiple disabled={!canAdd}>
           <Group justify="center" gap="md" mih={110} wrap={mobile ? "wrap" : "nowrap"} style={{ pointerEvents: "none" }}>
             <Dropzone.Accept>
               <IconUpload size={40} stroke={1.5} />
@@ -404,7 +409,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
         {synthetic && previewError && (
           <Alert color="red">Не удалось проверить имена. Выберите таблицу заново.</Alert>
         )}
-        {synthetic && <AliasPicker
+        {synthetic && !changed && <AliasPicker
+          disabled={busy}
           tables={tables}
           loading={readingNames}
           known={knownAliases}
@@ -431,8 +437,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
                     onChange={(v) => setChoices(new Map(choices).set(c.file, v as Choice))}
                   >
                     <Group gap="lg" mt={4}>
-                      <Radio size="sm" value="version" label="Исправленная версия прежнего" />
-                      <Radio size="sm" value="separate" label="Другой документ, сохранить отдельно" />
+                      <Radio size="sm" disabled={busy} value="version" label="Исправленная версия прежнего" />
+                      <Radio size="sm" disabled={busy} value="separate" label="Другой документ, сохранить отдельно" />
                     </Group>
                   </Radio.Group>
                 </Stack>
@@ -441,7 +447,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
           </Alert>
         )}
 
-        {error && !createdElsewhere && (
+        {error && !createdElsewhere && !aliasesChanged && (
           <Alert color="red" title="Не удалось загрузить">
             {error}
           </Alert>

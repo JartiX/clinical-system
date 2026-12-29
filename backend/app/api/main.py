@@ -25,6 +25,7 @@ from ..ingest.pipeline import (
     IncomingFile,
     IngestError,
     UploadChanged,
+    aliases_revision,
     find_name_conflicts,
     ingest_files,
     upload_revision,
@@ -174,6 +175,7 @@ def patients(session: SessionDep) -> list[dict]:
             "code": p.code,
             "data_class": p.data_class,
             "aliases": p.aliases,
+            "aliases_revision": aliases_revision(p),
             "documents": counts.get(p.id, 0),
             "needs_review": review.get(p.id, 0),
         }
@@ -356,6 +358,7 @@ def upload_files(
     data_class: Annotated[str, Form()],
     expected_existing: Annotated[bool | None, Form()] = None,
     checked_revision: Annotated[str | None, Form(pattern="^[a-f0-9]{64}$")] = None,
+    expected_aliases: Annotated[str | None, Form(pattern="^[a-f0-9]{64}$")] = None,
     privacy_approval: Annotated[str | None, Form()] = None,
     aliases: Annotated[list[str] | None, Form(description="имена пациента в опросниках, по одному в поле")] = None,
     separate: Annotated[list[str] | None, Form(description="файлы, которые сохранить отдельно при совпадении имени")] = None,
@@ -387,6 +390,7 @@ def upload_files(
             background=True,
             expected_existing=expected_existing,
             checked_revision=checked_revision,
+            expected_aliases=expected_aliases,
         )
     except UploadChanged as e:
         session.rollback()

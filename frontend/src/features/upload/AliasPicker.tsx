@@ -4,6 +4,7 @@ import type { TableNames } from "../../api/types";
 import { nameKey, plural } from "../../lib/format";
 
 interface Props {
+  disabled?: boolean;
   tables: TableNames[] | null;
   loading: boolean;
   /** имена, уже сохранённые у пациента: сервер применяет их всегда */
@@ -35,7 +36,7 @@ export function mergeNames(tables: TableNames[]): FoundName[] {
 const rowsText = (n: number) => plural(n, "строка", "строки", "строк");
 
 /** Выбор, чьи ответы брать из таблиц опросников: имена читаются из самих таблиц. */
-export function AliasPicker({ tables, loading, known, selected, onChange }: Props) {
+export function AliasPicker({ tables, loading, known, selected, onChange, disabled }: Props) {
   if (loading) {
     return (
       <Group gap="xs">
@@ -97,7 +98,7 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
                 label={n.name}
                 description={details.join(" · ")}
                 checked={active.has(nameKey(n.name))}
-                disabled={isKnown}
+                disabled={disabled || isKnown}
                 onChange={(e) => toggle(n.name, e.currentTarget.checked)}
               />
             );

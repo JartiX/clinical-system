@@ -52,9 +52,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def aliases_revision(patient: Patient) -> str:
+    """Версия списка имён без передачи самих имён в проверочном запросе."""
+    data = [str(patient.id), sorted(patient.aliases)]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
 def get_or_create_patient(
     session: Session, code: str, data_class: str, aliases: list[str], content: Content,
-    *, expected_existing: bool | None = None,
+    *, expected_existing: bool | None = None, expected_aliases: str | None = None,
 ) -> Patient:
     if data_class not in content.codes("data_class"):
         raise IngestError(f"класс данных '{data_class}' нет в справочнике")
@@ -74,6 +80,8 @@ def get_or_create_patient(
                               .execution_options(populate_existing=True)).one_or_none()
     if patient is None:
         raise UploadChanged("Выбранная карта больше недоступна. Обновите список карт.")
+    if expected_aliases is not None and aliases_revision(patient) != expected_aliases:
+        raise UploadChanged("Имена в карте изменились. Сверьте заново, чьи ответы брать из таблицы.")
     if patient.data_class != data_class:
         raise IngestError(
             f"пациент {code} уже хранится с классом данных '{patient.data_class}', "
@@ -315,6 +323,7 @@ def ingest_files(
     background: bool = False,
     expected_existing: bool | None = None,
     checked_revision: str | None = None,
+    expected_aliases: str | None = None,
 ) -> IngestionRun:
     """separate — имена файлов, которые при совпадении имени сохраняются отдельным
     документом, а не новой версией прежнего."""
@@ -325,7 +334,8 @@ def ingest_files(
     aliases = aliases or []
     batch = session.begin_nested()
     patient = get_or_create_patient(
-        session, patient_code, data_class, aliases, content, expected_existing=expected_existing
+        session, patient_code, data_class, aliases, content,
+        expected_existing=expected_existing, expected_aliases=expected_aliases,
     )
     if checked_revision is not None:
         current = upload_revision(session, patient_code, [(f.name, hashlib.sha256(f.data).hexdigest()) for f in files])

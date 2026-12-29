@@ -9,6 +9,7 @@ export interface Patient {
   code: string;
   data_class: string;
   aliases: string[];
+  aliases_revision: string;
   documents: number;
   needs_review: number;
 }

@@ -105,6 +105,7 @@ type UploadRequest = {
   separate: string[];
   existing: boolean;
   revision?: string;
+  aliasesRevision?: string;
 };
 
 export function useUploadFiles() {
@@ -118,6 +119,7 @@ export function useUploadFiles() {
         packet.files.forEach((f) => form.append("files", f));
         form.append("privacy_approval", packet.approval);
       } else if (args.dataClass === "synthetic") {
+        if (args.aliasesRevision) form.append("expected_aliases", args.aliasesRevision);
         if (!args.revision) throw new Error("Повторите проверку файлов перед загрузкой.");
         form.append("checked_revision", args.revision);
         args.files.forEach((f) => form.append("files", f));
