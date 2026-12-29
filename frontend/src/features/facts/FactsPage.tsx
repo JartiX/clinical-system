@@ -8,7 +8,6 @@ import {
   Group,
   Loader,
   Modal,
-  Pagination,
   Paper,
   Select,
   SimpleGrid,
@@ -22,6 +21,7 @@ import {
 import { IconChevronRight, IconSearch, IconTextScan2 } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { PageNavigation } from "../../components/PageNavigation";
 import { nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUpload } from "../upload/UploadContext";
@@ -566,9 +566,7 @@ function Queue({
         </Paper>
       )}
       {pages > 1 && (
-        <Pagination
-          size="sm"
-          siblings={0}
+        <PageNavigation
           total={pages}
           value={current}
           onChange={(next) => {

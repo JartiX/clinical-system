@@ -1,11 +1,12 @@
 import {
-  Alert, Button, FileInput, Group, Loader, Modal, Pagination, Paper, Select, Stack, Text,
+  Alert, Button, FileInput, Group, Loader, Modal, Paper, Select, Stack, Text,
   TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconDownload, IconPlus, IconSearch, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { http } from "../../api/client";
 import { formatDateTime, nameKey } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -47,6 +48,7 @@ function Dictionary({ kind, changeKind }: { kind: string; changeKind: (value: st
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLParagraphElement>(null);
   const list = useQuery({
     queryKey: ["admin", "reference-data", kind],
     queryFn: () => http.get<Entry[]>(url + "?kind=" + kind),
@@ -83,7 +85,7 @@ function Dictionary({ kind, changeKind }: { kind: string; changeKind: (value: st
     {download.error && <Alert color="red">{download.error.message}</Alert>}
     {list.error && <Alert color="red">{list.error.message}</Alert>}
     {list.isPending && <Loader size="sm" />}
-    {list.data && <Text size="sm" c="dimmed">{matches.length
+    {list.data && <Text ref={listTop} tabIndex={-1} size="sm" c="dimmed">{matches.length
       ? "Найдено " + matches.length + " из " + list.data.length : "По заданным условиям записей нет"}</Text>}
     {matches.slice((current - 1) * pageSize, current * pageSize).map(row => (
       <Paper key={row.code} withBorder p="sm">
@@ -101,7 +103,7 @@ function Dictionary({ kind, changeKind }: { kind: string; changeKind: (value: st
         </Group>
       </Paper>
     ))}
-    {pages > 1 && <Pagination size="sm" value={current} total={pages} onChange={setPage} />}
+    {pages > 1 && <PageNavigation returnTo={listTop} value={current} total={pages} onChange={setPage} />}
     {dialog && <Editor kind={kind} dialog={dialog} close={() => open(undefined)}
       saved={() => { open(undefined); setPage(1); setSearch(""); setFilter("all"); }} />}
   </>;
@@ -118,6 +120,7 @@ function Editor({ kind, dialog, close, saved }: {
   const [description, setDescription] = useState(entry?.description ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLParagraphElement>(null);
   const csv = dialog.mode === "csv";
   const check = useMutation({
     mutationFn: async (version?: Snapshot) => {
@@ -155,7 +158,7 @@ function Editor({ kind, dialog, close, saved }: {
       <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
         <Text fw={600}>{dictionaries.find(d => d.value === kind)?.label}{entry && " · " + entry.code}</Text>
         {plan?.token ? <>
-          {csv && <Text size="sm">Изменений — {plan.rows.length}. Без изменений — {plan.unchanged}.
+          {csv && <Text ref={listTop} tabIndex={-1} size="sm">Изменений — {plan.rows.length}. Без изменений — {plan.unchanged}.
             Пропущенные в файле коды сохранятся.</Text>}
           {plan.rows.slice((page - 1) * pageSize, page * pageSize).map(row => (
             <Paper key={row.code} p="sm" withBorder>
@@ -164,7 +167,7 @@ function Editor({ kind, dialog, close, saved }: {
               <Text size="sm" fw={600}>Будет — {row.label} · {row.description || "без описания"}</Text>
             </Paper>
           ))}
-          {pages > 1 && <Pagination size="sm" value={page} total={pages} onChange={setPage} />}
+          {pages > 1 && <PageNavigation returnTo={listTop} value={page} total={pages} onChange={setPage} />}
         </> : csv ? <>
           <Text size="sm">Возьмите за образец выгрузку этого справочника. Для новой записи оставьте version пустой,
             для правки сохраните код и версию. Строки, которых нет в файле, останутся в системе.</Text>

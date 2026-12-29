@@ -39,6 +39,8 @@
   --mantine-color-ocean-text: var(--accent);
 }
 
+html { scrollbar-gutter: stable; }
+
 body {
   overflow-wrap: break-word;
   background: var(--workspace);
@@ -138,7 +140,7 @@ body {
 .mantine-Modal-overlay { background-color: rgb(9 26 44 / 50%); }
 .mantine-Alert-message { line-height: 1.55; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-:where(a, button, summary, input, [tabindex]) { scroll-margin-block: 80px 16px; }
+:where(a, button, summary, input, textarea, [tabindex]) { scroll-margin-block: 80px 16px; }
 @media (max-width: 48em) {
   .mantine-Button-root, .mantine-ActionIcon-root { min-height: 36px; }
   .mantine-Tabs-tab { padding-inline: 10px; }

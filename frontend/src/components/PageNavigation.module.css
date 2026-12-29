@@ -1,0 +1,90 @@
+.navigation {
+  container-type: inline-size;
+  min-width: 0;
+  width: 100%;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-text);
+  font-variant-numeric: tabular-nums;
+  scroll-margin-block: 5rem;
+}
+.navigation[data-inline] { flex: 1 1 min(100%, 20rem); width: auto; }
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.pages, .jump, .jump label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.navigation[data-align="end"] > div { justify-content: flex-end; }
+.navigation[data-align="start"] > div { justify-content: flex-start; }
+.navigation button, .jump input {
+  height: 34px;
+  padding: 0 4px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+}
+.navigation button {
+  min-width: var(--page-width, 32px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.navigation button.more {
+  min-width: 26px;
+  color: var(--mantine-color-dimmed);
+  background: transparent;
+  border-color: transparent;
+  font-size: var(--mantine-font-size-xs);
+}
+@media (hover: hover) {
+  .navigation button:hover:not(:disabled) {
+    background-color: var(--active);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+.navigation button[aria-current="page"], .navigation button[aria-current="page"]:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+  font-weight: 650;
+}
+.navigation button:disabled { cursor: default; opacity: .46; }
+.navigation button:focus-visible, .jump input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.jump label { gap: 8px; }
+.jump input { width: 4rem; }
+.jump input[aria-invalid="true"] { border-color: var(--mantine-color-error); }
+@container (max-width: 310px) {
+  .jumpLabel { display: none; }
+  .pages, .jump { gap: 3px; justify-content: center; }
+}
+@container (max-width: 230px) {
+  .navigation button { min-width: 27px; padding-inline: 3px; }
+  .pages .more { padding-inline: 1px; min-width: auto; }
+}
+@container (max-width: 212px) {
+  .pages[data-compact] > button:has(svg) { display: none; }
+  .jump input { width: 3rem; }
+}
+@container (max-width: 157px) {
+  .pages[data-compact] > button.more { display: none; }
+}
+@media (pointer: coarse) {
+  .navigation button, .jump input { height: 40px; }
+}

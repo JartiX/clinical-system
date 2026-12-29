@@ -1,7 +1,8 @@
-import { Alert, Badge, Button, Checkbox, Group, Loader, Pagination, Paper, Select, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Alert, Badge, Button, Checkbox, Group, Loader, Paper, Select, Stack, Text, TextInput, Title } from "@mantine/core";
 import { IconChevronRight, IconClipboardCheck, IconFolder, IconSearch, IconUpload } from "@tabler/icons-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { PageNavigation } from "../components/PageNavigation";
 import { usePatients } from "../api/queries";
 import { useUpload } from "../features/upload/UploadContext";
 import { useUser } from "../features/access/session";
@@ -90,7 +91,7 @@ export function HomePage() {
           </Stack>}
           {pages > 1 && <Group p="md" justify="space-between">
             <Text size="sm" c="dimmed">{plural(rows.length, "карта", "карты", "карт")}</Text>
-            <Pagination size="sm" siblings={0} value={current} total={pages} onChange={next => {
+            <PageNavigation inline align="end" label="Страницы пациентов" value={current} total={pages} onChange={next => {
               setPage(next); window.scrollTo(0, 0);
             }} />
           </Group>}

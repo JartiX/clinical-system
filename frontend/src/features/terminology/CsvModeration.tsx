@@ -1,7 +1,8 @@
-import { Alert, Button, Checkbox, Group, Modal, Pagination, Paper, Stack, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Checkbox, Group, Modal, Paper, Stack, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { ApiError, http } from "../../api/client";
 import { plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -38,7 +39,9 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
   const [verified, setVerified] = useState<Record<string, boolean>>({});
   const [confirmed, setConfirmed] = useState(false);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const [reviewPage, setReviewPage] = useState(1);
+  const reviewTop = useRef<HTMLDivElement>(null);
   const pageSize = 5;
   const reviewTotal = Math.ceil(snapshot.rows.length / pageSize);
   const total = Math.ceil(diagnoses.length / pageSize);
@@ -83,7 +86,7 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
           </Alert>}
           <details open={snapshot.rows.length <= pageSize || snapshot.hiddenCount > 0}>
             <summary style={{ cursor: "pointer" }}>Состав решения · {snapshot.rows.length}</summary>
-            <Paper withBorder mt="xs">
+            <Paper ref={reviewTop} tabIndex={-1} withBorder mt="xs">
               {snapshot.rows.slice((reviewPage - 1) * pageSize, reviewPage * pageSize).map(row => (
                 <div key={row.id} className={styles.csvLine}>
                   <Text size="xs" c="dimmed">Строка {row.line}</Text>
@@ -91,15 +94,15 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
                 </div>
               ))}
             </Paper>
-            {reviewTotal > 1 && <Pagination mt="xs" total={reviewTotal} value={reviewPage}
-              onChange={setReviewPage} size="sm" siblings={0} />}
+            {reviewTotal > 1 && <PageNavigation returnTo={reviewTop} total={reviewTotal} value={reviewPage}
+              onChange={setReviewPage} />}
           </details>
           {diagnoses.length > 0 && <>
             <Stack gap={4}>
               <Text fw={600} size="sm">Сверьте код МКБ-10 для каждого нового диагноза</Text>
               <Text size="sm" c="dimmed">Проверено {diagnoses.length - unchecked.length} из {diagnoses.length}</Text>
             </Stack>
-            <Paper withBorder className={styles.csvList}>
+            <Paper ref={listTop} tabIndex={-1} withBorder className={styles.csvList}>
               {diagnoses.slice((page - 1) * pageSize, page * pageSize).map(row => {
                 const code = normalizeIcd10(codes[row.id]);
                 const valid = icd10Pattern.test(code);
@@ -125,7 +128,7 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
                 );
               })}
             </Paper>
-            {total > 1 && <Pagination total={total} value={page} onChange={setPage} size="sm" siblings={0} />}
+            {total > 1 && <PageNavigation returnTo={listTop} total={total} value={page} onChange={setPage} />}
           </>}
           <Checkbox label="Подтверждаю решение по всем выбранным строкам" checked={confirmed}
             disabled={decision.isPending || stale} onChange={event => setConfirmed(event.currentTarget.checked)} />

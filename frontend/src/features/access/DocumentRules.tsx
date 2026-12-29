@@ -1,11 +1,12 @@
 import {
-  Alert, Badge, Button, FileInput, Group, Loader, Modal, Pagination, Paper, Select, Stack,
+  Alert, Badge, Button, FileInput, Group, Loader, Modal, Paper, Select, Stack,
   Switch, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconDownload, IconPlus, IconSearch, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { http } from "../../api/client";
 import { formatDateTime, nameKey } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -57,6 +58,7 @@ export function DocumentRules() {
   const [query, search] = useState("");
   const [filter, setFilter] = useState("active");
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLParagraphElement>(null);
   const list = useQuery({ queryKey, queryFn: () => http.get<Catalog>(url) });
   const download = useMutation({ mutationFn: () => downloadFile(url + "/export.csv", "document-rules.csv") });
   const catalog = list.data;
@@ -93,7 +95,7 @@ export function DocumentRules() {
         <Text fw={600}>Пока действуют только штатные правила</Text>
         <Text size="sm" c="dimmed">Например, для нового шаблона ЭЭГ укажите постоянную фразу из имени
           или заголовка и проверьте её на вымышленном примере.</Text>
-      </Paper> : <Text size="sm" c="dimmed">{rows.length
+      </Paper> : <Text ref={listTop} tabIndex={-1} size="sm" c="dimmed">{rows.length
         ? "Найдено " + rows.length + " из " + catalog.rules.length : "По заданным условиям правил нет"}</Text>}
       {rows.slice((current - 1) * pageSize, current * pageSize).map(row =>
         <Paper withBorder p="sm" key={row.rule_id}>
@@ -107,7 +109,7 @@ export function DocumentRules() {
             </Group>
           </Group>
         </Paper>)}
-      {pages > 1 && <Pagination size="sm" total={pages} value={current} onChange={setPage} />}
+      {pages > 1 && <PageNavigation returnTo={listTop} total={pages} value={current} onChange={setPage} />}
       {dialog && <Editor dialog={dialog} catalog={catalog} close={() => open(undefined)}
         saved={() => { open(undefined); search(""); setFilter("all"); setPage(1); }} />}
     </>}
@@ -133,6 +135,7 @@ function Editor({ catalog, dialog, close, saved }: {
   const [head, setHead] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLParagraphElement>(null);
   const history = useQuery({
     queryKey: [...queryKey, entry?.rule_id, entry?.version], enabled: dialog.mode === "history",
     queryFn: () => http.get<Entry[]>(url + "/" + entry?.rule_id + "/history"),
@@ -181,7 +184,7 @@ function Editor({ catalog, dialog, close, saved }: {
     title={plan?.token ? "Подтвердите изменения" : title[dialog.mode]}>
     <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
       {plan?.token ? <>
-        <Text size="sm">Изменения затронут только новые загрузки.{csv &&
+        <Text ref={listTop} tabIndex={-1} size="sm">Изменения затронут только новые загрузки.{csv &&
           " Изменений — " + plan.rows.length + ". Без изменений — " + plan.unchanged + "."}</Text>
         {plan.rows.slice((page - 1) * pageSize, page * pageSize).map(change =>
           <Paper withBorder p="sm" key={change.line}>
@@ -193,7 +196,7 @@ function Editor({ catalog, dialog, close, saved }: {
             <Text size="sm" mt={change.before ? "sm" : 0} mb={4}>{change.before ? "Будет" : "Новое правило"}</Text>
             <Summary row={change.after} catalog={catalog} />
           </Paper>)}
-        {plan.rows.length > pageSize && <Pagination size="sm" total={Math.ceil(plan.rows.length / pageSize)}
+        {plan.rows.length > pageSize && <PageNavigation returnTo={listTop} total={Math.ceil(plan.rows.length / pageSize)}
           value={page} onChange={setPage} />}
       </> : csv ? <>
         <Text size="sm">Используйте выгрузку как шаблон. Для нового правила оставьте rule_id и version пустыми.

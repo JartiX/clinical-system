@@ -1,12 +1,13 @@
 import {
-  Accordion, Alert, Badge, Button, Checkbox, Code, Group, Modal, Pagination, Paper, Select, Stack, Text,
+  Accordion, Alert, Badge, Button, Checkbox, Code, Group, Modal, Paper, Select, Stack, Text,
   Textarea, TextInput, Title,
 } from "@mantine/core";
 import { Dropzone } from "@mantine/dropzone";
 import { notifications } from "@mantine/notifications";
 import { IconDownload, IconFileTypeCsv, IconHistory, IconSearch, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { ApiError, http } from "../../api/client";
 import { nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -316,6 +317,7 @@ function PreviewList({ rows, values, restored, excluded, checkedEdits, busy, edi
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const projected = rows.map(row => {
     const saved = excluded[row.line] ? null : values[row.line];
     const changed = JSON.stringify(saved) !== JSON.stringify(checkedEdits[row.line]);
@@ -349,7 +351,7 @@ function PreviewList({ rows, values, restored, excluded, checkedEdits, busy, edi
           onChange={value => { setStatus(value); setPage(1); }} />
       </div>
       <Text size="sm" c="dimmed" role="status">{plural(matching.length, "строка", "строки", "строк")}</Text>
-      {matching.length > 0 && <Paper withBorder className={styles.csvList}>
+      {matching.length > 0 && <Paper ref={listTop} tabIndex={-1} withBorder className={styles.csvList}>
         {matching.slice((currentPage - 1) * csvRowsPerPage, currentPage * csvRowsPerPage).map(({ row, contents, state, changed }) => (
           <div className={styles.csvLine} key={row.line}>
             <Group gap="xs" justify="space-between">
@@ -373,7 +375,7 @@ function PreviewList({ rows, values, restored, excluded, checkedEdits, busy, edi
           </div>
         ))}
       </Paper>}
-      {pages > 1 && <Pagination total={pages} value={currentPage} size="sm" siblings={0} onChange={setPage} />}
+      {pages > 1 && <PageNavigation returnTo={listTop} total={pages} value={currentPage} onChange={setPage} />}
     </Stack>
   );
 }

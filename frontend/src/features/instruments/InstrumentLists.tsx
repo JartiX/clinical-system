@@ -1,6 +1,7 @@
-import { ActionIcon, Button, Group, Pagination, Paper, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { ActionIcon, Button, Group, Paper, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { IconPlus, IconSearch, IconTrash } from "@tabler/icons-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { nameKey, plural } from "../../lib/format";
 import { itemCount, type Change } from "./instruments";
 import styles from "./Instruments.module.css";
@@ -17,6 +18,13 @@ export function ItemList({ items, change, fixed }: {
   const indices = matches ?? items.map((_, i) => i);
   const total = Math.ceil(indices.length / pageSize);
   const current = Math.min(page, Math.max(total, 1));
+  const top = useRef<HTMLDivElement>(null);
+  const start = (current - 1) * pageSize;
+  const end = Math.min(indices.length, current * pageSize);
+  const scrollUp = (next: number) => {
+    setPage(next);
+    requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start" }));
+  };
   function search(text: string) {
     setPage(1);
     setQuery(text);
@@ -27,13 +35,15 @@ export function ItemList({ items, change, fixed }: {
   return <Stack gap="sm">
     <TextInput value={query} onChange={e => search(e.currentTarget.value)}
       leftSection={<IconSearch size={16} />} placeholder="Номер или текст пункта" aria-label="Поиск пункта" />
-    <Group justify="space-between" gap="xs">
-      <Text size="sm" fw={600}>{matches ? "Найдено " + matches.length + " из " + items.length : itemCount(items.length)}</Text>
+    <Group justify="space-between" gap="xs" ref={top} style={{ scrollMarginTop: "5rem" }}>
+      <Text size="sm" fw={600} role="status">{total > 1
+        ? (matches ? "Совпадения " : "Пункты ") + (start + 1) + "–" + end + " из " + indices.length
+        : matches ? "Найдено " + matches.length + " из " + items.length : itemCount(items.length)}</Text>
       {matches && <Button variant="subtle" size="xs" onClick={() => search("")}>Сбросить поиск</Button>}
-      {total > 1 && <Pagination total={total} value={current} onChange={setPage} size="sm" siblings={0} />}
+      {total > 1 && <PageNavigation inline align="end" label="Страницы пунктов" total={total} value={current} onChange={setPage} />}
     </Group>
     {!indices.length && <Text size="sm" c="dimmed">Измените запрос или сбросьте поиск.</Text>}
-    {indices.slice((current - 1) * pageSize, current * pageSize).map(i =>
+    {indices.slice(start, end).map(i =>
       <div key={i} className={styles.item}>
         <Text size="sm" c="dimmed" pt={change ? 8 : 0} ta="right">{i + 1}.</Text>
         {change ? <Textarea aria-label={"Пункт " + (i + 1)} autosize minRows={1} maxLength={1000}
@@ -49,6 +59,7 @@ export function ItemList({ items, change, fixed }: {
             if (matches) search("");
           }}><IconTrash size={16} /></ActionIcon>}
       </div>)}
+    {total > 1 && <PageNavigation label="Страницы после списка пунктов" total={total} value={current} onChange={scrollUp} />}
     {change && !fixed && items.length < 500 && <Button variant="light" leftSection={<IconPlus size={16} />}
       onClick={() => {
         search("");
@@ -60,15 +71,18 @@ export function ItemList({ items, change, fixed }: {
 
 export function ReviewList({ rows, afterLabel }: { rows: Change[]; afterLabel: string }) {
   const [page, setPage] = useState(1);
+  const top = useRef<HTMLDivElement>(null);
+  const total = Math.ceil(rows.length / pageSize);
+  const current = Math.min(page, Math.max(total, 1));
   if (!rows.length) return <Text c="dimmed" size="sm">Различий с действующей версией нет.</Text>;
   return <Stack gap="xs">
-    <Group justify="space-between" gap="xs">
+    <Group justify="space-between" gap="xs" ref={top} style={{ scrollMarginTop: "5rem" }}>
       <Text fw={600} size="sm">{plural(rows.length, "изменение", "изменения", "изменений")}</Text>
-      {rows.length > pageSize && <Pagination total={Math.ceil(rows.length / pageSize)} size="sm" siblings={0}
-        value={page} onChange={setPage} />}
+      {total > 1 && <PageNavigation inline align="end" label="Страницы изменений" total={total}
+        value={current} onChange={setPage} />}
     </Group>
     <Paper withBorder>
-      {rows.slice((page - 1) * pageSize, page * pageSize).map(row =>
+      {rows.slice((current - 1) * pageSize, current * pageSize).map(row =>
         <div key={row.field} className={styles.comparison}>
           <Text size="sm" fw={600} mb={4}>{row.field}</Text>
           <div className={styles.values}>
@@ -84,5 +98,10 @@ export function ReviewList({ rows, afterLabel }: { rows: Change[]; afterLabel: s
           </div>
         </div>)}
     </Paper>
+    {total > 1 && <PageNavigation label="Страницы после списка изменений" total={total} value={current}
+      onChange={next => {
+        setPage(next);
+        requestAnimationFrame(() => top.current?.scrollIntoView({ block: "start" }));
+      }} />}
   </Stack>;
 }

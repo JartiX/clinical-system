@@ -1,10 +1,11 @@
 import {
-  Alert, Badge, Button, Group, Loader, Modal, Pagination, Paper, Select, Stack, Tabs, Text, TextInput, Title,
+  Alert, Badge, Button, Group, Loader, Modal, Paper, Select, Stack, Tabs, Text, TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconChevronRight, IconPlus, IconSearch, IconVocabulary } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { ApiError, enc, http } from "../../api/client";
 import { formatDateTime, nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -123,6 +124,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
   const [query, setQuery] = useState("");
   const [type, setType] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const normalized = nameKey(query);
   const matching = concepts.filter(item => (!type || item.fact_type === type) && conceptMatches(item, normalized));
   const totalPages = Math.ceil(matching.length / pageSize);
@@ -149,7 +151,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
         <Text size="xs" c="dimmed">Откройте строку, чтобы увидеть источник, версии и синонимы</Text>
       </Group>
       {matching.length > 0 && (
-        <Paper withBorder className={styles.list}>
+        <Paper ref={listTop} tabIndex={-1} withBorder className={styles.list}>
           <div className={styles.columns} aria-hidden><span>Понятие и синонимы</span><span>Тип</span><span>Код и единица</span></div>
           {matching.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => (
             <div key={conceptKey(item)} className={styles.concept}>
@@ -171,7 +173,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
           ))}
         </Paper>
       )}
-      {totalPages > 1 && <Pagination total={totalPages} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+      {totalPages > 1 && <PageNavigation returnTo={listTop} total={totalPages} value={currentPage} onChange={setPage} />}
       {detail && <Modal opened size="lg" fullScreen={mobile} title="Карточка понятия" onClose={() => setDetail(null)}
         closeButtonProps={{ "aria-label": "Закрыть" }}>
         {current ? <Stack style={{ overflowWrap: "anywhere" }}>
@@ -219,6 +221,7 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
   openBatch: (id: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const listTop = useRef<HTMLDivElement>(null);
   const matching = proposals.filter(item => (!status || item.status === status) &&
     nameKey([item.label, item.alias, item.code, item.created_by, item.reviewed_by, item.updated_by].join(" ")).includes(nameKey(search)));
   const totalPages = Math.ceil(matching.length / pageSize);
@@ -242,7 +245,7 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
           : status ? "Предложений с выбранным статусом нет." : "Предложений пока нет."}
       </Text>
       {matching.length > 0 && (
-        <Paper withBorder className={styles.list}>
+        <Paper ref={listTop} tabIndex={-1} withBorder className={styles.list}>
           {matching.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => (
             <div className={styles.row} key={item.id}>
               <Stack gap={4}>
@@ -283,7 +286,7 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
           ))}
         </Paper>
       )}
-      {totalPages > 1 && <Pagination total={totalPages} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+      {totalPages > 1 && <PageNavigation returnTo={listTop} total={totalPages} value={currentPage} onChange={setPage} />}
     </Stack>
   );
 }

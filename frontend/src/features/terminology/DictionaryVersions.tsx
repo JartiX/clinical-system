@@ -1,9 +1,10 @@
 import {
-  Alert, Badge, Button, Checkbox, Group, Loader, Modal, Pagination, Paper, Select, SimpleGrid, Stack, Text, TextInput, Title,
+  Alert, Badge, Button, Checkbox, Group, Loader, Modal, Paper, Select, SimpleGrid, Stack, Text, TextInput, Title,
 } from "@mantine/core";
 import { IconDownload, IconRefresh, IconSearch } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { http } from "../../api/client";
 import { formatDateTime, nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
@@ -37,6 +38,7 @@ export function DictionaryVersions({ admin = false }: { admin?: boolean }) {
     queryFn: () => http.get<Snapshot[]>(url),
   });
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Snapshot | null>(null);
   const rows = versions.data ?? [];
   const total = Math.ceil(rows.length / csvRowsPerPage);
@@ -61,12 +63,12 @@ export function DictionaryVersions({ admin = false }: { admin?: boolean }) {
           В каждом CSV — весь словарь на момент публикации.
           {!admin && " Чтобы вернуть название, откройте версии в карточке понятия. Изменения из CSV проходят проверку эксперта."}
         </Text>
-        <Paper withBorder className={styles.list}>
+        <Paper ref={listTop} tabIndex={-1} withBorder className={styles.list}>
           {rows.slice((current - 1) * csvRowsPerPage, current * csvRowsPerPage).map(item =>
             <SnapshotRow url={url} key={item.number} item={item} latest={item === rows[0]}
               compare={item !== rows[rows.length - 1] ? () => setSelected(item) : undefined} />)}
         </Paper>
-        {total > 1 && <Pagination total={total} value={current} onChange={setPage} size="sm" siblings={0} />}
+        {total > 1 && <PageNavigation returnTo={listTop} total={total} value={current} onChange={setPage} />}
       </>}
       {selected && <Comparison url={url} target={selected} previous={rows.filter(item => item.number < selected.number)}
         close={() => setSelected(null)} />}
@@ -139,6 +141,7 @@ function Differences({ rows }: { rows: Difference[] }) {
   const [kind, setKind] = useState<string | null>(null);
   const [aliases, setAliases] = useState(false);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const words = nameKey(query).split(" ");
   const matching = rows.filter(item => {
     if (kind && kind !== changeKind(item)) return false;
@@ -161,7 +164,7 @@ function Differences({ rows }: { rows: Difference[] }) {
         <Checkbox label="Только синонимы" checked={aliases} onChange={event => { setAliases(event.currentTarget.checked); setPage(1); }} />
         <Text c="dimmed" size="sm" role="status">Найдено изменений — {matching.length} из {rows.length}</Text>
       </Group>
-      {matching.length > 0 && <Paper withBorder>
+      {matching.length > 0 && <Paper ref={listTop} tabIndex={-1} withBorder>
         {matching.slice((page - 1) * csvRowsPerPage, page * csvRowsPerPage).map((item, index) => {
           const change = changes[changeKind(item)];
           return <div key={index} className={styles.csvLine}>
@@ -179,7 +182,7 @@ function Differences({ rows }: { rows: Difference[] }) {
           </div>;
         })}
       </Paper>}
-      {total > 1 && <Pagination total={total} value={page} onChange={setPage} size="sm" siblings={0} />}
+      {total > 1 && <PageNavigation returnTo={listTop} total={total} value={page} onChange={setPage} />}
     </>
   );
 }

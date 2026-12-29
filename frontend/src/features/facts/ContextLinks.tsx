@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc, http } from "../../api/client";
 import { keys, useDocument } from "../../api/queries";
+import { PageNavigation } from "../../components/PageNavigation";
 import { formatDate, nameKey } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import type { Overview } from "./facts";
@@ -80,7 +81,7 @@ function Workspace({ code, plan, route, busy, close }: Props & { close: () => vo
         <TextInput label="Найти в документе" value={search} onChange={(e) => { setSearch(e.currentTarget.value); setPage(0); }} />
         {doc.error && <Alert color="red">{doc.error.message}</Alert>}
         {!doc.isLoading && !items.length && <Text c="dimmed" size="sm">Подходящих фрагментов нет.</Text>}
-        <Stack gap="xs" mah={260} style={{ overflowY: "auto" }}>
+        <Stack key={page} gap="xs" mah={260} style={{ overflowY: "auto" }}>
           {items.slice(page * 20, page * 20 + 20).map((row) => {
             const checked = picked.some((x) => x.id === row.id);
             return (
@@ -90,11 +91,8 @@ function Workspace({ code, plan, route, busy, close }: Props & { close: () => vo
             );
           })}
         </Stack>
-        {items.length > 20 && <Group gap="xs">
-          <Button size="xs" variant="default" disabled={!page} onClick={() => setPage(page - 1)}>Назад</Button>
-          <Text size="sm">{page + 1} из {Math.ceil(items.length / 20)}</Text>
-          <Button size="xs" variant="default" disabled={(page + 1) * 20 >= items.length} onClick={() => setPage(page + 1)}>Дальше</Button>
-        </Group>}
+        <PageNavigation label="Страницы фрагментов" total={Math.ceil(items.length / 20)} value={page + 1}
+          disabled={pending} onChange={next => setPage(next - 1)} />
         <Text fw={600} size="sm">Выбрано {picked.length} из 12 · {total.toLocaleString("ru-RU")} из 14 000 символов</Text>
         {picked.map((row) => (
           <Group key={row.id} gap="xs" justify="space-between">
@@ -104,7 +102,7 @@ function Workspace({ code, plan, route, busy, close }: Props & { close: () => vo
         ))}
         {total > 14000 && <Alert color="orange">Уберите часть текста, чтобы уложиться в лимит.</Alert>}
         {stale && <Alert color="orange">Источники изменились. Обновите выбор.</Alert>}
-        <Text size="sm" c="dimmed">{route} · Один запрос. Модель получит только выбранные фрагменты, типы и даты документов. Внешний вызов может быть платным.</Text>
+        <Text size="sm" c="dimmed">{route} · Один запрос. Модель получит выбранные фрагменты, типы документов и интервалы между датами. Внешний вызов может быть платным.</Text>
         <Button loading={assist.isPending} disabled={pending || stale || picked.length < 2 || total > 14000} onClick={() => assist.mutate()}>
           Найти связи
         </Button>

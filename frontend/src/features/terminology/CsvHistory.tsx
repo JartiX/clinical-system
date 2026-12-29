@@ -1,9 +1,10 @@
 import {
-  Alert, Badge, Button, Checkbox, Group, Loader, Pagination, Paper, Select, Stack, Text, TextInput, Title,
+  Alert, Badge, Button, Checkbox, Group, Loader, Paper, Select, Stack, Text, TextInput, Title,
 } from "@mantine/core";
 import { IconArrowLeft, IconSearch } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { PageNavigation } from "../../components/PageNavigation";
 import { http } from "../../api/client";
 import { formatDateTime, nameKey, plural } from "../../lib/format";
 import { BatchDecisionDialog, RollbackDialog } from "./CsvModeration";
@@ -42,6 +43,7 @@ function BatchList({ select }: { select: (id: string) => void }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const batches = (history.data ?? []).filter(batch => {
     const state = batch.rolled_back_at ? "rolled_back" : batch.counts.pending ? "pending" : "reviewed";
     return (!status || state === status) &&
@@ -65,7 +67,7 @@ function BatchList({ select }: { select: (id: string) => void }) {
                   onChange={value => { setStatus(value); setPage(1); }} />
               </div>
               <Text c="dimmed" size="sm" role="status">{plural(batches.length, "партия", "партии", "партий")}</Text>
-              {batches.length > 0 && <Paper withBorder className={styles.list}>
+              {batches.length > 0 && <Paper ref={listTop} tabIndex={-1} withBorder className={styles.list}>
                 {batches.slice((currentPage - 1) * csvRowsPerPage, currentPage * csvRowsPerPage).map(batch => (
                   <div key={batch.id} className={styles.row}>
                     <Stack gap={6}>
@@ -81,7 +83,7 @@ function BatchList({ select }: { select: (id: string) => void }) {
                   </div>
                 ))}
               </Paper>}
-              {total > 1 && <Pagination total={total} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+              {total > 1 && <PageNavigation returnTo={listTop} total={total} value={currentPage} onChange={setPage} />}
             </>}
     </Stack>
   );
@@ -106,6 +108,7 @@ function BatchContent({ batch, expert }: { batch: BatchDetail; expert: boolean }
   const [status, setStatus] = useState<string | null>(expert && batch.counts.pending ? "pending" : null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const listTop = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState({ revision: batch.revision, ids: [] as string[] });
   const selectedIds = selection.revision === batch.revision ? selection.ids : [];
   const setSelectedIds = (ids: string[]) => setSelection({ revision: batch.revision, ids });
@@ -224,7 +227,7 @@ function BatchContent({ batch, expert }: { batch: BatchDetail; expert: boolean }
         </Stack>
       </Paper>}
       <Text size="sm" c="dimmed" role="status">{plural(items.length, "строка", "строки", "строк")}</Text>
-      {items.length > 0 && <Paper withBorder className={styles.csvList}>
+      {items.length > 0 && <Paper ref={listTop} tabIndex={-1} withBorder className={styles.csvList}>
         {visible.map(({ line, stage, row }) => {
           const target = row?.target_id ? rowById.get(row.target_id) : undefined;
           return (
@@ -252,7 +255,7 @@ function BatchContent({ batch, expert }: { batch: BatchDetail; expert: boolean }
           );
         })}
       </Paper>}
-      {total > 1 && <Pagination total={total} value={currentPage} onChange={setPage} size="sm" siblings={0} />}
+      {total > 1 && <PageNavigation returnTo={listTop} total={total} value={currentPage} onChange={setPage} />}
       {decision && <BatchDecisionDialog batch={batch} rows={selected} status={decision} hiddenCount={hiddenCount}
         close={() => setDecision(null)} onSaved={() => {
           setSelectedIds([]);
