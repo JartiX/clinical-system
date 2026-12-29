@@ -728,7 +728,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
               <Button size="xs" variant="default" onClick={showFirstError}>Перейти к первому полю с ошибкой</Button>
             </Alert>
           )}
-          <Group className={styles.footer} justify="space-between" gap="xs">
+          <Group className={styles.footer} data-editing={editing || undefined} justify="space-between" gap="xs">
             {editing ? (
               <Text size="sm" c="dimmed" aria-live="polite">
                 {changedCount ? "Правки · " + plural(changedCount, "пункт", "пункта", "пунктов")
