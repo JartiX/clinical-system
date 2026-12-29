@@ -34,6 +34,21 @@ def _terms_for_alias(kind, label):
     return [term for term in terms() if term.fact_type == kind and term.label == label]
 
 
+def _denied_pain(literal: str, quote: str) -> str:
+    """Выделить название жалобы только из прямого «у меня … не болит», сохранив отрицание в цитате."""
+    _, body = speaker(_fold(quote))
+    phrase = _fold(literal)
+    if body.strip(" .") not in {phrase, "у меня " + phrase}:
+        raise ValueError()
+    words = phrase.split()
+    if len(words) != 3 or words[1] != "не" or words[2] not in {"болит", "болят"}:
+        raise ValueError()
+    noun = analyzer().parse(words[0])[0].tag
+    if noun.POS != "NOUN" or "nomn" not in noun or noun.animacy != "inan":
+        raise ValueError()
+    return f"{words[0]} {words[2]}"
+
+
 def _check_measurement(fields, terms, text, dates):
     if fields.amount is None:
         if not fields.negated or fields.unit is not None:
@@ -217,6 +232,16 @@ def validate_attributes(
             or fields.code is not None
         ):
             raise ValueError()
+        # Отрицание может быть вынесено в атрибут. Нужна точная исходная фраза.
+        if (
+            kind == "symptom" and fields.negated and scope == "denied" and not assertion
+            and not alias_target and _fold(novel) not in _fold(quote)
+        ):
+            _, body = speaker(_fold(quote))
+            denied = body.strip(" .").removeprefix("у меня ")
+            if _denied_pain(denied, quote) != _fold(novel):
+                raise ValueError()
+            novel = denied
         literal = _literal_term(
             fields,
             quote,
@@ -226,7 +251,7 @@ def validate_attributes(
             exact=alias_target is not None,
         )
         terms = sorted([*terms, literal], key=lambda hit: hit.start)
-        if has_negation(novel) or (
+        if (
             kind in {"symptom", "event"}
             and not assertion
             and not fields.negated
@@ -235,6 +260,10 @@ def validate_attributes(
             raise ValueError()
         code = None
         label = novel = quote[literal.start : literal.end]
+        if has_negation(novel):
+            if kind != "symptom" or alias_target or assertion or scope != "denied" or not fields.negated:
+                raise ValueError()
+            label = _denied_pain(novel, quote)
         if (
             alias_target
             and kind == "measurement"
@@ -392,7 +421,9 @@ def validate_attributes(
     result = fields.model_dump(mode="json", exclude_none=True)
     result.update(details)
     if novel is not None:
-        result.update(term_candidate=novel, review_reason="meaning")
+        # Отрицательное высказывание служит якорем цитаты, предлагать его для словаря нельзя.
+        result["term_candidate" if label == novel else "term_literal"] = novel
+        result["review_reason"] = "meaning"
     if alias_target is not None:
         result["alias_candidate"] = alias_target
     if assertion:

@@ -5,9 +5,10 @@ import re
 from ..config import settings
 from ..facts.schema import Fields
 from ..model_gateway import Gateway, GatewayError
-from ..model_privacy import require_safe_text
+from ..model_privacy import require_safe_text, screened_synthetic_text
 from .language import (
     boundaries,
+    conditional_event,
     needs_antecedent,
     reported_author,
     speaker,
@@ -29,6 +30,26 @@ from .rules import _fold, extract
 from .windows import SIZE, Window, windows
 
 
+def _conditional_advice(text: str) -> bool:
+    """Для рекомендации проверить всю фразу, даже если модель выделила только следствие."""
+    match = re.search(r"\bпри\s+", text)
+    if not match:
+        return False
+    after = text[match.end() :]
+    return conditional_event(match[0], after) or bool(re.match(r"бол(?:и|ях)\s*[-–—]\s*\w", after))
+
+
+def _turn_author(text: str, start: int, window: Window, blocked_spans: list) -> str | None:
+    """Проверить автора продолжения той же реплики без перехода на другую строку."""
+    left = text.rfind("\n", 0, start) + 1
+    if left < window.start or any(a < start and b > left for a, b in blocked_spans):
+        return None
+    role, body = speaker(_fold(text[left:start]))
+    if ":" in body or reported_author(body):
+        return None
+    return role
+
+
 def _check_context(text: str, start: int, end: int, fields: Fields):
     """Учесть явно указанного говорящего и другого субъекта слева от обрезанной цитаты."""
     rules = _language()
@@ -45,6 +66,8 @@ def _check_context(text: str, start: int, end: int, fields: Fields):
     if boundary and boundary[0] == "?":
         raise ValueError()
     tail = _fold(text[end : boundary.start() if boundary else None])
+    if fields.fact_type in {"symptom", "event"} and _conditional_advice(phrase + tail):
+        raise ValueError()
     if not fields.uncertain and rules["uncertainty"].search(target + tail):
         raise ValueError()
     role, _ = speaker(phrase)
@@ -70,16 +93,20 @@ def model_candidates(
     if doc.data_class != gateway.data_class:
         raise GatewayError("blocked")
     patient = getattr(doc, "patient", None)
-    require_safe_text(
-        doc.text[focus.start : focus.end] if focus else doc.text,
-        patient_code=getattr(patient, "code", None),
-        aliases=getattr(patient, "aliases", None) or (),
-    )
+    code = getattr(patient, "code", None)
+    aliases = getattr(patient, "aliases", None) or ()
+    outbound, hidden = doc.text, []
+    if doc.data_class == "synthetic" and code and not focus:
+        outbound, hidden = screened_synthetic_text(doc.text, code, aliases)
+    else:
+        require_safe_text(
+            doc.text[focus.start : focus.end] if focus else doc.text, patient_code=code, aliases=aliases
+        )
     items, discarded = [], 0
     lines = study_lines(_fold(doc.text))
     scopes = study_scopes(lines)
     ambiguous_spans = []
-    blocked_spans = []
+    blocked_spans = list(hidden)
     offset = 0
     for index, line in enumerate(lines):
         if scope := scopes.get(index):
@@ -92,13 +119,17 @@ def model_candidates(
         local_candidates = extract(doc.text, doc.doc_date, doc.doc_type)
     cursor = getattr(doc, "model_cursor", 0) or 0
     for window in [focus] if focus else windows(doc.text, cursor):
-        text = doc.text[window.start : window.end]
-        if not text.strip():
+        text = outbound[window.start : window.end]
+        if not text.replace("■", "").strip():
             continue
         try:
             if len(getattr(gateway, "calls", ())) >= settings.model_max_calls:
                 raise GatewayError("limit")
+            if hidden:
+                require_safe_text(text, patient_code=code, aliases=aliases)
             hits = request_extractions(doc, text, gateway, selection=window.selection)
+            if hidden and getattr(gateway, "calls", None):
+                gateway.calls[-1]["masked"] = True
         except GatewayError as exc:
             raise InterruptedExtraction(str(exc), window.cursor, items, discarded) from None
         found, rejected = _validate_window(
@@ -268,14 +299,16 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
                     # объяснение области отрицания, не решаем смысл отдельным словом.
                     raise ValueError()
                 full = _fold(doc.text[left:end])
-                if (
-                    literal is not None
-                    and doc.doc_type == "interview_transcript"
-                    and fields.author != "patient"
-                    and not speaker(full)[0]
-                    and not reported_author(full)
-                ):
-                    raise ValueError()
+                if literal is not None and doc.doc_type == "interview_transcript":
+                    role = reported_author(full, speaker(full)[0])
+                    if not role:
+                        role = _turn_author(doc.text, start, window, blocked_spans)
+                        if role and role != fields.author:
+                            raise ValueError()
+                        if fields.author != "patient" and not (
+                            role == "informant" and subject == "unclear" and fields.fact_type in {"symptom", "event"}
+                        ):
+                            raise ValueError()
                 if needs_antecedent(_fold(hit.extraction_text), fields.author):
                     local_subject = "unclear"
             automatic = (
@@ -329,7 +362,8 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
         if scope:
             value["negation_scope"] = scope
         if literal is not None:
-            value["term_position"] = start + hit.extraction_text.index(value["term_candidate"])
+            literal_text = value.get("term_candidate") or value["term_literal"]
+            value["term_position"] = start + hit.extraction_text.index(literal_text)
         value.update(start=start, end=end, source_method="model")
         if value not in items:
             items.append(value)

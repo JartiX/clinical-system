@@ -199,6 +199,9 @@ function Workspace({ code }: { code: string }) {
             {!busy && !failed && last_run?.status === "done" && <Text size="xs" c="dimmed">
               Последнее извлечение · {runSummary(last_run.status, last_run.report)}
             </Text>}
+            {!busy && !!last_run?.report.masked_parts && <Text size="sm" c="dimmed">
+              Строки с возможными личными данными скрыты от модели. Проверьте их в исходных документах.
+            </Text>}
             {data.model_available && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
             {extract.error && <Alert color="red">{extract.error.message}</Alert>}
             {!busy && last_run &&

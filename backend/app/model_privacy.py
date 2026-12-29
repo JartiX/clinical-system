@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import select
 
-from .deidentification.masking import _WORD, PRIVATE_HEADER, scan
+from .deidentification.masking import _WORD, PRIVATE_HEADER, _personal, scan
 from .model_gateway import GatewayError
 from .models import Document, SourceFile
 from .morphology import analyzer
@@ -57,6 +57,39 @@ def require_safe_text(
         unsafe = True
     if unsafe:
         raise GatewayError("privacy")
+
+
+def screened_synthetic_text(text: str, patient_code: str, aliases: Sequence[str]) -> tuple[str, list]:
+    """Скрыть рискованные строки в учебном тексте без смещения координат цитат."""
+    try:
+        terms = [patient_code, *aliases]
+        if not _unsafe(text, terms):
+            return text, []
+        hits = list(_personal(text, terms))
+        allowed = {
+            "person", "dictionary", "patronymic", "latin_name", "record", "address",
+            "birth", "phone", "contact", "identifier", "facility",
+        }
+        if not hits or any(kind not in allowed for _, _, kind in hits):
+            raise ValueError()
+        ranges = []
+        for start, end, _ in sorted(hits):
+            left = text.rfind("\n", 0, start) + 1
+            right = text.find("\n", end)
+            right = len(text) if right == -1 else right
+            if ranges and left <= ranges[-1][1]:
+                ranges[-1] = ranges[-1][0], max(ranges[-1][1], right)
+            else:
+                ranges.append((left, right))
+        chars = list(text)
+        for start, end in ranges:
+            chars[start:end] = ["\n" if c == "\n" else "■" for c in text[start:end]]
+        masked = "".join(chars)
+        if not any(c.isalpha() for c in masked) or _unsafe(masked, terms):
+            raise ValueError()
+        return masked, ranges
+    except Exception:  # noqa: BLE001 — при сомнении передача запрещена
+        raise GatewayError("privacy") from None
 
 
 def sources_match(db, patient, document_ids) -> bool:

@@ -106,6 +106,13 @@ def merge_proposals(candidates, proposals):
                     subject="unclear" if proposal["subject"] == "patient" else proposal["subject"],
                 )
                 item["model_subject"] = proposal["subject"]
+            if not matches and (
+                proposal.get("subject") == "unclear" and proposal.get("author") == "informant"
+                and proposal.get("review_reason") == "subject" and proposal.get("term_candidate")
+                and proposal.get("fact_type") in {"symptom", "event"} and not context
+            ):
+                # Сохраняем рассказ информанта для проверки принадлежности без автоматической привязки к пациенту.
+                candidates.append(proposal)
             if proposal["subject"] == "other" or not matches:
                 continue
         if not matches:
@@ -404,6 +411,7 @@ def _extract_patient(
         _collect(doc, candidates, values, evidence_map, report)
     if gateway:
         report["model_calls"] = gateway.calls
+        report["masked_parts"] = sum(bool(call.get("masked")) for call in gateway.calls)
     reconcile(
         session,
         patient,

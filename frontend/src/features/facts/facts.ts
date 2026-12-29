@@ -148,6 +148,7 @@ interface Report {
   model_added: number;
   model_refined: number;
   model_parts: number;
+  masked_parts: number;
   failed_documents: { reason: string }[];
   model_failed: number;
 }
@@ -280,6 +281,7 @@ export function runSummary(status: string, report: Record<string, unknown> | nul
     model_added: "Предложения модели",
     model_refined: "Уточнения",
     model_parts: "Вызовы модели",
+    masked_parts: "Частей со скрытыми строками",
     hints: "Подсказки для проверки",
     model_failed: "Ошибок модели",
   };

@@ -120,6 +120,7 @@ def _record_batch(run, options, report):
     # При отсутствии прогресса автоматический повтор мог бы зациклиться.
     errors.update({item["id"]: item for item in failures if item["reason"] == "limit"})
     report.update(totals, model_calls=calls, model_parts=len(calls), failed_documents=list(errors.values()))
+    report["masked_parts"] = sum(bool(call.get("masked")) for call in calls)
     report["model_failed"] = sum(d["reason"] != "invalid_document" for d in errors.values())
     run.status = "partial" if errors else "done"
     return False

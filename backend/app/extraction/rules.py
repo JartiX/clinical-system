@@ -11,7 +11,10 @@ from .catalog import Term
 from .catalog import terms as _terms
 from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
 from .language import (
+    _END_INTAKE,
+    _PAST_INTAKE,
     boundaries,
+    conditional_event,
     needs_antecedent,
     speaker,
     subject_of,
@@ -93,8 +96,10 @@ _FORWARD = re.compile(r"\b(?:через|спустя)\s+")
 _NEGATION_BARRIER = re.compile(r"[,:(]?\s*(?:есть|появил\w*|отмеча\w*|жалобы\s+на)\b")
 _NEGATION_SUBJECT = re.compile(
     r"[\s,:()—-]*(?:(?:у\s+(?:меня|него|нее|пациент\w*|больн\w*)|я|он[а]?|пациент\w*|"
-    r"больной|больная|также|тоже|сейчас|сегодня|больше|теперь|по-прежнему|уже|и\s+вовсе)\s+){0,4}"
+    r"больной|больная|также|тоже|сейчас|сегодня|больше|теперь|по-прежнему|уже|вообще|и\s+вовсе)\s+){0,4}"
 )
+_SPECIFIC_GRAVITY = re.compile(r"\b(?:уд\.?|удельн\w+)\s*$")
+_CONTINUE_PLAN = re.compile(r"\bпродолж(?:ить|ать)\b(?:\s+(?:прием|принимать)\b)?")
 _SELF_ACTION = re.compile(r"\b(?:самостоятельно|сам[аи]?)\b|^\s*(?:пациент(?:ка)?|больн(?:ой|ая))\b")
 _PREVIOUS_DOSE = re.compile(rf"\bс\s+(?P<old>{NUMBER})\s+до\s*$")
 _LIST_PREFIX = re.compile(r"[\s\-–—•*\d.)]+")
@@ -235,11 +240,51 @@ def _matches(clause: str) -> list[Match]:
     for hit in candidates:
         if not any(other.start < hit.end and hit.start < other.end for other in selected):
             selected.append(hit)
-    return sorted(selected, key=lambda hit: hit.start)
+    result: list[Match] = []
+    for hit in sorted(selected, key=lambda hit: hit.start):
+        if (
+            hit.term.calculation == "weight"
+            and _SPECIFIC_GRAVITY.search(clause[: hit.start])
+            and not re.search(r"\d\s*уд\.?\s*$", clause[: hit.start])
+        ):
+            continue
+        # Название в скобках поясняет то же вещество. Отдельные дозы не склеиваем.
+        if (
+            result
+            and hit.term.fact_type == "medication"
+            and hit.term.code
+            and hit.term == result[-1].term
+            and re.fullmatch(r"\s*\(\s*", clause[result[-1].end : hit.start])
+            and re.match(r"\s*\)", clause[hit.end :])
+        ):
+            if _needs_review(hit, clause):
+                result[-1] = hit
+            continue
+        result.append(hit)
+    return result
 
 
-def _actions(clause: str) -> list[Action]:
-    found = []
+def _actions(clause: str, meds: list[Match] | None = None) -> list[Action]:
+    found = [
+        Action("prescribed", "prescription", match.start(), match.end())
+        for match in _CONTINUE_PLAN.finditer(clause)
+        if not re.search(r"\bне\s+$", clause[: match.start()])
+    ]
+    for match in _END_INTAKE.finditer(clause):
+        intent = "prescription" if match["form"] == "ить" else "actual"
+        found.append(Action("stop", intent, match.start(), match.end()))
+    for match in _PAST_INTAKE.finditer(clause):
+        # У «принял» должно быть дополнение: «принял решение» не доказывает приём лекарства.
+        if meds is None:
+            meds = [hit for hit in _matches(clause) if hit.term.fact_type == "medication"]
+        if not any(
+            hit.start >= match.end() and not clause[match.end() : hit.start].strip()
+            or hit.end <= match.start() and not clause[hit.end : match.start()].strip()
+            for hit in meds
+        ) and not _DOSE_RE.match(clause[match.end() :].lstrip()):
+            continue
+        name = "not_taking" if match["negative"] else "taking"
+        found.append(Action(name, "actual", match.start(), match.end()))
     for action, intent, pattern in _language()["actions"]:
         for match in pattern.finditer(clause):
             if not any(other.start < match.end() and match.start() < other.end for other in found):
@@ -262,7 +307,9 @@ def _negated(clause: str, hits: list[Match], index: int) -> bool:
     after = clause[hits[right].end : hits[right + 1].start if right + 1 < len(hits) else len(clause)]
     # Общий сказуемый после перечисления («ни …, ни … у него больше нет»).
     suffix = _NEGATION_SUBJECT.match(after).end()
-    if rules["negation_after"].match(after, suffix):
+    if re.search(r"\bни\s+$", before) and (summary := re.match(r"ничего\s+", after[suffix:])):
+        suffix += summary.end()
+    if rules["negation_after"].match(after, suffix) or re.match(r"нету\b", after[suffix:]):
         return True
     if left < index and re.match(r"\s+(?:сохраня\w*|присутств\w*|беспокои\w*|есть|возник\w*)\b", after):
         return False
@@ -524,8 +571,8 @@ def _read_clause(
     if clause.endswith("?") and not rules["diagnosis_heading"].search(clause):
         return []
     hits = _matches(clause)
-    actions = _actions(clause)
     meds = [hit for hit in hits if hit.term.fact_type == "medication"]
+    actions = _actions(clause, meds)
     continued = []
     previous_meds = [fact for fact in previous if fact["fact_type"] == "medication"]
     has_titration = any(action.action == "change" for action in actions)
@@ -624,9 +671,13 @@ def _read_clause(
             fields.update(value)
             if uncertain and "reference_status" in fields:
                 fields["reference_status"] = "unknown"
-        elif term.fact_type == "event" and actions:
-            pending = any(item.intent == "prescription" for item in actions)
-            fields["intent"] = "prescription" if pending else "actual"
+        elif term.fact_type == "event":
+            if conditional_event(clause[: hit.start], clause[hit.end :]):
+                uncertain = True
+                fields["review_reason"] = "meaning"
+            elif actions:
+                pending = any(item.intent == "prescription" for item in actions)
+                fields["intent"] = "prescription" if pending else "actual"
         literal = clause[hit.start : hit.end]
         if literal and _needs_review(hit, clause):
             fields.update(

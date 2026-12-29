@@ -227,3 +227,15 @@ def test_logout_while_comparing_returns_no_quotes(client, session, engine, monke
     response = client.post(BASE + url, json=body).raise_for_status().json()
     assert response.get("error") and not response.get("links") and "first" not in response
     assert client.get(BASE + "/facts").status_code == 401
+
+
+def test_synthetic_lines_are_masked_without_changing_positions():
+    original = "Карта № 123456\nТелефон 8 (900) 000-00-00\nНа осмотре пульс 78 уд/мин."
+    cleaned, ranges = model_privacy.screened_synthetic_text(original,"DEMO",[])
+    assert "123456" not in cleaned and "900" not in cleaned and len(ranges)==2
+    assert len(original)==len(cleaned) and original.index("пульс")==cleaned.index("пульс")
+    assert original.count("\n")==cleaned.count("\n")
+    with pytest.raises(GatewayError,match="privacy"):
+        model_privacy.screened_synthetic_text("Карта № 123456","DEMO",[])
+    with pytest.raises(GatewayError,match="privacy"):
+        model_privacy.screened_synthetic_text("token: fake-value\nЖалобы на тревогу.","DEMO",[])

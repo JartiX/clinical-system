@@ -35,6 +35,8 @@ _REPORT = re.compile(r"\bсо\s+слов\s+([а-я]{3,48})\b")
 _REFERENCE_GROUP = re.compile(r"[(\[]\s*\d+(?:[.,]\d+)?\s*[-–—]\s*\d+[^)\]]*[)\]]")
 _OWNER = re.compile(r"\bу\s+(?:\w+\s+){0,2}$")
 _PATIENT = re.compile(r"(?:пациент\w*|больн(?:ой|ая|ого|ому|ую))")
+_PAST_INTAKE = re.compile(r"\b(?:(?P<negative>не)\s+)?принял[аи]?\b")
+_END_INTAKE = re.compile(r"\bпрекрат(?P<form>ил[аи]?|ить)\s+(?:принимать|пить|использовать|вдыхать)\b")
 
 
 @lru_cache
@@ -119,7 +121,9 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
             continue
         owner = "gent" in cases and (study or _OWNER.search(before))
         recipient = "datv" in cases and treatment
-        actor = "nomn" in cases and rules["personal_action"].match(after)
+        actor = "nomn" in cases and (
+            rules["personal_action"].match(after) or _PAST_INTAKE.match(after) or _END_INTAKE.match(after)
+        )
         # У врача и у пациента разные роли в «врач назначил» и «у врача выявлено».
         is_staff = _staff(word[0])
         if is_staff and re.search(
@@ -166,6 +170,17 @@ def boundaries(text: str):
                 continue
         clause_start = mark.end()
         yield mark
+
+
+def conditional_event(before: str, after: str) -> bool:
+    """В «при … носить» событие — условие рекомендации, в «при … носил» — часть анамнеза."""
+    if not re.search(r"\bпри\s+$", before):
+        return False
+    for word in _WORD.finditer(after):
+        form = analyzer().parse(word[0])[0].tag
+        if form.POS in {"INFN", "VERB"}:
+            return form.POS == "INFN" or form.mood == "impr"
+    return False
 
 
 def third_party_reference(text: str) -> bool:
