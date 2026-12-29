@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Card, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Loader, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { IconArrowBackUp, IconFileOff, IconInfoCircle, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useParams } from "react-router-dom";
@@ -14,18 +14,18 @@ const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${(bytes / 1024).t
 
 function outcome(f: SourceFileRow): string {
   const parts = [`документов: ${f.status === "active" ? f.documents_current : f.documents}`];
-  if (f.facts_current) parts.push(`измерений: ${f.facts_current}`);
+  if (f.facts_current) parts.push(`фактов: ${f.facts_current}`);
   return parts.join(", ");
 }
 
 function StatusBadge({ f }: { f: SourceFileRow }) {
   return f.status === "active" ? (
     <Badge color="green" variant="light">
-      используется
+      Используется
     </Badge>
   ) : (
     <Badge color="gray" variant="light">
-      отозван
+      Отозван
     </Badge>
   );
 }
@@ -78,10 +78,10 @@ export function FilesPage() {
 
   return (
     <Stack gap="md">
-      <Alert variant="light" color="blue" icon={<IconInfoCircle />}>
-        Если загружен не тот файл, отзовите его: из системы уберётся всё, что из него получено (например, все визиты из
-        саммари). Отзыв можно отменить. Удаляйте безвозвратно только данные, которые вообще не должны были попасть в
-        карту, например файл другого человека.
+      <Title order={3}>Исходные файлы</Title>
+      <Alert variant="light" color="gray" icon={<IconInfoCircle />}>
+        Отзыв скроет файл и полученные из него данные. Файл можно вернуть.
+        Окончательно удаляйте только материалы, которые попали в карту по ошибке.
       </Alert>
 
       {files.length === 0 && <Text c="dimmed">Файлов нет.</Text>}
@@ -121,7 +121,7 @@ export function FilesPage() {
               </Table.Thead>
               <Table.Tbody>
                 {files.map((f) => (
-                  <Table.Tr key={f.id} style={{ opacity: f.status === "active" ? 1 : 0.7 }}>
+                  <Table.Tr key={f.id}>
                     <Table.Td>
                       <Text size="sm" fw={500}>
                         {f.file_name}
@@ -132,7 +132,7 @@ export function FilesPage() {
                     </Table.Td>
                     <Table.Td style={{ whiteSpace: "nowrap" }}>{formatDateTime(f.received_at)}</Table.Td>
                     <Table.Td>{outcome(f)}</Table.Td>
-                    <Table.Td style={{ whiteSpace: "nowrap" }}>
+                    <Table.Td>
                       <StatusBadge f={f} />
                       {f.status_reason && (
                         <Text size="xs" c="dimmed" mt={4}>

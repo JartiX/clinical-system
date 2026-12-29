@@ -38,6 +38,7 @@ export type Guideline = {
   source_file: string;
   section_no: string;
   section: string;
+  source_section?: string;
   page: number;
   uur: string;
   udd: number;

@@ -40,7 +40,7 @@ function PeriodControls({ bounds, range, change }: { bounds: Range; range: Range
     <Group gap="xs" align="end">
       <Group gap="xs">
         <DateInput
-          label="С"
+          label="Начало периода"
           valueFormat="DD.MM.YYYY"
           value={toIso(range.start)}
           w={138}
@@ -49,7 +49,7 @@ function PeriodControls({ bounds, range, change }: { bounds: Range; range: Range
           onChange={(v) => v && change({ ...range, start: toDay(v) })}
         />
         <DateInput
-          label="По"
+          label="Конец периода"
           valueFormat="DD.MM.YYYY"
           value={toIso(range.end)}
           w={138}

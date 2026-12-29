@@ -150,14 +150,14 @@ function BatchContent({ batch, expert }: { batch: BatchDetail; expert: boolean }
           <Group justify="space-between" align="flex-start">
             <Stack gap={3}>
               <Title order={3} size="h4">Партия № {batch.id.slice(0, 8)} от {formatDateTime(batch.created_at)}</Title>
-              <Text size="sm" c="dimmed">Загрузил(а) {batch.created_by}</Text>
+              <Text size="sm" c="dimmed">Автор загрузки — {batch.created_by}</Text>
             </Stack>
             {canRollback && <Button color="red" size="sm" variant="light" disabled={batch.blockers > 0}
               onClick={() => setRollback(true)}>Откатить партию</Button>}
           </Group>
           <BatchCounts batch={batch} />
           {batch.rolled_back_at && <Text size="sm" c="dimmed">
-            Откатил(а) {batch.rolled_back_by} · {formatDateTime(batch.rolled_back_at)}
+            Откат — {batch.rolled_back_by} · {formatDateTime(batch.rolled_back_at)}
           </Text>}
           {canRollback && batch.blockers > 0 && <Alert color="orange" title="Откат заблокирован">
             Действующие или ожидающие проверки синонимы вне этой партии ссылаются на её понятия.

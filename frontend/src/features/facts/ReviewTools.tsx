@@ -111,7 +111,7 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
             setDialog("transfer");
           }}
         >
-          Перенос решений JSON
+          Обмен решениями
         </Button>
       </Group>
       {message && (
@@ -192,7 +192,7 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
       <Modal
         opened={dialog === "transfer"}
         fullScreen={mobile}
-        title="Перенос решений JSON"
+        title="Импорт и экспорт решений"
         onClose={() => !loading && setDialog(undefined)}
         closeButtonProps={{ "aria-label": "Закрыть" }}
       >

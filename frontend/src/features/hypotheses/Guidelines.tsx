@@ -16,7 +16,7 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import { IconBook2, IconSearch } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { enc } from "../../api/client";
 import { plural } from "../../lib/format";
@@ -45,12 +45,18 @@ export function Passage({ item }: { item: Guideline }) {
           УДД {item.udd}
         </Badge>
       </Group>
-      <Text fw={600}>{item.title}</Text>
-      <Text size="sm" c="dimmed">
+      <Text fw={640} size="lg">{item.title}</Text>
+      <Text size="sm" fw={550}>
         {item.section_no} · {item.section}
       </Text>
+      {item.source_section && (
+        <details className={styles.source}>
+          <summary>Заголовок после распознавания</summary>
+          <Text size="sm" mt={4}>{item.source_section}</Text>
+        </details>
+      )}
       {item.continues && <Text size="sm">Продолжение пункта {item.continues}</Text>}
-      <Text className={styles.document + " " + styles.body} size="sm" lh={1.7}>
+      <Text className={styles.document + " " + styles.body} size="md" lh={1.75}>
         {item.text}
       </Text>
       {item.comment && (
@@ -103,6 +109,8 @@ export function Attached({ items, ids, remove }: { items: Guideline[]; ids: stri
 type BrowserProps = { items: Guideline[]; selected?: string[]; onSelect?: (ids: string[]) => void; max?: number };
 export function Library({ items, selected = [], onSelect, max = 100 }: BrowserProps) {
   const [params, setParams] = useSearchParams();
+  const passage = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
   const [edition, setEdition] = useState<string | null>(null);
   const [archive, setArchive] = useState(false);
@@ -123,7 +131,7 @@ export function Library({ items, selected = [], onSelect, max = 100 }: BrowserPr
       (!edition || g.guideline_id === edition) &&
       words.every((word) =>
         term(
-          [g.title, g.version, g.guideline_id, g.section, g.section_no, g.item_id, g.text, g.comment].join(" "),
+          [g.title, g.version, g.guideline_id, g.section, g.source_section, g.section_no, g.item_id, g.text, g.comment].join(" "),
         ).includes(word),
       ),
   );
@@ -135,6 +143,15 @@ export function Library({ items, selected = [], onSelect, max = 100 }: BrowserPr
   const page = focusedIndex >= 0 ? Math.floor(focusedIndex / size) + 1 : Math.max(1, Math.min(offset, pages));
   const visible = rows.slice((page - 1) * size, page * size);
   const active = focus ?? visible[0];
+  function revealPassage() {
+    if (window.matchMedia("(max-width: 72em)").matches) {
+      passage.current?.focus({ preventScroll: true });
+      passage.current?.scrollIntoView({ block: "start" });
+    }
+  }
+  useEffect(() => {
+    if (focus) revealPassage();
+  }, [focus?.id]);
   const reset = () => {
     setOffset(1);
     if (!onSelect && point) setParams({}, { replace: true });
@@ -159,6 +176,12 @@ export function Library({ items, selected = [], onSelect, max = 100 }: BrowserPr
           placeholder="Все рекомендации"
           style={{ flex: "1 1 195px" }}
           data={documents}
+          renderOption={({ option }) => (
+            <Stack gap={2} miw={0}>
+              <Text size="sm" fw={550}>{items.find(g => g.guideline_id === option.value && g.is_current)?.title}</Text>
+              <Text size="xs" c="dimmed">{option.label}</Text>
+            </Stack>
+          )}
           value={edition}
           onChange={(v) => {
             setEdition(v);
@@ -246,13 +269,17 @@ export function Library({ items, selected = [], onSelect, max = 100 }: BrowserPr
       {filter}
       {point && !focus && <Alert color="orange">Запрошенный пункт недоступен. Выберите другой из списка.</Alert>}
       <div className={styles.split}>
-        <div className={styles.panel} key={page}>
+        <div className={styles.panel} key={page} ref={list} tabIndex={-1}>
           {visible.map((g) => (
             <UnstyledButton
               key={g.id}
               className={styles.item}
               data-active={active?.id === g.id}
-              onClick={() => setParams({ point: g.id }, { replace: true })}
+              aria-pressed={active?.id === g.id}
+              onClick={() => {
+                if (g.id === point) revealPassage();
+                else setParams({ point: g.id }, { replace: true });
+              }}
             >
               <Text size="xs" c="dimmed">
                 {!g.is_current && "Архив · "}
@@ -266,10 +293,17 @@ export function Library({ items, selected = [], onSelect, max = 100 }: BrowserPr
               </Text>
             </UnstyledButton>
           ))}
-          <Group mt="sm">{pager}</Group>
+          <Group p="sm" justify="center">{pager}</Group>
         </div>
         {active && (
-          <Paper withBorder p="md" className={styles.page}>
+          <Paper withBorder p="md" className={styles.page} ref={passage} tabIndex={-1}
+            aria-label="Текст выбранного пункта">
+            <Button className={styles.back} variant="subtle" size="xs" mb="sm" onClick={() => {
+              const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+              const target = selected ?? list.current;
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "center" });
+            }}>К списку пунктов</Button>
             <Passage item={active} />
             {active.continues && (
               <Anchor
@@ -304,9 +338,9 @@ export function GuidelinesPage() {
   return (
     <Stack className={styles.page}>
       <Group justify="space-between">
-        <Group gap="xs">
-          <IconBook2 size={23} />
-          <Title order={2} size="h3">
+        <Group gap="sm" wrap="nowrap" miw={0}>
+          <IconBook2 size={25} color="var(--accent)" style={{ flex: "none" }} />
+          <Title order={1} size="h2">
             Клинические рекомендации
           </Title>
         </Group>

@@ -1,6 +1,4 @@
 .page {
-  max-width: 70rem;
-  margin-inline: auto;
   min-width: 0;
 }
 
@@ -9,7 +7,7 @@
 }
 
 .heading svg {
-  color: var(--mantine-primary-color-filled);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
@@ -85,7 +83,7 @@
 }
 
 .csvDrop svg {
-  color: var(--mantine-primary-color-filled);
+  color: var(--accent);
   flex: none;
 }
 
@@ -107,7 +105,7 @@
 }
 
 .csvSelection {
-  background-color: var(--mantine-color-indigo-light);
+  background-color: var(--active);
 }
 
 .csvTools :global(.mantine-Button-root) {
@@ -118,7 +116,7 @@
   white-space: normal;
 }
 
-@media (max-width: 62em) {
+@media (width < 62em) {
   .row {
     flex-direction: column;
   }
@@ -128,7 +126,7 @@
   }
 }
 
-@media (max-width: 48em) {
+@media (width < 48em) {
   .filters {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -140,4 +138,51 @@
   .csvLine {
     padding-inline: var(--mantine-spacing-sm);
   }
+}
+
+.columns, .open {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(110px, .7fr) minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 16px;
+  padding-inline: 18px;
+}
+.columns {
+  color: var(--mantine-color-dimmed);
+  font-weight: 580;
+  font-size: .8125rem;
+  padding-block: 11px;
+  background: var(--soft);
+  border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
+}
+.concept { border-top: 1px solid var(--stroke); }
+.open {
+  background: transparent;
+  border: none;
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+  padding-block: 15px;
+  font: inherit;
+  font-size: .875rem;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.open:focus-visible { outline-offset: -2px; }
+.open:hover { background: var(--soft); }
+.open svg, .kind, .code { color: var(--mantine-color-dimmed); }
+.open:hover svg, .open:hover .name { color: var(--accent); }
+.name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-weight: 590; }
+.name > :global(.mantine-Text-root) { width: 100%; font-weight: 400; }
+.code { font-size: .8125rem; }
+@media (width < 48em) {
+  .columns, .desktopLabel { display: none; }
+  .columns + .concept { border: 0; }
+  .open {
+    grid-template-columns: minmax(0, 1fr) 18px;
+    gap: 3px 8px;
+    padding: 14px;
+  }
+  .kind { font-size: .8125rem; }
+  .open svg { grid-column: 2; grid-row: 1 / 4; }
 }

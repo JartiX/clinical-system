@@ -3,7 +3,7 @@
   --inset: 42px;
   --surface: var(--mantine-color-body);
   --line: var(--mantine-color-default-border);
-  --ink: var(--mantine-color-indigo-text);
+  --ink: var(--accent);
   border: 1px solid var(--line);
   border-radius: var(--mantine-radius-md);
   position: relative;
@@ -23,7 +23,7 @@
 .axis {
   height: 36px;
   position: sticky;
-  top: 56px;
+  top: var(--app-shell-header-height, 64px);
   z-index: 3;
   background: var(--surface);
   border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
@@ -57,8 +57,8 @@
 }
 .lane summary {
   position: relative;
-  padding: 7px 12px;
-  background: var(--mantine-color-default-hover);
+  padding: 10px 12px;
+  background: var(--soft);
 }
 .lane summary:hover,
 .item:hover {
@@ -165,7 +165,7 @@
     --side: 176px;
   }
 }
-@media (max-width: 62em) {
+@media (width < 62em) {
   .chart {
     --side: 0px;
   }

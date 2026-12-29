@@ -7,28 +7,32 @@
   grid-template-columns: minmax(205px, 26%) minmax(0, 1fr);
   gap: var(--mantine-spacing-md);
 }
-@media (max-width: 62em) {
+@media (width < 62em) {
   .comparisonGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.row {
+.row, .labels {
   display: grid;
   width: 100%;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) auto auto;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) 108px 16px;
   align-items: center;
   gap: var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-sm);
-  border-radius: var(--mantine-radius-md);
+  padding: 14px 16px;
 }
-.row + .row {
-  border-top: 1px solid var(--mantine-color-default-border);
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
+.labels {
+  color: var(--mantine-color-dimmed);
+  font-size: .8125rem;
+  font-weight: 580;
+  padding-block: 10px;
+  background: var(--soft);
+  border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
 }
-.row:hover {
-  background: var(--mantine-primary-color-light);
-}
+.row { border-top: 1px solid var(--stroke); }
+.row:hover { background: var(--soft); }
+.row:focus-visible { outline-offset: -2px; }
+.row svg { color: var(--mantine-color-dimmed); }
+.status { justify-self: start; }
 .info {
   display: grid;
   gap: 4px;
@@ -39,11 +43,15 @@
   padding-left: var(--mantine-spacing-sm);
 }
 .quote {
+  border: none;
+  padding-left: 0;
   white-space: pre-wrap;
   font-size: var(--mantine-font-size-sm);
   line-height: 1.55;
 }
-@media (max-width: 62em) {
+@media (width < 62em) {
+  .labels { display: none; }
+  .labels + .row { border-top: 0; }
   .row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 6px;
@@ -52,4 +60,15 @@
     grid-column: 2;
     grid-row: 1 / 4;
   }
+}
+
+@media (width < 48em) {
+  .views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+  .views::before { display: none; }
+  .views :global(.mantine-Tabs-tab) { border: 0; border-radius: 6px; }
+  .views :global(.mantine-Tabs-tab)[data-active] { background: var(--active); }
+  .filters > :first-child { grid-column: 1 / -1; }
+  .row { padding: 14px; }
+  .decisions > button { flex: 1 1 120px; }
+  .decisions > button:last-child { flex-basis: 100%; }
 }

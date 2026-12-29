@@ -2,7 +2,7 @@ import {
   Alert, Badge, Button, Group, Loader, Modal, Pagination, Paper, Select, Stack, Tabs, Text, TextInput, Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconPlus, IconSearch, IconVocabulary } from "@tabler/icons-react";
+import { IconChevronRight, IconPlus, IconSearch, IconVocabulary } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, enc, http } from "../../api/client";
@@ -44,21 +44,23 @@ export function TerminologyPage() {
       <Group justify="space-between">
         <Group gap="xs" wrap="nowrap" className={styles.heading}>
           <IconVocabulary size={24} aria-hidden />
-          <Title order={2} size="h3">Клинический словарь</Title>
+          <Title order={1} size="h2">Клинический словарь</Title>
         </Group>
         {(role === "doctor" || role === "expert") && (
           <Button leftSection={<IconPlus size={16} />} onClick={() => setForm({})}>Предложить термин</Button>
         )}
       </Group>
       <Text size="sm" c="dimmed">
-        Понятия и синонимы, которые система использует при извлечении фактов. Новые записи проверяет эксперт. Откройте понятие, чтобы посмотреть источник и версии его дополнений.
+        По этим понятиям и синонимам система распознаёт факты в документах. Дополнения проверяет психиатр-эксперт.
       </Text>
 
       <Tabs value={tab} onChange={setTab}>
         <Tabs.List>
           <Tabs.Tab value="concepts">Понятия</Tabs.Tab>
           <Tabs.Tab value="proposals">Предложения{pending > 0 && " · " + pending}</Tabs.Tab>
-          {role !== "admin" && <Tabs.Tab value="csv">Импорт и экспорт CSV</Tabs.Tab>}
+          {role !== "admin" && <Tabs.Tab value="csv" aria-label="Импорт и экспорт CSV">
+            <span className={styles.desktopLabel}>Импорт и экспорт </span>CSV
+          </Tabs.Tab>}
         </Tabs.List>
         {tab !== "csv" && (glossary.isError ? (
           <Alert color="red" title="Не удалось загрузить словарь" mt="md">
@@ -131,26 +133,29 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
             setPage(1);
           }} />
       </div>
-      <Text c="dimmed" size="sm" role="status">
-        {matching.length ? plural(matching.length, "понятие", "понятия", "понятий") : "Подходящих понятий нет."}
-      </Text>
+      <Group justify="space-between" gap="xs">
+        <Text c="dimmed" size="sm" role="status">
+          {matching.length ? plural(matching.length, "понятие", "понятия", "понятий") : "Подходящих понятий нет."}
+        </Text>
+        <Text size="xs" c="dimmed">Откройте строку, чтобы увидеть источник и синонимы</Text>
+      </Group>
       {matching.length > 0 && (
         <Paper withBorder className={styles.list}>
+          <div className={styles.columns} aria-hidden><span>Понятие и синонимы</span><span>Тип</span><span>Код и единица</span></div>
           {matching.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => (
-            <div className={styles.row} key={conceptKey(item)}>
-              <Stack gap={4}>
-                <Text fw={600}>{item.label}</Text>
-                {item.extension && <Badge variant="light" color="teal" size="xs">Добавлено экспертом</Badge>}
-                <Text size="sm" c="dimmed">{[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}</Text>
-                {!!item.aliases?.length && <Text size="sm" c="dimmed">Синонимы: {item.aliases.join(", ")}</Text>}
-              </Stack>
-              <Group gap={4}>
-                <Button variant="light" size="xs" onClick={() => setDetail(item)}>Открыть</Button>
-                {proposeAlias && (
-                  <Button size="xs" variant="subtle" leftSection={<IconPlus size={14} />}
-                    onClick={() => proposeAlias(item)}>Предложить синоним</Button>
-                )}
-              </Group>
+            <div key={conceptKey(item)} className={styles.concept}>
+              <button type="button" className={styles.open} onClick={() => setDetail(item)}>
+                <span className={styles.name}>
+                  <span>{item.label}</span>
+                  {item.extension && <Badge variant="light" color="teal" size="xs">Дополнение</Badge>}
+                  {!!item.aliases?.length && <Text component="span" size="sm" c="dimmed">
+                    Синонимы — {item.aliases.join(", ")}
+                  </Text>}
+                </span>
+                <span className={styles.kind}>{factTypeLabel(item.fact_type)}</span>
+                <span className={styles.code}>{[item.code, item.unit].filter(Boolean).join(" · ") || "—"}</span>
+                <IconChevronRight size={17} aria-hidden />
+              </button>
             </div>
           ))}
         </Paper>
@@ -174,7 +179,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
                   <Text c="dimmed" size="xs">{row.import_id ? "CSV · строка " + row.line : "Ручной ввод"}</Text>
                 </Group>
                 {row.alias && <Text fw={600}>{row.alias}</Text>}
-                <Text size="xs" c="dimmed">Утвердил(а) {row.reviewed_by} · {formatDateTime(row.reviewed_at)}</Text>
+                <Text size="xs" c="dimmed">Эксперт — {row.reviewed_by} · {formatDateTime(row.reviewed_at)}</Text>
                 <Group gap="xs">
                   <EditTerm entry={row} />
                   {revoke && <Button variant="subtle" color="red" size="xs" onClick={() => revoke(row)}>Отозвать</Button>}
@@ -183,7 +188,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
             </Paper>
           ))}
           {!current.aliases.length && <Text size="sm" c="dimmed">Дополнительных синонимов пока нет.</Text>}
-          {proposeAlias && <Button variant="light" onClick={() => proposeAlias(current)}>Предложить синоним</Button>}
+          {proposeAlias && <Button variant="light" onClick={() => { setDetail(null); proposeAlias(current); }}>Предложить синоним</Button>}
         </Stack> : <Alert color="orange">Эта запись больше не действует. История сохранена в предложениях.</Alert>}
       </Modal>}
     </Stack>
@@ -232,14 +237,14 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
                   <Text c="dimmed" size="xs">{item.alias ? "Синоним" : "Новое понятие"}</Text>
                 </Group>
                 <Text fw={600}>{item.alias ?? item.label}</Text>
-                {item.alias && <Text size="sm">Понятие: {item.label}</Text>}
+                {item.alias && <Text size="sm">Понятие — {item.label}</Text>}
                 <Text size="sm" c="dimmed">
                   {[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}
                 </Text>
-                <Text size="xs" c="dimmed">Предложил(а) {item.created_by} · {formatDateTime(item.created_at)}</Text>
+                <Text size="xs" c="dimmed">Автор — {item.created_by} · {formatDateTime(item.created_at)}</Text>
                 <EditTerm entry={item} />
                 {item.reviewed_by && (
-                  <Text size="xs" c="dimmed">Решение: {item.reviewed_by} · {formatDateTime(item.reviewed_at)}</Text>
+                  <Text size="xs" c="dimmed">Решение — {item.reviewed_by} · {formatDateTime(item.reviewed_at)}</Text>
                 )}
               </Stack>
               {item.import_id ? (

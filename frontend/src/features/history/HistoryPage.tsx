@@ -1,4 +1,4 @@
-import { Badge, Card, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import { Badge, Card, Group, Loader, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { useHistory, useVocabulary } from "../../api/queries";
@@ -24,7 +24,7 @@ const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   delete: { label: "удаление файла", color: "red" },
 };
 
-const AGENTS: Record<string, string> = { web: "интерфейс", api: "интерфейс", cli: "командная строка", local: "автоматически" };
+const AGENTS: Record<string, string> = { ingest: "импорт", web: "интерфейс", api: "интерфейс", cli: "командная строка", local: "автоматически" };
 
 const FIELD_LABELS: Record<string, string> = { doc_date: "дата", doc_type: "вид", specialty: "специальность" };
 
@@ -94,9 +94,11 @@ export function HistoryPage() {
   if (error) return <Text c="red">{error.message}</Text>;
   const rows = data ?? [];
 
+  if (!rows.length) return <Text c="dimmed">В истории карты пока нет записей.</Text>;
   if (compact) {
     return (
       <Stack gap="sm">
+        <Title order={3}>История карты</Title>
         {rows.map((a) => (
           <Card key={a.id} withBorder padding="sm">
             <Group justify="space-between" gap="xs" mb={4}>
@@ -115,35 +117,38 @@ export function HistoryPage() {
   }
 
   return (
-    <Paper withBorder>
-      <Table highlightOnHover verticalSpacing="xs">
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th style={{ whiteSpace: "nowrap" }}>Когда</Table.Th>
-            <Table.Th>Действие</Table.Th>
-            <Table.Th>Автор</Table.Th>
-            <Table.Th>Что изменилось</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {rows.map((a) => (
-            <Table.Tr key={a.id}>
-              <Table.Td style={{ whiteSpace: "nowrap" }}>{formatDateTime(a.started_at)}</Table.Td>
-              <Table.Td>
-                <Badge variant="light" color={KINDS[a.kind].color}>
-                  {KINDS[a.kind].label}
-                </Badge>
-              </Table.Td>
-              <Table.Td><Text size="sm" maw={180} style={{ overflowWrap: "break-word" }}>
-                {a.kind === "fact_review" ? a.agent : AGENTS[a.agent] ?? a.agent}
-              </Text></Table.Td>
-              <Table.Td>
-                <Text size="sm" style={{ overflowWrap: "anywhere" }}>{describe(a, vocabulary)}</Text>
-              </Table.Td>
+    <Stack gap="sm">
+      <Title order={3}>История карты</Title>
+      <Paper withBorder>
+        <Table highlightOnHover verticalSpacing="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th style={{ whiteSpace: "nowrap" }}>Когда</Table.Th>
+              <Table.Th>Действие</Table.Th>
+              <Table.Th>Автор</Table.Th>
+              <Table.Th>Что изменилось</Table.Th>
             </Table.Tr>
-          ))}
-        </Table.Tbody>
-      </Table>
-    </Paper>
+          </Table.Thead>
+          <Table.Tbody>
+            {rows.map((a) => (
+              <Table.Tr key={a.id}>
+                <Table.Td style={{ whiteSpace: "nowrap" }}>{formatDateTime(a.started_at)}</Table.Td>
+                <Table.Td>
+                  <Badge variant="light" color={KINDS[a.kind].color}>
+                    {KINDS[a.kind].label}
+                  </Badge>
+                </Table.Td>
+                <Table.Td><Text size="sm" maw={180} style={{ overflowWrap: "break-word" }}>
+                  {a.kind === "fact_review" ? a.agent : AGENTS[a.agent] ?? a.agent}
+                </Text></Table.Td>
+                <Table.Td>
+                  <Text size="sm" style={{ overflowWrap: "anywhere" }}>{describe(a, vocabulary)}</Text>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Paper>
+    </Stack>
   );
 }

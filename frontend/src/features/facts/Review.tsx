@@ -17,6 +17,7 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
+import styles from "./FactsPage.module.css";
 import { IconCheck, IconPencil, IconX } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
@@ -493,7 +494,7 @@ export function Review({ code, fact, review, saved, draft, saveDraft }: Props) {
       {versions && <Versions fact={fact} code={code} />}
       <Divider />
       {!decision ? (
-        <Group gap="xs">
+        <Group gap="xs" className={styles.decisions}>
           <Button leftSection={<IconCheck size={16} />} onClick={() => choose("confirmed")}>
             Принять
           </Button>

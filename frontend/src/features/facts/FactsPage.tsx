@@ -129,6 +129,7 @@ function Workspace({ code }: { code: string }) {
               />
             )}
             <Button
+              variant={last_run ? "default" : "filled"}
               leftSection={<IconTextScan2 size={18} />}
               loading={extract.isPending}
               disabled={busy || (withModel && (!parts || selectedDocs.length !== selection.length))}
@@ -215,7 +216,7 @@ function Workspace({ code }: { code: string }) {
         )
       ) : (
         <Tabs value={tab} onChange={setTab}>
-          <Tabs.List mb="sm">
+          <Tabs.List className={styles.views} mb="sm">
             {[
               ["facts", "Факты", facts.length],
               ["courses", "Курсы", courses.length],
@@ -442,7 +443,7 @@ function Queue({
             ))}
         </Group>
       )}
-      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
+      <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs" className={styles.filters}>
         <TextInput
           leftSection={<IconSearch size={16} />}
           placeholder="Поиск факта"
@@ -493,6 +494,9 @@ function Queue({
       )}
       {!!rows.length && (
         <Paper withBorder ref={list} style={{ scrollMarginTop: 72 }}>
+          <div className={styles.labels} aria-hidden>
+            <span>Факт</span><span>Цитата из источника</span><span>Статус</span>
+          </div>
           {visible.map((f) => (
             <UnstyledButton
               key={f.id}
@@ -537,7 +541,7 @@ function Queue({
                   </Text>
                 )}
               </span>
-              <Badge color={colors[f.status]} variant="light" tt="none" size="md">
+              <Badge className={styles.status} color={colors[f.status]} variant="light" tt="none" size="md">
                 {statuses[f.status]}
               </Badge>
               <IconChevronRight size={16} />

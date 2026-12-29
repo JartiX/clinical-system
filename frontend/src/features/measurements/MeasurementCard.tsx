@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import type { Measurement } from "../../api/types";
-import { formatDate } from "../../lib/format";
+import { formatDate, plural } from "../../lib/format";
 import { colors, statuses } from "../facts/facts";
 import { RelatedHypotheses } from "../hypotheses/RelatedHypotheses";
 import { MeasurementReview } from "./MeasurementReview";
@@ -33,14 +33,14 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
           <Stack gap={0} style={{ minWidth: 0 }}>
             <Title order={4}>{v.instrument_name}</Title>
             <Text size="sm" c="dimmed">
-              {m.date ? formatDate(m.date) : "Без даты"} · пунктов {v.items.length}
+              {m.date ? formatDate(m.date) : "Без даты"} · {plural(v.items.length, "пункт", "пункта", "пунктов")}
             </Text>
           </Stack>
-          <Stack gap={0} align="flex-end">
+          <Stack gap={3} align="flex-end" style={{ flexShrink: 0 }}>
             <Text size="xs" c="dimmed">
-              сумма
+              Сумма баллов
             </Text>
-            <Text fz={28} fw={700} lh={1}>
+            <Text fz={26} fw={650} lh={1}>
               {v.total ?? "—"}
             </Text>
           </Stack>
@@ -57,7 +57,7 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
           <details>
             <summary style={{ cursor: "pointer" }}>Демонстрационный расчёт по областям</summary>
             <Text size="sm" c="dimmed" my="xs">
-              Разбиение из примера коллег. Ключ для клинической оценки ещё не утверждён.
+              Демонстрационные баллы. Ключ для клинической оценки ещё не утверждён.
             </Text>
             {Object.entries(v.demo_domains).map(([domain, score]) => (
               <Group key={domain} justify="space-between" gap="xs">
