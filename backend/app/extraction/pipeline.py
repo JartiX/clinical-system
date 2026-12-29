@@ -214,10 +214,26 @@ def _measurements_with_decisions(doc, candidates, previous, restored, restored_s
 
 
 def _bind_occurrences(doc, candidates, previous):
-    """Сохранить привязку проверенных замеров при переходе на отдельные координаты."""
+    """Сохранить привязку к исходной цитате при расширении базового словаря и разборе замеров."""
+    fragments = {part.id for part in doc.fragments}
     # Ранее повтор с явным названием получал координату начала общей фразы.
     used = set()
     for item in candidates:
+        span = item.pop("_literal_span", None)
+        if span and "term_position" not in item and item.get("code"):
+            start, end = span
+            bound = {"term_position": start, "term_literal": doc.text[start:end]}
+            key = fact_key({**item, **bound}, doc.logical_key)
+            prior = previous.get(key)
+            if prior and prior.is_current and any(
+                src.fragment_id in fragments and src.quote_start <= start and end <= src.quote_end
+                for src in prior.sources
+            ):
+                item.update(bound, dictionary_match=True)
+                item.setdefault("review_reason", "meaning")
+                for src in prior.sources:
+                    if src.fragment_id in fragments:
+                        _add_span(item, {"start": src.quote_start, "end": src.quote_end})
         if item["fact_type"] != "measurement":
             continue
         if item.get("code") in observation_codes():

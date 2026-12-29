@@ -682,6 +682,8 @@ def _read_clause(
                 pending = any(item.intent == "prescription" for item in actions)
                 fields["intent"] = "prescription" if pending else "actual"
         literal = clause[hit.start : hit.end]
+        if term.fact_type == "symptom":
+            fields["_literal_span"] = (start + hit.start, start + hit.end)
         if literal and _needs_review(hit, clause):
             fields.update(
                 review_reason="meaning",

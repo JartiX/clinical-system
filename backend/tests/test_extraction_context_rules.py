@@ -57,6 +57,18 @@ def test_lab_grade_is_not_a_number():
     assert lab["amount"] == 2
 
 
+@pytest.mark.parametrize("phrase,code", [
+    ("Дневная сонливость", "sleepiness"),
+    ("Постоянно хочется спать", "sleepiness"),
+    ("Сплю слишком много", "prolonged_sleep"),
+    ("Гиперсомния", "hypersomnia"),
+])
+def test_sleep_complaints_keep_their_own_meaning(phrase, code):
+    (fact,) = _facts(phrase)
+    assert fact["code"] == code and fact["fact_type"] == "symptom"
+    assert _facts("Мне бы поспать.") == []
+
+
 def test_parenthetical_alias_keeps_one_dose_and_distinct_intakes_survive():
     text = "Продолжить приём дулоксетина (Симбалта) 60 мг."
     (med,) = _facts(text)

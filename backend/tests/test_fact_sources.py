@@ -11,6 +11,38 @@ from app.ingest.pipeline import IncomingFile, ingest_files
 from app.models import Fact, FactSource, Patient, SourceFile
 
 
+@pytest.mark.parametrize("decision", [None, "confirmed", "rejected"])
+def test_base_dictionary_keeps_a_previous_term_at_the_same_position(session, content, monkeypatch, decision):
+    from app.extraction.rules import extract
+
+    text = "Беспокоит сонливость."
+    run = ingest_files(
+        session, "TEST-T", [IncomingFile("запись.txt", text.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    original = {
+        "label": "сонливость", "term_candidate": "сонливость", "term_position": text.index("сонливость"),
+        "fact_type": "symptom", "author": "clinician", "precision": "unknown", "start": 0, "end": len(text),
+        "source_method": "model", "review_reason": "meaning", "subject": "patient",
+    }
+    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [])
+    monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([original], 0))
+    extract_patient(session, patient, use_model=True)
+    (prior,) = load_facts(session, patient.id)
+    if decision:
+        prior = review_fact(session, prior.id, Review(status=decision, reviewer="Врач", verified_context=True))
+    monkeypatch.setattr("app.extraction.pipeline.extract", extract)
+    extract_patient(session, patient)
+    (current,) = load_facts(session, patient.id)
+    assert current.logical_key == prior.logical_key
+    assert current.confirmation_status == (decision or "unconfirmed")
+    if decision:
+        assert current.id == prior.id
+    else:
+        assert current.code == "sleepiness" and current.value["review_reason"] == "meaning"
+
+
 def test_missing_term_only_after_full_repeat(session, content, monkeypatch):
     source = "Слышится шелест в ушах."
     run = ingest_files(
