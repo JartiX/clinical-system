@@ -188,6 +188,18 @@ def test_shared_scale_and_legacy_results(expert, session):
     assert all(f["can_confirm"] for f in forms)
 
 
+def test_demo_frequencies_stay_separate_from_clinical_scores(expert, content):
+    headers = [
+        header for header, (code, _) in content.item_index.items()
+        if code == "PHQ9" and header.startswith("[демо] ")
+    ]
+    assert len(headers) == 9
+    (record,) = upload(expert, "Training", headers, "Несколько дней")
+    assert record["value"]["demo_total"] == 9
+    assert record["value"]["total"] is None and not record["can_confirm"]
+    assert confirm(expert, "Training", record).status_code == 422
+
+
 def test_demonstration_headers_never_use_a_published_key(expert, content):
     primary = expert.get(ROOT + "/PRIMARY").json()["payload"]
     assert primary["scoring"] is None and all(a["score"] is None for a in primary["answers"])

@@ -28,6 +28,8 @@ _TS_FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%
 
 def confirmation_issue(value: dict, db: Session | None = None) -> str | None:
     """Сверить текст, ответы и сумму с ключом, действовавшим при загрузке."""
+    if value.get("demo_total") is not None:
+        return "Учебная форма. Сумма показана для проверки примера и не используется в гипотезах."
     inst, scale = scoring_key(value, db)
     if not inst:
         return "Не найдена версия опросника, по которой получен результат. Сверьте источник и версию."
@@ -78,6 +80,7 @@ class InstrumentResult:
     stated_total: int | None = None
     issues: list[str] = field(default_factory=list)
     demo_domains: dict[str, int] = field(default_factory=dict)
+    demo_total: int | None = None
 
     @property
     def complete(self) -> bool:
@@ -298,9 +301,10 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
             scale = content.answer_scales.get(inst.answer_scale or "", {})
             result = InstrumentResult(code=code)
             demo = any(normalize(header).startswith("[демо] ") for _, _, header in cols)
+            demo_scale_name = "demo_intensity" if inst.demo_domains else "demo_frequency"
             if demo:
                 # Новые клинические ключи не применимы даже к частично демонстрационной форме.
-                scale = {key: (label, None) for key, (label, _) in content.answer_scales.get("demo_intensity", {}).items()}
+                scale = {key: (label, None) for key, (label, _) in content.answer_scales.get(demo_scale_name, {}).items()}
                 if not all(normalize(header).startswith("[демо] ") for _, _, header in cols):
                     result.issues.append("смешаны демонстрационные и обычные пункты")
             for col, no, header in sorted(cols, key=lambda c: c[1]):
@@ -316,6 +320,12 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
                 result.answers.append(ItemAnswer(no, header, answer, hit[1] if hit else None))
 
             scores = [a.score for a in result.answers]
+            if demo and not inst.demo_domains and len(cols) == inst.item_count and result.complete and not result.issues:
+                # Для демонстрационного экспорта есть отдельная шкала. Клиническая сумма остаётся пустой.
+                demo_scale = content.answer_scales.get(demo_scale_name, {})
+                demo_scores = [demo_scale.get(normalize(a.answer), (None, None))[1] for a in result.answers]
+                if None not in demo_scores:
+                    result.demo_total = sum(demo_scores)
             if (inst.demo_domains and len(cols) == inst.item_count and result.complete and not result.issues
                     and all(normalize(a.header).startswith("[демо] ") for a in result.answers)):
                 # Техническая демонстрация структуры пилота, без клинической интерпретации.
@@ -331,7 +341,7 @@ def parse_table(file_name: str, data: bytes, content: Content, aliases: list[str
                 result.total = sum(scores)
             elif len(scores) != inst.item_count:
                 result.issues.append(f"неполная форма: найдено пунктов {len(scores)} из {inst.item_count}")
-            elif result.complete and not result.issues and not result.demo_domains:
+            elif result.complete and not result.issues and not result.demo_domains and result.demo_total is None:
                 result.issues.append("ключ подсчёта не задан: сумма не рассчитана")
 
             for col, target in role_cols.get("stated_total", []):

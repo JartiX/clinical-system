@@ -173,6 +173,7 @@ def _measurement_value(m: MeasurementDraft, content: Content) -> dict:
         "stated_total": m.result.stated_total,
         "complete": m.result.complete,
         "demo_domains": m.result.demo_domains,
+        **({"demo_total": m.result.demo_total} if m.result.demo_total is not None else {}),
         "issues": m.result.issues,
         "timestamp": m.timestamp.isoformat() if m.timestamp else None,
     }

@@ -92,6 +92,7 @@ export interface Measurement {
     total: number | null;
     complete: boolean;
     demo_domains?: Record<string, number>;
+    demo_total?: number;
     issues: string[];
     items: MeasurementItem[];
   };

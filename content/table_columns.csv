@@ -3,6 +3,7 @@ header,role,instrument,note
 Имя,patient_alias,,
 Имя (псевдоним),patient_alias,,
 Баллы,extra,,Счётчик теста Google Forms; не сумма шкалы
+[демо] Приступы паники за последние 4 недели,extra,,Отдельный вопрос учебной формы
 Пол,extra,,
 Возраст,extra,,
 Ранее обращался(ась) к психиатру,extra,,

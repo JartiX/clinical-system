@@ -11,3 +11,7 @@ demo_intensity,Совсем нет,0
 demo_intensity,Немного,1
 demo_intensity,Умеренно,2
 demo_intensity,Сильно,3
+demo_frequency,Совсем не беспокоили,0
+demo_frequency,Несколько дней,1
+demo_frequency,Более половины всех дней,2
+demo_frequency,Почти каждый день,3

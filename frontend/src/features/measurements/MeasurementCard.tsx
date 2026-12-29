@@ -38,10 +38,10 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
           </Stack>
           <Stack gap={3} align="flex-end" style={{ flexShrink: 0 }}>
             <Text size="xs" c="dimmed">
-              {m.can_confirm ? "Сумма баллов" : v.total == null ? "Без суммы" : "Без сверки"}
+              {v.demo_total != null ? "Учебная сумма" : m.can_confirm ? "Сумма баллов" : v.total == null ? "Без суммы" : "Без сверки"}
             </Text>
             <Text fz={26} fw={650} lh={1}>
-              {v.total ?? "—"}
+              {v.demo_total ?? v.total ?? "—"}
             </Text>
           </Stack>
         </Group>
