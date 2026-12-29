@@ -71,13 +71,16 @@ def test_change_only_environment_and_validate_actual_transport(config, monkeypat
     config("local")
     with pytest.raises(GatewayError):
         original.complete("Недопустимый повтор")
-    for kind in ("personal", "deidentified", "synthetic"):
+    assert route_for("personal") is None
+    with pytest.raises(GatewayError, match="blocked"):
+        Gateway(route_for("deidentified"), "personal").complete("Передача запрещена")
+    for kind in ("deidentified", "synthetic"):
         route = route_for(kind)
         assert route.local
         Gateway(route, kind).complete("Тест")
         assert actual[-1][0] == "http://[::1]:8100/model/chat/completions"
         assert actual[-1][1]["model"] == "demo-b" and "reasoning_effort" not in actual[-1][1]
-    assert len(actual) == 4
+    assert len(actual) == 3
     config("disabled")
     assert not any(route_for(kind) for kind in ("personal", "deidentified", "synthetic"))
     with pytest.raises(ValidationError):

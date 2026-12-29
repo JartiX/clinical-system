@@ -65,8 +65,8 @@ def _run(proxy, text, *extractions):
     )
 
 
-@pytest.mark.parametrize("data_class", ["personal", "deidentified"])
-def test_class_and_route_rechecked_before_send(proxy, monkeypatch, data_class):
+def test_class_and_route_rechecked_before_send(proxy, monkeypatch):
+    data_class = "deidentified"
     external = route_for("synthetic")
     monkeypatch.setattr(settings, "model_provider", "local")
     gateway = Gateway(route_for(data_class), data_class)
@@ -108,9 +108,9 @@ def test_failure_redacts_provider_and_never_redirects(proxy, status, reason, mon
     monkeypatch.setattr(settings, "model_provider", "local")
     proxy.status = status
     proxy.content = "PRIVATE"
-    gateway = Gateway(route_for("personal"), "personal")
+    gateway = Gateway(route_for("deidentified"), "deidentified")
     with pytest.raises(GatewayError, match=f"^{reason}$"):
-        model_candidates(_document("PRIVATE", "personal"), gateway)
+        model_candidates(_document("PRIVATE", "deidentified"), gateway)
     assert proxy.calls == ["http://127.0.0.1:8080/v1/chat/completions"]
     assert gateway.calls[0]["status"] == "failed"
     assert "PRIVATE" not in repr(gateway.calls)
@@ -311,3 +311,13 @@ def test_unseen_paraphrase_and_dated_measurement_among_local_facts(proxy):
 )
 def test_reject_unsupported_attributes_and_ambiguous_evidence(proxy, text, kind, quote, label, attrs):
     assert _run(proxy, text, _candidate(kind, quote, label, **attrs)) == ([], 1)
+
+
+@pytest.mark.parametrize("provider", ["openrouter", "local", "disabled"])
+def test_personal_originals_never_reach_a_model(proxy, monkeypatch, provider):
+    monkeypatch.setattr(settings, "model_provider", provider)
+    assert route_for("personal") is None
+    for route in (None, route_for("synthetic"), route_for("deidentified")):
+        with pytest.raises(GatewayError, match="blocked"):
+            Gateway(route, "personal").complete("Тест")
+    assert not proxy.calls

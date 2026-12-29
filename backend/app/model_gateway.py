@@ -28,7 +28,9 @@ class Route:
 
 def route_for(data_class: str) -> Route | None:
     provider = settings.model_provider
-    if provider not in {"openrouter", "local"} or data_class not in ("synthetic", "deidentified", "personal"):
+    # Персональные оригиналы остаются на этапе локального обезличивания.
+    # Смена провайдера сама по себе не разрешает передавать их в модель.
+    if provider not in {"openrouter", "local"} or data_class not in ("synthetic", "deidentified"):
         return None
     if provider == "openrouter" and data_class != "synthetic":
         return None
