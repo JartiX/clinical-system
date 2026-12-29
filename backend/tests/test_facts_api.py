@@ -108,7 +108,7 @@ def test_queued_model_request_has_fixed_documents_and_retries_only_temporary_err
     upload(client, "Первый текст.", "беседа 2025-01-01.txt")
     upload(client, "Второй текст.", "беседа 2025-01-02.txt")
     work(engine)
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_model", "example-model")
     calls = []
 
@@ -255,7 +255,7 @@ def test_privacy_permissions_enforced_at_api(client, engine, monkeypatch):
     assert client.post(BASE + "/files", files={"files": (name, raw + b"!")}, data=data).status_code == 422
     assert client.post(BASE + "/files", files=file, data=data).is_success
     work(engine)
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_model", "demo")
     assert not client.get(BASE + "/facts").json()["model_available"]
     assert client.post(BASE + "/extract", json={"use_model": True}).status_code == 422
@@ -304,7 +304,7 @@ def test_review_changes_or_retires_dependent_measurement(client, engine):
 def test_model_timeout_retry_and_grounding(client, engine, monkeypatch):
     upload(client, "Плохо сплю. Ещё одно предложение.", "беседа 2025-01-30.txt")
     work(engine)
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_model", "example-model")
     assert client.post(BASE + "/extract", json={"use_model": True}).is_success
     calls = []
@@ -372,7 +372,7 @@ def test_rejected_prescription_stays_rejected_after_metadata_or_model_rerun(clie
     ).raise_for_status()
     doc = med["sources"][0]["doc_id"]
     client.patch("/api/documents/" + doc, json={"specialty": "psychiatrist"}).raise_for_status()
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_model", "example-model")
     answer = {
         "extractions": [
@@ -403,7 +403,7 @@ def test_model_can_flag_a_rule_without_starting_a_course(client, engine, monkeyp
     upload(client, quote)
     work(engine)
     assert len(client.get(BASE + "/facts").json()["courses"]) == 1
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_model", "example-model")
     proposal = {
         "medication": quote,

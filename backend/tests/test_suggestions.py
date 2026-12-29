@@ -44,7 +44,7 @@ def proxy(decision, monkeypatch):
         timeout=False,
     )
     monkeypatch.setattr(settings, "litellm_model", "demo")
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
     monkeypatch.setattr(settings, "litellm_key", None)
 
     def simulate(self, request):

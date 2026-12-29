@@ -67,11 +67,7 @@ def route_for(data_class: str) -> Route | None:
         or (not loopback and (local or parsed.scheme != "https"))
     ):
         return None
-    endpoint = str(parsed).rstrip("/")
-    # Старые установки хранили только базовый URL API. Любой полный путь берём буквально.
-    if not parsed.path.strip("/") or re.search(r"/v[0-9]+$", endpoint):
-        endpoint += "/chat/completions"
-    return Route(endpoint, model, key, local)
+    return Route(str(parsed), model, key, local)
 
 
 def route_revision(route: Route | None) -> str | None:

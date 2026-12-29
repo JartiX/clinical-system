@@ -19,8 +19,8 @@ def proxy(monkeypatch):
     for prefix in ("", "local_"):
         monkeypatch.setattr(settings, prefix + "litellm_model", "demo")
         monkeypatch.setattr(settings, prefix + "litellm_key", None)
-    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
-    monkeypatch.setattr(settings, "local_litellm_url", "http://127.0.0.1:8080/v1")
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
+    monkeypatch.setattr(settings, "local_litellm_url", "http://127.0.0.1:8080/v1/chat/completions")
     monkeypatch.setattr(settings, "model_max_calls", 20)
     state = SimpleNamespace(calls=[], status=200, cost="0.001", finish="stop", content='{"extractions":[]}')
 
@@ -76,7 +76,7 @@ def test_class_and_route_rechecked_before_send(proxy, monkeypatch, data_class):
         Gateway(external, data_class).complete("Текст")
     for address in (
         None,
-        "https://gateway.invalid/v1",
+        "https://gateway.invalid/v1/chat/completions",
         "http://localhost@unsafe.invalid",
         "http://localhost:90000",
     ):
@@ -85,7 +85,7 @@ def test_class_and_route_rechecked_before_send(proxy, monkeypatch, data_class):
         with pytest.raises(GatewayError, match="blocked"):
             gateway.complete("Текст")
     assert not proxy.calls
-    monkeypatch.setattr(settings, "local_litellm_url", "http://127.0.0.1:8080/v1")
+    monkeypatch.setattr(settings, "local_litellm_url", "http://127.0.0.1:8080/v1/chat/completions")
     monkeypatch.setattr(settings, "model_max_calls", 1)
     assert model_candidates(_document("Текст", data_class), gateway) == ([], 0)
     with pytest.raises(GatewayError, match="blocked"):

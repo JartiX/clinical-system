@@ -37,7 +37,7 @@ def config(monkeypatch, tmp_path):
     def make(
         provider,
         *,
-        external="https://gateway.invalid/prefix/v2",
+        external="https://gateway.invalid/prefix/v2/chat/completions",
         local="http://[::1]:8100/model/chat/completions",
     ):
         path.write_text(
@@ -85,6 +85,8 @@ def test_change_only_environment_and_validate_actual_transport(config, monkeypat
 
 
 def test_no_fallback_or_reuse_of_external_proxy(config):
+    config("local", local="http://127.0.0.1:8877/lab/v2/")
+    assert route_for("synthetic").url == "http://127.0.0.1:8877/lab/v2/"
     config("local", local="http://127.0.0.1:8877/lab/custom-generation")
     assert route_for("synthetic").url == "http://127.0.0.1:8877/lab/custom-generation"
     config("local", local="")
