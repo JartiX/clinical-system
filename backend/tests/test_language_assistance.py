@@ -197,15 +197,15 @@ def test_budget_continues_after_last_success_in_one_document(client, engine, mon
     ).raise_for_status()
     work(engine)
     view = client.get(URL).json()
-    assert view["model_failed"] == 1 and len(calls) == 1
-    assert view["last_run"]["report"]["failed_documents"][0]["reason"] == "limit"
+    assert view["model_failed"] == 0 and len(calls) == 1
+    assert view["queued"] and view["model_progress"] == {"processed": 1, "total": 2}
     assert view["model_plan"][0]["processed"] == first.end
     (novel,) = view["facts"]
     assert not novel["batch_eligible"] and novel["id"] not in client.get(BASE + "/export.ttl").text
-    client.post(BASE + "/extract", json={"use_model": True, "retry_only": True}).raise_for_status()
     work(engine)
     view = client.get(URL).json()
     assert not view["failed"] and not view["queued"] and view["model_plan"][0]["processed"] == 0
+    assert view["last_run"]["report"]["model_parts"] == 2
     assert len(calls) == 2 and len(view["facts"]) == 2 and not view["courses"]
     assert novel in view["facts"]
     medication = next(f for f in view["facts"] if f["fact_type"] == "medication")
@@ -510,3 +510,56 @@ def test_model_cannot_cut_a_phrase_even_when_it_reports_no_negation():
         },
     }
     assert _read(text, candidate) == ([], 1)
+
+
+def test_automatic_batches_keep_selection_and_one_job(client, engine, monkeypatch):
+    for i in range(5):
+        upload(client, f"Синтетическое наблюдение номер {i}.", f"беседа 2026-03-0{i+1}.txt")
+    work(engine)
+    _configure(monkeypatch)
+    monkeypatch.setattr(settings, "model_max_calls", 2)
+    seen = []
+
+    def respond(self, prompt):
+        self.calls.append({"status": "ok"})
+        seen.append(prompt)
+        return '{"extractions":[]}'
+
+    monkeypatch.setattr(Gateway, "complete", respond)
+    plan = client.get(URL).json()["model_plan"]
+    body = {"use_model": True, "document_ids": [d["id"] for d in plan]}
+    job = client.post(BASE + "/extract", json=body).json()["job_id"]
+    for count in (2, 4):
+        work(engine)
+        view = client.get(URL).json()
+        assert view["queued"] and not view["model_failed"]
+        assert view["model_progress"] == {"processed": count, "total": 5}
+        assert client.post(BASE + "/extract", json=body).json()["job_id"] == job
+    upload(client, "Новый документ вне выбора.", "беседа 2026-03-06.txt")
+    work(engine)
+    assert len(seen) == 5 and not any("Новый документ вне выбора" in text for text in seen)
+    with Session(engine) as db:
+        completed = db.get(IngestionRun, UUID(job))
+        assert completed.status == "done"
+        assert completed.report["model_parts"] == len(completed.report["model_calls"]) == 5
+        assert completed.report["failed_documents"] == []
+
+
+def test_changed_provider_stops_automatic_continuation(client, engine, monkeypatch):
+    upload(client, _long_text()[0])
+    work(engine)
+    _configure(monkeypatch)
+    monkeypatch.setattr(settings, "model_max_calls", 1)
+
+    def respond(self, prompt):
+        self.calls.append({"status": "ok"})
+        return '{"extractions":[]}'
+
+    monkeypatch.setattr(Gateway, "complete", respond)
+    client.post(BASE + "/extract", json={"use_model": True}).raise_for_status()
+    work(engine)
+    monkeypatch.setattr(settings, "litellm_model", "other")
+    work(engine)
+    view = client.get(URL).json()
+    assert not view["queued"] and view["model_failed"] == 1
+    assert view["last_run"]["report"]["reason"] == "route_changed"

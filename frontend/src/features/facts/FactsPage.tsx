@@ -120,7 +120,7 @@ function Workspace({ code }: { code: string }) {
         <Text size="sm" c="dimmed">
           {plural(documents, "текстовый документ", "текстовых документа", "текстовых документов")}
           {pending > 0 && " · Ждут обработки: " + pending}
-          {failed > 0 && " · Ошибок: " + failed}
+          {!busy && failed > 0 && " · Ошибок: " + failed}
           {assisting && " · " + plural(facts.length, "факт из текста", "факта из текста", "фактов из текста")}
         </Text>
       </Stack>
@@ -132,7 +132,9 @@ function Workspace({ code }: { code: string }) {
       {busy && (
         <Group role="status" gap="xs">
           <Loader size="sm" />
-          <Text size="sm">Идёт обработка документов. Список обновится автоматически.</Text>
+          <Text size="sm">{data.model_progress
+            ? "Идёт разбор моделью. Обработано частей — " + data.model_progress.processed + " из " + data.model_progress.total + "."
+            : "Идёт обработка документов."} Можно закрыть страницу, работа продолжится в фоне.</Text>
         </Group>
       )}
       <Tabs value={tab} onChange={setTab}>
@@ -187,10 +189,9 @@ function Workspace({ code }: { code: string }) {
                     data={plan.map((item, index) => ({ value: item.id, label: (index + 1) + ". " + item.title + (item.date ? " · " + item.date : "") }))}
                     value={selection} onChange={setSelection} placeholder={selection.length ? undefined : "Выберите документы"}
                     styles={{ pill: { maxWidth: "100%", height: "auto" }, input: { overflowWrap: "anywhere" } }} />
-                  <Text size="sm" c={parts > data.model_limit ? "orange" : "dimmed"}>
-                    Модель получит текст выбранных документов. Запланировано частей — {parts}. Лимит вызовов за запуск — {data.model_limit}.
-                    {data.model_route === "synthetic" && " Возможна платная внешняя отправка."}
-                    {parts > data.model_limit && " Обработку можно продолжить с места остановки."}
+                  <Text size="sm" c="dimmed">
+                    Модель обработает все выбранные документы за один запуск. Частей текста — {parts}.
+                    {data.model_route === "synthetic" && " Текст будет отправлен через OpenRouter. Запросы оплачиваются по тарифу модели."}
                   </Text>
                 </Stack>
               </Paper>
@@ -208,7 +209,6 @@ function Workspace({ code }: { code: string }) {
                 </Text>
                 {!!incomplete.length && (
                   <Text size="sm">
-                    {last_run.report.failed_documents?.some((item) => item.reason === "limit") && "Достигнут лимит вызовов. "}
                     Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
                     {blocked
                       ? " Передача остановлена. Проверьте обезличивание, в том числе имена и контакты в соседних фразах."

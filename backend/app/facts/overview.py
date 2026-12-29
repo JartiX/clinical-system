@@ -19,12 +19,13 @@ from .repository import as_dict, load_facts, text_documents
 def overview(session: Session, patient: Patient, *, verified_only: bool = False) -> dict:
     # Если задание завершится во время чтения, интерфейс всё равно запросит свежую карту.
     queued = session.scalar(
-        select(IngestionRun.id)
+        select(IngestionRun)
         .where(
             IngestionRun.patient_id == patient.id,
             IngestionRun.kind == "extraction",
             IngestionRun.status == "queued",
         )
+        .order_by(IngestionRun.started_at)
         .limit(1)
     )
     route = route_for(patient.data_class)
@@ -94,19 +95,27 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
     summary["conflicts"].extend(
         issue for group in groups for issue in group["conflicts"] if issue["kind"] in {"amount", "frequency"}
     )
+    waiting = set(queued.report.get("remaining_ids", [])) if queued and queued.report.get("auto_continue") else set()
+    deferred = sum(item["failed"] and item["id"] in waiting for item in plan)
+    for item in plan:
+        if item["id"] in waiting:
+            item["failed"] = False
     return {
         "facts": items,
         "comparisons": comparisons if not verified_only else [],
         **summary,
         "related_groups": groups if not verified_only else [],
         "pending": states.count("pending"),
-        "failed": states.count("failed") + states.count("model_failed"),
-        "model_failed": states.count("model_failed"),
+        "failed": states.count("failed") + states.count("model_failed") - deferred,
+        "model_failed": states.count("model_failed") - deferred,
         "assistant_pending": pending_count(session, patient) if not verified_only else 0,
         "documents": len(states),
         "model_available": bool(route),
         "model_route": ("local" if route.local else "synthetic") if route else None,
-        "model_limit": settings.model_max_calls,
+        "model_progress": {
+            "processed": sum(call.get("status") == "ok" for call in queued.report.get("model_calls", [])),
+            "total": queued.report["total_parts"],
+        } if queued and queued.report.get("total_parts") else None,
         "model_plan": plan,
         "queued": queued is not None,
         "last_run": {"status": latest.status, "report": latest.report} if latest else None,

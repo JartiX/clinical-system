@@ -169,7 +169,7 @@ export interface Overview {
   model_available: boolean;
   assistant_pending: number;
   model_route: "local" | "synthetic" | null;
-  model_limit: number;
+  model_progress?: { processed: number; total: number } | null;
   model_plan: { id: string; title: string; date: string | null; parts: number; processed: number; total: number; failed: boolean }[];
   documents: number;
   last_run: { status: string; report: Partial<Report> } | null;
