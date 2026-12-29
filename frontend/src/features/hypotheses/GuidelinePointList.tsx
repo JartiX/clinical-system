@@ -18,11 +18,12 @@ type Props = {
   errorIds: Set<string>;
   reviewChangesOnly: boolean;
   disabled: boolean;
+  findings?: Record<string, number>;
 };
 
 const pageSize = 10;
 
-export function GuidelinePointList({ items, activeId, open, add, updated, added, reviewed, errorIds, reviewChangesOnly, disabled }: Props) {
+export function GuidelinePointList({ items, activeId, open, add, updated, added, reviewed, errorIds, reviewChangesOnly, disabled, findings }: Props) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [offset, setOffset] = useState<number | null>(null);
@@ -42,6 +43,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
   const matches = items.filter((item) =>
     containsWords(item) && (
       filter === "all" ||
+      filter === "pending" && !!findings?.[item.id] ||
       filter === "changed" && (updated.has(item.id) || added.has(item.id)) ||
       filter === "unreviewed" && !reviewed.has(item.id) && (!reviewChangesOnly || updated.has(item.id) || added.has(item.id)) ||
       filter === "heading" && joinedHeading(item.section) !== item.section ||
@@ -62,6 +64,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
   }, [page, activeId, viewedIndex]);
   const filters = [
     { value: "all", label: "Все пункты" },
+    ...(filter === "pending" || findings && Object.keys(findings).length ? [{ value: "pending", label: "На рассмотрении" }] : []),
     { value: "changed", label: "Пункты с правками" },
     { value: "unreviewed", label: reviewChangesOnly ? "Правки без сверки" : "Без отметки о сверке" },
     { value: "heading", label: "Возможный разрыв заголовка" },
@@ -118,6 +121,7 @@ export function GuidelinePointList({ items, activeId, open, add, updated, added,
                       ? <Badge variant="light">Добавлен</Badge>
                       : updated.has(item.id) && <Badge variant="light">Исправлен</Badge>}
               </Group>
+              {!!findings?.[item.id] && <Text size="xs" fw={600} c="orange">На рассмотрении · {findings[item.id]}</Text>}
               <Text size="sm" className={styles.preserved} mt={4}>{item.section_no} · {item.section || "Заголовок не указан"}</Text>
             </UnstyledButton>
           ))}

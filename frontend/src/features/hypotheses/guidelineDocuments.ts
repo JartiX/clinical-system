@@ -1,5 +1,6 @@
 import { downloadBlob } from "../../lib/download";
 import { enc, http } from "../../api/client";
+import type { CheckSummary } from "./guidelineChecks";
 
 export type GuidelineItem = {
   id: string;
@@ -78,9 +79,11 @@ export const saveDraft = (body: GuidelineDraftContent & { kind: DraftKind; id?: 
   http.post<GuidelineDraft>(root + "/drafts", body);
 export const discardDraft = (draft: Pick<GuidelineDraft, "id" | "version">) =>
   http.post<void>(root + "/drafts/" + enc(draft.id) + "/discard", { version: draft.version });
-export const previewFile = (form: FormData) => http.postForm<PreviewDocument>(root + "/preview", form);
+export const previewFile = (form: FormData) =>
+  http.postForm<PreviewDocument & {check?: CheckSummary}>(root + "/preview", form);
 export const publishEdition = (body: PreviewDocument & {
   verified: true;
+  confirm_incomplete_check?: boolean;
   reason: string;
   kind: EditSession["kind"];
   source_edition?: string;

@@ -23,6 +23,13 @@ export interface Gateway {
 }
 
 const actions: Record<string, string> = {
+  "GET /guidelines/checks": "Состояние сверки рекомендаций",
+  "POST /guidelines/checks": "Запуск сверки документа",
+  "GET /guidelines/checks/{}": "Результаты сверки документа",
+  "GET /guidelines/checks/{}/pages/{}": "Изображение страницы оригинала",
+  "POST /guidelines/checks/{}/control": "Управление сверкой документа",
+  "POST /guidelines/checks/{}/decision": "Решение по замечанию к рекомендации",
+  "POST /guidelines/checks/{}/draft": "Открытие черновика для сверки",
   "GET /auth/me": "Проверка сеанса",
   "POST /auth/activity": "Продление сеанса",
   "POST /auth/login": "Вход",
@@ -145,8 +152,8 @@ export const gatewayColumns: [string, (entry: Gateway) => ReactNode][] = [
   ["Пользователь", entry => entry.actor],
   ["Модель", entry => entry.model],
   ["Маршрут", entry => <>
-    {entry.route === "local" ? "Локальный" : entry.route === "synthetic" ? "Для синтетики" : entry.route}
-    <Text size="xs" c="dimmed">{dataClassLabel(entry.class)}</Text>
+    {entry.route === "local" ? "Локальный" : entry.route === "synthetic" ? "Для синтетики" : entry.route === "openrouter" ? "OpenRouter" : entry.route}
+    <Text size="xs" c="dimmed">{entry.class === "guideline" ? "Публичная рекомендация" : dataClassLabel(entry.class)}</Text>
   </>],
   ["Время, мс", entry => entry.elapsed_ms],
   ["Цена, USD", entry => entry.cost_usd ?? "—"],

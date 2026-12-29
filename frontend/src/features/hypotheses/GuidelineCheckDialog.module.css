@@ -1,0 +1,25 @@
+.body { overflow-wrap: anywhere; }
+.title { flex: 1 1 20rem; min-width: 0; }
+.layout { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(21rem, 1fr); gap: 1rem; }
+.viewport {
+  height: clamp(18rem, 58dvh, 52rem);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  background: var(--mantine-color-default-hover);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+}
+.image { display: block; width: 100%; padding: 0; border: 0; cursor: zoom-in; background: white; }
+.image + .image { margin-top: 0.6rem; }
+.image[data-zoom="true"] { width: max(175%, 58rem); cursor: zoom-out; }
+.image img { display: block; width: 100%; }
+.review { min-width: 0; }
+.section { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 0.6rem; }
+.summary { cursor: pointer; }
+.failures { max-height: 9rem; overflow-y: auto; }
+.failures button { padding: .3rem; text-align: left; background: transparent; color: inherit; border: 0; display: block; cursor: pointer; }
+.failures button:hover { text-decoration: underline; }
+@media (max-width: 51em) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .viewport { height: 36dvh; }
+}

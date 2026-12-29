@@ -26,6 +26,7 @@ import { useUser } from "../access/session";
 import { term, useGuidelines, type Guideline } from "./board";
 import { ImportGuidelines, type GuidelineWorkspaceRequest } from "./ImportGuidelines";
 import { ExportEdition, GuidelineHistoryDialog } from "./GuidelineHistory";
+import { checkStatus, useGuidelineChecks, type CheckSummary } from "./guidelineChecks";
 import styles from "./Workspace.module.css";
 
 export const reference = (item: Guideline) => item.version + " · " + item.item_id + " · с. " + item.page;
@@ -116,9 +117,10 @@ type BrowserProps = {
   onSelect?: (ids: string[]) => void;
   max?: number;
   onEdit?: (item: Guideline) => void;
+  onProof?: (editionId: string, point?: string) => void;
   onHistory?: (item: Guideline) => void;
 };
-export function Library({ items, selected = [], onSelect, max = 100, onEdit, onHistory }: BrowserProps) {
+export function Library({ items, selected = [], onSelect, max = 100, onEdit, onHistory, onProof }: BrowserProps) {
   const compact = useIsCompact();
   const [params, setParams] = useSearchParams();
   const passage = useRef<HTMLDivElement>(null);
@@ -127,6 +129,20 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   const [edition, setEdition] = useState<string | null>(null);
   const [archive, setArchive] = useState(false);
   const [offset, setOffset] = useState(1);
+  const [review, setReview] = useState(false);
+  const expert = Boolean(onEdit && !onSelect);
+  const checks = useGuidelineChecks(expert);
+  const byEdition = useMemo(() => {
+    const result = new Map<string, CheckSummary>();
+    if (expert) {
+      for (const check of checks.data?.checks ?? []) {
+        if (check.edition_id && !result.has(check.edition_id)) result.set(check.edition_id, check);
+      }
+    }
+    return result;
+  }, [expert, checks.data]);
+  const pending = (g: Guideline) => byEdition.get(g.edition_id)?.points[g.item_id] ?? 0;
+  const reviewing = expert && review;
   const point = params.get("point");
   const exactEdition = !onSelect ? params.get("edition") : null;
   const focus = !onSelect && point ? items.find((item) =>
@@ -142,10 +158,14 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     [items],
   );
   const words = term(search).split(/\s+/).filter(Boolean);
-  const rows = items.filter(
+  const scope = items.filter(
     (g) =>
       (exactEdition ? g.edition_id === exactEdition : archived || g.is_current) &&
-      (!edition || Boolean(exactEdition) || g.guideline_id === edition) &&
+      (!edition || Boolean(exactEdition) || g.guideline_id === edition),
+  );
+  const rows = scope.filter(
+    (g) =>
+      (!reviewing || pending(g) > 0) &&
       words.every((word) =>
         term(
           [g.title, g.version, g.guideline_id, g.section, g.source_section, g.section_no, g.item_id, g.text, g.comment].join(" "),
@@ -157,7 +177,15 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   const focusedIndex = focus ? rows.indexOf(focus) : -1;
   const page = focusedIndex >= 0 ? Math.floor(focusedIndex / size) + 1 : Math.max(1, Math.min(offset, pages));
   const visible = rows.slice((page - 1) * size, page * size);
-  const active = focus ?? visible[0];
+  const active = focusedIndex >= 0 ? focus : visible[0];
+  const activeDocument = active ?? (focus && scope.includes(focus) ? focus : undefined) ??
+    (edition || exactEdition ? scope.find((g) => g.is_current) ?? scope[0] : undefined);
+  const editionsWithRows = new Set(rows.map(g => g.edition_id));
+  const emptyQueues = expert && (reviewing || !active && Boolean(search))
+    ? Array.from(new Map(scope.filter((g) => g.edition_id !== activeDocument?.edition_id &&
+        !editionsWithRows.has(g.edition_id) &&
+        (byEdition.get(g.edition_id)?.pending ?? 0) > 0).map((g) => [g.edition_id, g])).values())
+    : [];
   const editionRow = exactEdition && items.find((item) => item.edition_id === exactEdition);
   const continuationRoot = active?.continues && items.find((g) =>
     g.item_id === active.continues && g.edition_id === active.edition_id);
@@ -169,10 +197,9 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   }
   const pointLink = (id: string) => "/guidelines?point=" + enc(id) + (exactEdition ? "&edition=" + enc(exactEdition) : "");
   useEffect(() => {
-    if (passage.current) passage.current.scrollTop = 0;
     if (!focus) return;
     if (!exactEdition && !focus.is_current) setArchive(true);
-    if (focusedIndex < 0 && !exactEdition) {
+    if (focusedIndex < 0 && !exactEdition && !reviewing) {
       setSearch("");
       setEdition(null);
       setOffset(1);
@@ -185,13 +212,16 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
       if (row.top < bounds.top) panel.scrollTop -= bounds.top - row.top;
       else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom;
     }
-  }, [focus?.id, focusedIndex, exactEdition]);
+  }, [focus?.id, focusedIndex, exactEdition, reviewing]);
   useEffect(() => {
     if (list.current && !focus) list.current.scrollTop = 0;
-    if (passage.current) passage.current.scrollTop = 0;
   }, [page, active?.id]);
   useEffect(() => {
+    if (passage.current) passage.current.scrollTop = 0;
+  }, [active?.id, active?.edition_id]);
+  useEffect(() => {
     if (exactEdition) {
+      setReview(false);
       setSearch("");
       setEdition(null);
       setOffset(1);
@@ -201,6 +231,32 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     setOffset(1);
     if (!onSelect && point) showPoint();
   };
+  function status(doc: Guideline) {
+    const check = byEdition.get(doc.edition_id);
+    return (
+      <Text size="xs" fw={550} c={check?.pending ? "orange" : check?.status === "completed" ? "teal" : "dimmed"}>
+        {checks.isError ? "Статус сверки недоступен" : checks.data ? checkStatus(check) : "Загрузка статуса сверки…"}
+      </Text>
+    );
+  }
+  function documentCheck(doc: Guideline) {
+    return (
+      <div className={styles.documentCheck} key={doc.edition_id}>
+        <div>
+          <Text size="xs" fw={600}>{doc.guideline_id} · {doc.version}{!doc.is_current && " · Архив"}</Text>
+          {status(doc)}
+        </div>
+        {checks.isError ? (
+          <Button size="xs" variant="default" onClick={() => void checks.refetch()}>Повторить</Button>
+        ) : (
+          <Button size="xs" variant="light" disabled={!checks.data || (!doc.is_current && !byEdition.has(doc.edition_id))}
+            onClick={() => onProof?.(doc.edition_id)}>
+            {byEdition.has(doc.edition_id) ? "Открыть сверку" : "Проверить документ"}
+          </Button>
+        )}
+      </div>
+    );
+  }
   const filter = (
     <Stack gap="xs">
       {editionRow && (
@@ -231,12 +287,16 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
           placeholder="Все рекомендации"
           style={{ flex: "1 1 195px" }}
           data={documents.map((doc) => ({ value: doc.guideline_id, label: doc.guideline_id }))}
-          renderOption={({ option }) => (
-            <Stack gap={2} miw={0}>
-              <Text size="sm" fw={550}>{documents.find((doc) => doc.guideline_id === option.value)?.title}</Text>
-              <Text size="xs" c="dimmed">{option.label} · {documents.find((doc) => doc.guideline_id === option.value)?.version}</Text>
-            </Stack>
-          )}
+          renderOption={({ option }) => {
+            const doc = documents.find((g) => g.guideline_id === option.value);
+            return doc && (
+              <Stack gap={2} className={styles.page}>
+                <Text size="sm" fw={550}>{doc.title}</Text>
+                <Text size="xs" c="dimmed">{option.label} · {doc.version}</Text>
+                {expert && status(doc)}
+              </Stack>
+            );
+          }}
           value={edition}
           onChange={(v) => {
             setEdition(v);
@@ -249,6 +309,17 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
           {plural(rows.length, "пункт", "пункта", "пунктов")}{" "}
           {onSelect && "· Выбрано " + selected.length + " из " + max}
         </Text>
+        {expert && (
+          <Checkbox
+            label="На рассмотрении"
+            checked={reviewing}
+            disabled={!checks.data && !reviewing}
+            onChange={(e) => {
+              setReview(e.currentTarget.checked);
+              reset();
+            }}
+          />
+        )}
         {!onSelect && !exactEdition && (
           <Checkbox
             label="Включая архив"
@@ -259,13 +330,14 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
             }}
           />
         )}
-        {(search || edition) && (
+        {(search || edition || reviewing) && (
           <Button
             size="xs"
             variant="subtle"
             onClick={() => {
               setSearch("");
               setEdition(null);
+              setReview(false);
               reset();
             }}
           >
@@ -273,11 +345,15 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
           </Button>
         )}
       </Group>
+      {expert && activeDocument && documentCheck(activeDocument)}
       {!rows.length && (
         <Text size="sm" c="dimmed">
-          {!items.length ? "Рекомендации ещё не загружены." : "Нет совпадений. Измените условия поиска."}
+          {!items.length ? "Рекомендации ещё не загружены." : reviewing && !search
+            ? "Нет пунктов на рассмотрении."
+            : "Нет совпадений. Измените условия поиска."}
         </Text>
       )}
+      {emptyQueues.map(documentCheck)}
     </Stack>
   );
   const pager = pages > 1 && (
@@ -325,7 +401,7 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     <Stack className={styles.page}>
       {filter}
       {point && !focus && <Alert color="orange">Запрошенный пункт недоступен. Выберите другой из списка.</Alert>}
-      <div className={styles.guideSplit}>
+      {active && <div className={styles.guideSplit} data-expert={expert}>
         <div className={styles.guideNav}>
           <div className={styles.guideList} ref={list} tabIndex={-1}>
             {visible.map((g) => (
@@ -341,6 +417,9 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
                 <Text size="xs" c="dimmed">
                   {!g.is_current && "Архив · "}
                   {reference(g)}
+                  {pending(g) > 0 && (
+                    <Text span size="xs" c="orange" fw={600}> · На рассмотрении: {pending(g)}</Text>
+                  )}
                 </Text>
                 <Text size="sm" fw={600} mt={4}>
                   {g.title}
@@ -389,11 +468,18 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
                 {onEdit && active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="json" />}
               </>}
             </Group>
+            {pending(active) > 0 && (
+              <Button variant="light" color="orange" size="xs" mb="sm"
+                onClick={() => onProof?.(active.edition_id, active.item_id)}>
+                На рассмотрении · {plural(pending(active), "замечание", "замечания", "замечаний")}
+              </Button>
+            )}
             <Passage key={active.id} item={active} />
             {continuationRoot && (
               <Anchor
                 component={Link}
                 size="sm"
+                onClick={() => setReview(false)}
                 to={pointLink(continuationRoot.id)}
               >
                 К началу пункта {active.continues}
@@ -403,14 +489,14 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
               {items
                 .filter((g) => g.continues === active.item_id && g.edition_id === active.edition_id)
                 .map((g) => (
-                  <Anchor component={Link} size="sm" key={g.id} to={pointLink(g.id)}>
+                  <Anchor component={Link} size="sm" key={g.id} to={pointLink(g.id)} onClick={() => setReview(false)}>
                     Продолжение · {g.item_id}
                   </Anchor>
                 ))}
             </Group>
           </Paper>
         )}
-      </div>
+      </div>}
     </Stack>
   );
 }
@@ -445,6 +531,7 @@ export function GuidelinesPage() {
         <Library
           items={lib.data}
           onHistory={setHistory}
+          onProof={expert ? (id, point) => openWorkspace({ type: "proof", id, point }) : undefined}
           onEdit={expert ? (item) => openWorkspace({ type: "edit", id: item.edition_id, point: item.item_id }) : undefined}
         />
       )}

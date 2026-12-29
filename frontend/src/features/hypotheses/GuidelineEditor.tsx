@@ -17,13 +17,18 @@ import {
   historyKey, publicationDate, publishEdition, saveDraft, type EditSession, type GuidelineDocument, type GuidelineItem,
 } from "./guidelineDocuments";
 import styles from "./GuidelineEditor.module.css";
+import { checksKey, checkStatus, isChecking, useGuidelineChecks } from "./guidelineChecks";
+import { OriginalPages } from "./OriginalPages";
 
 type Props = {
   seed: EditSession;
   originalPdf?: File | null;
   initialPoint?: string;
+  initialPage?: number;
   close: () => void;
   restart: (editionId: string, point?: string) => void;
+  openCheck: (id: string, point?: string) => void;
+  openProof: (id: string, version: number) => void;
 };
 
 const editorTitles = {
@@ -36,18 +41,27 @@ type Tab = "fields" | "compare" | "source" | "document";
 type Stage = "workspace" | "save" | "publish" | "leave" | "restart";
 type ItemAction = "add" | "remove" | "heading";
 
-export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoint, close, restart }: Props) {
+export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoint, initialPage, close, restart, openCheck, openProof }: Props) {
   // В фоне обновляем историю, но открытая сверка всегда относится к исходному снимку.
   const [seed] = useState(initial);
   const [doc, setDoc] = useState(seed.document);
   const [reason, setReason] = useState(seed.reason);
   const [reviewed, setReviewed] = useState(() => new Set(seed.reviewed_ids));
   const [draft, setDraft] = useState(seed.draft);
+  const checks = useGuidelineChecks(!!draft);
+  const check = draft && checks.data?.checks.find(row => row.draft_id === draft.id);
+  const incomplete = !!check && check.done < check.pages;
+  const [unverified, setUnverified] = useState(false);
   const [copy, setCopy] = useState(false);
   const [savedCopy, setSavedCopy] = useState({ doc, reason, reviewed });
   const editing = seed.kind === "edit";
   const [pointId, setPointId] = useState(() => {
-    if (initialPoint) return initialPoint;
+    if (initialPoint && seed.document.items.some(item => item.id === initialPoint)) return initialPoint;
+    if (initialPage) {
+      const nearest = seed.document.items.find(item => item.page === initialPage)
+        ?? [...seed.document.items].reverse().find(item => item.page < initialPage);
+      if (nearest) return nearest.id;
+    }
     if (seed.draft && editing) {
       const diff = documentDifferences(seed.document, seed.original);
       const firstChange = seed.document.items.find(({ id }) => diff.updated.has(id) || diff.added.has(id));
@@ -55,8 +69,9 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     }
     return seed.document.items[0]?.id ?? "";
   });
-  const [tab, setTab] = useState<Tab>(seed.kind === "restore" ? "compare" : "fields");
-  const [panel, setPanel] = useState<"points" | "item">(initialPoint || editing ? "item" : "points");
+  const [sourcePage, setSourcePage] = useState(initialPage);
+  const [tab, setTab] = useState<Tab>(seed.kind === "restore" ? "compare" : initialPage ? "source" : "fields");
+  const [panel, setPanel] = useState<"points" | "item">(initialPoint || initialPage || editing ? "item" : "points");
   const [stage, setStage] = useState<Stage>("workspace");
   const [action, setAction] = useState<ItemAction | null>(null);
   const [newId, setNewId] = useState("");
@@ -143,6 +158,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       setSavedCopy({ doc, reason, reviewed });
       setStage("workspace");
       void client.invalidateQueries({ queryKey: draftsKey });
+      void client.invalidateQueries({ queryKey: checksKey });
       notifications.show({ color: "teal", message: "Черновик сохранён" });
     },
     onError: (error) => {
@@ -168,6 +184,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         previous: seed.previous,
         revision: seed.revision,
         verified: true,
+        confirm_incomplete_check: incomplete && unverified,
         reason: reason.trim(),
         kind: seed.kind,
         source_edition: seed.source_edition ?? undefined,
@@ -177,6 +194,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     },
     onSuccess: (result) => {
       const refreshed = client.invalidateQueries({ queryKey: ["guidelines"] });
+      void client.invalidateQueries({ queryKey: checksKey });
       void client.invalidateQueries({ queryKey: ["patient"] });
       void client.invalidateQueries({ queryKey: draftsKey });
       notifications.show({
@@ -215,6 +233,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   }, [dirty, pending]);
 
   function showPoint(id: string) {
+    setSourcePage(undefined);
     setPointId(id);
     if (tab === "document") setTab("fields");
     setPanel("item");
@@ -309,7 +328,8 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const draftConflict = detached || (save.error instanceof ApiError && save.error.status === 409);
   const publishConflict = publish.error instanceof ApiError && publish.error.status === 409;
   const canCopy = !!draft && !stale && (draftConflict || publishConflict);
-  const cannotPublish = changedSource || pending || stale || publishConflict || draftConflict || errors.any || history.isError ||
+  const blockedByCheck = !!check && (check.pending > 0 || isChecking(check));
+  const cannotPublish = blockedByCheck || changedSource || pending || stale || publishConflict || draftConflict || errors.any || history.isError ||
     (seed.kind === "import" && Boolean(seed.previous) && !previous.data) || (seed.kind === "edit" && !hasChanges);
   const currentEdition = live ? live.previous : seed.previous;
 
@@ -447,6 +467,11 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 ? "Я сверил правки с оригиналом. Клинический смысл сохранён."
                 : "Я сверил все пункты с подлинником и подтвердил сохранение клинического смысла."} />
           )}
+          {visibleStage === "publish" && incomplete && check && <Alert color="orange">
+            <Checkbox disabled={pending} checked={unverified}
+              onChange={event => setUnverified(event.currentTarget.checked)}
+              label={"Публикую после ручной проверки. Модель не обработала " + (check.pages - check.done) + " стр. Эту сверку нельзя будет продолжить."} />
+          </Alert>}
           {(visibleStage === "save" ? save.error : publish.error) && (
             <Alert color="red">{(visibleStage === "save" ? save.error : publish.error)?.message}</Alert>
           )}
@@ -460,7 +485,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 Сохранить черновик
               </Button>
             ) : (
-              <Button loading={publish.isPending} disabled={!verified || reason.trim().length < 3 || cannotPublish} onClick={() => publish.mutate()}>
+              <Button loading={publish.isPending} disabled={!verified || incomplete && !unverified || reason.trim().length < 3 || cannotPublish} onClick={() => publish.mutate()}>
                 {restoring ? "Восстановить редакцию" : "Опубликовать редакцию"}
               </Button>
             )}
@@ -547,12 +572,21 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
               }}>Повторить проверку публикации</Button>
             </Alert>
           )}
+          {draft && !stale && !draftConflict && <Group gap="xs">
+            <Text size="xs" c={blockedByCheck || incomplete ? "orange" : "dimmed"}>{checkStatus(check)}</Text>
+            <Button size="compact-xs" variant="subtle" disabled={dirty || pending || !checks.data}
+              onClick={() => check ? openCheck(check.id, active?.id) : openProof(draft.id, draft.version)}>
+              {check ? "Открыть отчёт" : "Сверить с PDF"}
+            </Button>
+            {dirty && <Text size="xs" c="dimmed">Перед переходом сохраните правки.</Text>}
+            {blockedByCheck && <Text size="xs">Перед публикацией завершите сверку и разберите замечания.</Text>}
+          </Group>}
           <div className={styles.editorLayout} data-panel={panel}>
             <aside className={styles.sidebar}>
               <GuidelinePointList items={doc.items} activeId={active?.id ?? ""} open={showPoint}
                 updated={differences.updated} added={differences.added} reviewed={reviewed} errorIds={errorIds} disabled={pending}
                 reviewChangesOnly={seed.kind === "edit"}
-                add={seed.kind === "import" ? beginAdd : undefined} />
+                findings={check?.points} add={seed.kind === "import" ? beginAdd : undefined} />
             </aside>
             <section className={styles.itemPanel}>
               <Stack gap="sm">
@@ -669,7 +703,14 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                       <Tabs.Panel value="source" pt="sm">
                         <Stack gap="sm">
                           {editing && <DocumentFields doc={doc} change={changeDocument} errors={errors.document} disabled={pending} importing={false} />}
-                          <OriginalPdf file={file} setFile={setFile} checked={pdf} doc={doc} item={active} />
+                          {check ? <>
+                            {sourcePage && sourcePage !== active.page && <Text size="sm">
+                              На странице {sourcePage} нет отдельного пункта. Выбран ближайший пункт {active.id}.
+                            </Text>}
+                            <OriginalPages key={active.id + "-" + (sourcePage ?? active.page)} report={check}
+                              start={sourcePage ?? active.page} end={Math.min(check.pages, (sourcePage ?? active.page) + 1)} />
+                            <ItemReading item={active} label="Текст для сверки" />
+                          </> : <OriginalPdf file={file} setFile={setFile} checked={pdf} doc={doc} item={active} />}
                         </Stack>
                       </Tabs.Panel>
                       <Tabs.Panel value="document" pt="sm">
@@ -742,7 +783,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 <Button size="sm" variant="default" leftSection={<IconDeviceFloppy size={16} />} disabled={errors.any || draftConflict || changedSource || !dirty}
                   onClick={() => { setConsent(false); setStage("save"); }}>Сохранить черновик</Button>
               )}
-              <Button size="sm" disabled={cannotPublish} onClick={() => { setVerified(false); setStage("publish"); }}>
+              <Button size="sm" disabled={cannotPublish} onClick={() => { setVerified(false); setUnverified(false); setStage("publish"); }}>
                 {restoring ? "К восстановлению" : editing ? "Проверить изменения" : "К публикации"}
               </Button>
             </Group>
