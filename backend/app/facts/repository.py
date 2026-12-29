@@ -195,6 +195,8 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
                 if code:
                     value.update(code=code, label=label, dictionary_match=True)
     value.pop("model_suggestion", None)
+    if value.get("code") or decision.status == "rejected":
+        value.pop("alias_candidate", None)
     value.pop("model_subject", None)
     value.pop("negation_scope", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
@@ -411,6 +413,7 @@ def reconcile(
                 or value.get("negation_scope") != prior.value.get("negation_scope")
                 or value.get("dictionary_match") != prior.value.get("dictionary_match")
                 or value.get("term_candidate") != prior.value.get("term_candidate")
+                or value.get("alias_candidate") != prior.value.get("alias_candidate")
                 or ("term_position" in value and any(
                     value.get(field) != prior.value.get(field)
                     for field in ("code", "label", "negated", "uncertain", "author", "date", "precision", "dose", "action", "frequency", "reason", "unit", "amount")

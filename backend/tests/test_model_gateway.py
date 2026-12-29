@@ -9,7 +9,8 @@ import httpx
 import pytest
 
 from app.config import settings
-from app.extraction.model import _examples, model_candidates
+from app.extraction.model import model_candidates
+from app.extraction.model_request import load_examples
 from app.extraction.rules import extract
 from app.model_gateway import Gateway, GatewayError, route_for
 
@@ -147,7 +148,7 @@ def test_log_has_no_prompt_content_or_untrusted_cost(proxy, caplog):
 
 
 def test_annotated_examples_keep_exact_evidence(proxy):
-    for example in _examples():
+    for example in load_examples():
         (hit,) = example.extractions
         proposal = _candidate(hit.extraction_class, hit.extraction_text, **hit.attributes)
         items, discarded = _run(proxy, example.text, proposal)

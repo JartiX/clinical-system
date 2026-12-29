@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.content import ContentError, Instrument
-from app.hypotheses.suggestions import _measurement
+from app.facts.model_fields import checked_measurement
 from app.ingest.questionnaires import can_confirm
 from app.instruments import seed_instruments, with_instruments
 from app.models import Fact, InstrumentEdition
@@ -295,7 +295,7 @@ def test_threshold_and_standard_limits_are_frozen(expert, session, content):
     confirm(expert, "Before", result).raise_for_status()
     fact = session.scalar(select(Fact).where(Fact.is_current, Fact.code == "test-123"))
     term = SimpleNamespace(code="test-123", unit="балл", unit_pattern=None)
-    assert _measurement(fact, term)["amount"] == 10
+    assert checked_measurement(fact, term)["amount"] == 10
     new.instruments["EXTRA"].consultation_threshold = 1
     assert not seed_instruments(session, new)
     session.commit()
@@ -308,5 +308,5 @@ def test_threshold_and_standard_limits_are_frozen(expert, session, content):
     confirm(expert, "After", after).raise_for_status()
     changed = session.scalar(select(Fact).where(Fact.is_current, Fact.code == "EXTRA"))
     with pytest.raises(ValueError):
-        _measurement(changed, term)
-    assert _measurement(fact, term)["amount"] == 10
+        checked_measurement(changed, term)
+    assert checked_measurement(fact, term)["amount"] == 10

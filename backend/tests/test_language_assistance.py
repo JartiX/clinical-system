@@ -12,7 +12,7 @@ from app.config import settings
 from app.extraction.model import model_candidates
 from app.extraction.rules import extract
 from app.extraction.windows import windows
-from app.model_gateway import Gateway
+from app.model_gateway import Gateway, GatewayError
 from app.models import Document, IngestionRun, Patient
 
 from . import test_facts_api
@@ -99,12 +99,18 @@ def test_literal_without_catalog_code(kind, quote, word, attrs):
         ("symptom", "Я плохо сплю", "озноб", {}),
         ("symptom", "Звон в ушах?", "Звон в ушах", {}),
         ("symptom", "Тремор", "Тремор", {}),
-        ("symptom", "Адрес неизвестен", "Адрес неизвестен", {}),
         ("event", "Врач сказал прийти на осмотр", "осмотр", {"intent": "prescription"}),
     ],
 )
 def test_no_unsupported_new_facts(kind, quote, word, attrs):
     assert _read(quote, _item(kind, quote, word, **attrs)) == ([], 1)
+
+
+def test_personal_header_is_blocked_before_interpretation(monkeypatch):
+    quote = "Адрес неизвестен"
+    monkeypatch.setattr("app.extraction.model.request_extractions", lambda *_, **kw: pytest.fail("Запрос запрещён"))
+    with pytest.raises(GatewayError, match="privacy"):
+        _read(quote, _item("symptom", quote, quote))
 
 
 def test_no_omitted_negation_or_hypothetical_diagnosis():

@@ -72,7 +72,9 @@ def test_stop_date_uses_first_date_as_anchor_only():
     reply = "Через два дня я его забросил из-за тошноты"
     text = "Пациент: 01.06.2025 мне выписали сертралин. " + reply
     assert [
-        item["action"] for item in extract(text, None, "interview_transcript") if item["fact_type"] == "medication"
+        item["action"]
+        for item in extract(text, None, "interview_transcript")
+        if item["fact_type"] == "medication"
     ] == ["prescribed"]
     (item,), _ = _read(text, reply, action="stop", reason="тошноты", date="2025-06-03")
     assert item["date"] == "2025-06-03" and item["date_origin"] == "text"
@@ -160,4 +162,20 @@ def test_missing_action_and_unseen_conditional_paraphrase():
     assert _read(text, **attrs) == ([], 1)
     (item,), _ = _read(text, **attrs, uncertain=True)
     assert item["uncertain"] and item["review_reason"] == "meaning"
+    assert text[item["start"] : item["end"]] == text.rstrip(".")
+    assert _read("Если не говорю, что плохо сплю, то всё хорошо.", **attrs, uncertain=True) == ([], 1)
     assert _read("Я плохо сплю по ночам?", **attrs) == ([], 1)
+
+
+def test_repeated_name_in_a_complete_negative_reply():
+    question = "Врач: Сертралин принимаете?\nПациент: "
+    reply = "Я не принимаю сертралин"
+    (item,), discarded = _read(
+        question + reply, reply, action="not_taking", negation_scope="denied", negated=True
+    )
+    assert item["negated"] and item["action"] == "not_taking" and discarded == 0
+    for other in ("Я не принимаю дулоксетин", "Я не принимаю сертралин и дулоксетин"):
+        assert _read(question + other, other, action="not_taking", negation_scope="denied", negated=True) == (
+            [],
+            1,
+        )

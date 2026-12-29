@@ -161,9 +161,12 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
       {fact.term_candidate && !fact.code && fact.status !== "rejected" && (
         <Alert color="violet" title="Выражение из источника без кода">
           Проверьте тип и смысл фразы. Решение по этой карте и публикация в общем словаре независимы.
-          {showRelated && (
+          {fact.review_reason === "subject" || (fact.subject && fact.subject !== "patient") ? (
+            <Text size="sm" mt="xs">Сначала проверьте, о ком говорится в тексте.</Text>
+          ) : showRelated && (
             <Group mt="xs">
-              <TermProposal factType={fact.fact_type} label={fact.term_candidate} unit={fact.unit} />
+              <TermProposal factType={fact.fact_type} label={fact.term_candidate} unit={fact.unit}
+                aliasCandidate={fact.alias_candidate} />
               <Anchor component={Link} to="/terminology" size="sm">Открыть словарь</Anchor>
             </Group>
           )}

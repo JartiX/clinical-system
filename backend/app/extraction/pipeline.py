@@ -19,6 +19,7 @@ from ..facts.repository import (
     text_documents,
 )
 from ..model_gateway import Gateway, GatewayError, route_for
+from ..model_privacy import sources_match
 from ..models import Document, Fact, IngestionRun, Patient
 from .catalog import active_catalog, catalog_revision
 from .model import InterruptedExtraction, model_candidates
@@ -103,7 +104,7 @@ def merge_proposals(candidates, proposals):
                     subject="unclear" if proposal["subject"] == "patient" else proposal["subject"],
                 )
                 item["model_subject"] = proposal["subject"]
-            if proposal["subject"] == "other":
+            if proposal["subject"] == "other" or not matches:
                 continue
         if not matches:
             # Диагноз допускается только как уже найденная запись в источнике.
@@ -157,7 +158,7 @@ def _collect(doc, candidates, values, evidence_map, report):
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
-        for key_name in ("model_subject", "model_suggestion", "negation_scope"):
+        for key_name in ("model_subject", "model_suggestion", "negation_scope", "alias_candidate"):
             if key_name in value:
                 existing[key_name] = value[key_name]
         for src in sources:
@@ -326,6 +327,8 @@ def _extract_patient(
                 # Предыдущие части уже сохранены и не участвуют в повторном вызове.
                 keep_model.update(fr.id for fr in doc.fragments)
             try:
+                if not sources_match(session, patient, [doc.id]):
+                    raise GatewayError("blocked")
                 if doc.model_cursor and doc.model_catalog != revision:
                     # Не тратим бюджет на повтор с начала без явного выбора врача.
                     raise GatewayError("catalog_changed")
@@ -379,8 +382,12 @@ def _extract_patient(
                 # При локальном перерасчёте и сбое маршрута не утрачиваем основания для проверки.
                 retained = {
                     k: prior.value[k]
-                    for k in ("model_suggestion", "model_subject", "negation_scope")
+                    for k in ("model_suggestion", "model_subject", "negation_scope", "alias_candidate")
                     if k in prior.value and k not in candidate
+                    and (k != "alias_candidate" or (
+                        not candidate.get("code") and candidate.get("subject", "patient") == "patient"
+                        and candidate.get("review_reason") != "subject"
+                    ))
                 }
                 if retained:
                     candidate.update(retained)

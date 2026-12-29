@@ -13,6 +13,7 @@ class Window:
     start: int
     cursor: int
     end: int
+    selection: tuple[int, int] | None = None
 
     def contains(self, start: int, end: int) -> bool:
         # Вторая копия старой цитаты — только контекст. Пересечение границы принадлежит

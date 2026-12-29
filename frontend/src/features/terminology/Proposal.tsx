@@ -15,7 +15,12 @@ import {
 } from "./terminology";
 import styles from "./Terminology.module.css";
 
-type Draft = { factType: string; label: string; unit?: string | null };
+type Draft = {
+  factType: string;
+  label: string;
+  unit?: string | null;
+  aliasCandidate?: { phrase: string; label: string; code: string | null };
+};
 type Submission = { fact_type: string; label: string; code?: string; unit?: string; alias?: string };
 
 const codeFields: Record<string, { label: string; example: string; limit: number; pattern: RegExp }> = {
@@ -39,13 +44,19 @@ export function TermProposal(draft: Draft) {
   if (user.role !== "doctor" && user.role !== "expert") return null;
   if (pending) return <Text size="sm">Предложение уже ожидает проверки эксперта.</Text>;
   if (known) return <Text size="sm">Термин уже утверждён. Повторите извлечение для сверки с обновлённым словарём.</Text>;
+  const suggestion = draft.aliasCandidate;
+  const suggested = suggestion?.phrase === draft.label && !glossary.isError
+    ? glossary.data?.terms.find(term => term.fact_type === draft.factType && term.code === suggestion.code
+      && term.label === suggestion.label)
+    : undefined;
   return (
     <>
+      {suggested && <Text size="sm">Возможный синоним понятия «{suggested.label}». Проверьте соответствие.</Text>}
       <Button color="indigo" variant="light" size="xs" leftSection={<IconPlus size={14} />}
         onClick={() => setOpened(true)}>
         Предложить в словарь
       </Button>
-      {opened && <ProposalForm draft={draft} close={() => setOpened(false)} />}
+      {opened && <ProposalForm draft={draft} concept={suggested} close={() => setOpened(false)} />}
     </>
   );
 }

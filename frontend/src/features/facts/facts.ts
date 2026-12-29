@@ -67,6 +67,7 @@ export interface Fact extends Fields {
   heart_rate?: number;
   input_corrected?: boolean;
   term_candidate?: string;
+  alias_candidate?: { phrase: string; label: string; code: string | null };
   dictionary_match?: boolean;
   negation_scope?: "affirmed" | "denied" | "frequency" | "other" | "unclear";
   model_suggestion?: Partial<Fields>;
@@ -249,6 +250,9 @@ export function summary(f: Fact) {
 
 export function runSummary(status: string, report: Record<string, unknown> | null) {
   if (status === "queued") return "Обработка документов в очереди";
+  if (status === "failed" && report?.reason === "route_changed") {
+    return "Изменились настройки модели. Проверьте способ обработки и запустите разбор заново.";
+  }
   if (status === "failed") return "Не удалось извлечь факты";
   const labels = {
     created: "Новых",
