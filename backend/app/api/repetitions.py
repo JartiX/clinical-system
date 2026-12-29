@@ -15,6 +15,7 @@ from ..facts.repository import as_dict, load_facts, lock_patient
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import PRIVACY_MESSAGE, require_safe_text, sources_match
 from ..models import IngestionRun, Patient
+from .model_session import ClinicalCall
 
 router = APIRouter(prefix="/api/patients/{code}/comparisons", tags=["Сверка записей"])
 
@@ -167,6 +168,7 @@ def assist(code: str, body: Pair, db: Database):
     result = {}
     try:
         data = _packet(first, second, patient)
+        call = ClinicalCall.begin(db, patient)
         raw = gateway.complete(_PROMPT + json.dumps(data, ensure_ascii=False), comparison=True)
         advice = Assessment.model_validate_json(raw)
         if not _proof(advice.first, first) or not _proof(advice.second, second):
@@ -175,7 +177,7 @@ def assist(code: str, body: Pair, db: Database):
             advice.assessment = "unclear"
         db.expire_all()
         current, fresh, facts = _target(db, code, body, lock=True)
-        if current.data_class != gateway.data_class or [
+        if not call.valid(db, current, gateway) or [
             _context(fresh, facts, i) for i in (body.left, body.right)
         ] != [first, second]:
             raise HTTPException(409, "Состав источников изменился")

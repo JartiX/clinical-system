@@ -20,6 +20,7 @@ from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import PRIVACY_MESSAGE, require_safe_text, sources_match
 from ..models import IngestionRun, Patient
 from .hypotheses import Reference
+from .model_session import ClinicalCall
 
 router = APIRouter(prefix="/api", tags=["Гипотезы и клинические рекомендации"])
 Database = Annotated[Session, Depends(get_session)]
@@ -93,18 +94,17 @@ def suggest(code: str, body: Selection, db: Database):
     result = {"suggestions": [], "discarded": 0}
     try:
         _check_prompt(prompt, patient)
+        call = ClinicalCall.begin(db, patient)
         response = gateway.complete(prompt, suggestions=True)
         # Не держим блокировку карты во время сетевого вызова. Перед выдачей
         # сверяем версии и набор источников, включая удаление одной из цитат.
         db.expire_all()
         current = lock_patient(db, patient_id)
+        if not call.valid(db, current, gateway):
+            raise Conflict()
         facts, items = selected(db, current, fact_ids, body.guideline_ids)
         _check_evidence(db, current, facts, fact_ids)
-        if (
-            current.code != code
-            or current.data_class != gateway.data_class
-            or _source_ids(facts) != source_ids
-        ):
+        if _source_ids(facts) != source_ids:
             raise Conflict()
         with active_catalog(db):
             current_prompt, _ = prepare(facts, items)

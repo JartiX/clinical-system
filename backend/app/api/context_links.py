@@ -16,6 +16,7 @@ from ..facts.repository import lock_patient, text_documents
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import PRIVACY_MESSAGE, require_safe_text, sources_match
 from ..models import Document, Fragment, IngestionRun, Patient
+from .model_session import ClinicalCall
 
 router = APIRouter(prefix="/api/patients/{code}", tags=["Сверка контекста"])
 
@@ -159,14 +160,11 @@ def assist(code: str, body: Selection, db: Database):
                     "day": (row["date"] - first).days if row["date"] else None,
                 }
             )
+        call = ClinicalCall.begin(db, patient)
         raw = gateway.complete(_PROMPT + json.dumps(data, ensure_ascii=False), links=True)
         db.expire_all()
         current = lock_patient(db, patient_id)
-        if (
-            current.code != code
-            or current.data_class != gateway.data_class
-            or snapshot != _snapshot(db, current, body.fragment_ids)
-        ):
+        if not call.valid(db, current, gateway) or snapshot != _snapshot(db, current, body.fragment_ids):
             raise HTTPException(409)
         result = _links(raw, snapshot)
     except HTTPException:

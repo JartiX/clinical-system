@@ -3,13 +3,22 @@
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 
 from app import model_privacy
 from app.config import settings
 from app.model_gateway import Gateway, GatewayError
 from app.model_privacy import PRIVACY_MESSAGE, require_safe_text
-from app.models import Document, Fragment, GuidelineEdition, IngestionRun, SourceFile
+from app.models import (
+    Account,
+    Document,
+    Fragment,
+    GuidelineEdition,
+    IngestionRun,
+    LoginSession,
+    Patient,
+    SourceFile,
+)
 
 from . import test_facts_api, test_suggestions
 from .test_facts_api import BASE, upload, work
@@ -158,3 +167,63 @@ def test_changed_guideline_invalidates_response(client, proxy, session):
     response.raise_for_status()
     assert len(proxy.prompts) == 1
     assert "изменились" in response.json()["error"] and response.json()["suggestions"] == []
+
+
+@pytest.mark.parametrize("change", ["logout", "disabled", "aliases", "route"])
+def test_hypothesis_response_is_discarded_after_access_change(client, session, proxy, monkeypatch, change):
+    def replace():
+        session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        if change == "logout":
+            session.execute(delete(LoginSession))
+        elif change == "disabled":
+            session.scalar(select(Account)).active = False
+        elif change == "aliases":
+            session.scalar(select(Patient).where(Patient.code == "ClinicTest")).aliases = ["Учебное имя"]
+        else:
+            monkeypatch.setattr(settings, "model_provider", "disabled")
+        session.commit()
+
+    proxy.during_call = replace
+    response = client.post(test_suggestions.URL, json=proxy.body).raise_for_status().json()
+    assert response.get("error") and not response["suggestions"]
+    assert session.scalar(select(IngestionRun).where(IngestionRun.kind == "suggestion")).status == "failed"
+
+
+@pytest.mark.parametrize("comparison", [True, False])
+def test_logout_while_comparing_returns_no_quotes(client, session, engine, monkeypatch, comparison):
+    for day in (1, 2):
+        upload(client, f"Визит {day}. Принимаю сертралин 50 мг.", f"беседа 2025-03-0{day}.txt")
+    work(engine)
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1")
+    monkeypatch.setattr(settings, "litellm_model", "demo")
+
+    def during_request(self, prompt, **kwargs):
+        session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        session.execute(delete(LoginSession))
+        session.commit()
+        quote = "Принимаю сертралин 50 мг"
+        if comparison:
+            return json.dumps({"assessment": "unclear", "first": quote, "second": quote})
+        return json.dumps(
+            {
+                "links": [
+                    {
+                        "kind": "reference",
+                        "first": {"id": "S1", "quote": quote},
+                        "second": {"id": "S2", "quote": quote},
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(Gateway, "complete", during_request)
+    if comparison:
+        (group,) = client.get(BASE + "/facts").json()["comparisons"]
+        url = "/comparisons/assist"
+        body = {"group_id": group["id"], "left": 0, "right": 1}
+    else:
+        url = "/context-links"
+        body = {"fragment_ids": [str(key) for key in session.scalars(select(Fragment.id))]}
+    response = client.post(BASE + url, json=body).raise_for_status().json()
+    assert response.get("error") and not response.get("links") and "first" not in response
+    assert client.get(BASE + "/facts").status_code == 401
