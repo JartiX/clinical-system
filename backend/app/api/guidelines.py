@@ -13,7 +13,7 @@ from ..auth.access import Database
 from ..hypotheses.editions import basis, document, history
 from ..hypotheses.guideline_exchange import export_csv, parse_csv
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, install, parse_document
-from ..models import GuidelineDraft, GuidelineEdition
+from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 
 router = APIRouter(prefix="/api/guidelines", tags=["Клинические рекомендации"])
 
@@ -82,6 +82,9 @@ def preview(
     guideline_code: Annotated[str, Form()] = "",
     title: Annotated[str, Form()] = "",
     version: Annotated[str, Form()] = "",
+    check_revision: Annotated[str, Form(max_length=64)] = "",
+    public_pdf: Annotated[bool, Form()] = False,
+    original_pdf: Annotated[UploadFile | None, File()] = None,
 ):
     _expert(db)
     data = file.file.read(MAX_BYTES + 1)
@@ -104,7 +107,28 @@ def preview(
         raise HTTPException(422, "Проверьте код, название и редакцию документа") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return {"document": doc, **basis(db, doc.id)}
+    preview = {"document": doc, **basis(db, doc.id)}
+    if check_revision:
+        from .guideline_checks import Start, queue
+
+        if not public_pdf:
+            raise HTTPException(422, "Подтвердите отправку публичной рекомендации.")
+        if not name.lower().endswith(".pdf"):
+            if not original_pdf:
+                raise HTTPException(422, "Приложите исходную рекомендацию в PDF.")
+            data = original_pdf.file.read(MAX_BYTES + 1)
+        draft = save_draft(Draft(**preview, kind="import", original=doc), db)
+        body = Start(
+            draft_id=draft["id"],
+            draft_version=draft["version"],
+            route_revision=check_revision,
+            confirmed=True,
+        )
+        result = queue(db, body, data)
+        if result["draft_id"] != draft["id"]:
+            db.delete(_draft(db, draft["id"]))
+        return {**preview, "check": result}
+    return preview
 
 
 class Basis(BaseModel):
@@ -126,6 +150,7 @@ class Draft(Basis):
 
 class Import(Basis):
     verified: StrictBool
+    confirm_incomplete_check: StrictBool = False
     kind: Literal["edit", "import", "restore"] = "import"
     draft_id: UUID | None = None
     draft_version: int | None = Field(default=None, strict=True, ge=1)
@@ -194,7 +219,8 @@ def _draft(db: Database, draft_id: UUID, version: int | None = None) -> Guidelin
         .where(GuidelineDraft.id == draft_id, GuidelineDraft.owner_id == db.info["account"].id)
     )
     if version is not None:
-        query = query.with_for_update()
+        # После ожидания блокировки нужна свежая версия, даже если сверка уже читала черновик.
+        query = query.with_for_update().execution_options(populate_existing=True)
     row = db.scalar(query)
     if not row:
         raise HTTPException(404, "Черновик недоступен. Проверьте раздел «Мои черновики».")
@@ -276,10 +302,37 @@ def save_draft(body: Draft, db: Database):
     return _draft_view(row)
 
 
+def _lock_check_links(db):
+    # Начало сверки и удаление черновика должны видеть одну и ту же привязку.
+    # Блокировка таблицы сверок мешала фиксации результата уже взятой страницы.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('guideline_check_links'))"))
+
+
 @router.post("/drafts/{draft_id}/discard", status_code=204)
 def discard_draft(draft_id: UUID, body: Discard, db: Database):
     _expert(db)
-    db.delete(_draft(db, draft_id, body.version))
+    _lock_check_links(db)
+    check = db.scalar(select(GuidelineCheck).filter_by(draft_id=draft_id).with_for_update())
+    draft = _draft(db, draft_id, body.version)
+    if check:
+        if check.status in {"queued", "running"} or check.progress.get("inflight"):
+            raise HTTPException(409, "Приостановите сверку и дождитесь окончания текущей страницы.")
+        if check.edition_id is None:
+            db.delete(check)
+        else:
+            check.draft_id = None
+            check.updated_at = datetime.now(UTC)
+            check.progress = {
+                **check.progress,
+                "last_decision": check.updated_at.isoformat(),
+                "decisions": {
+                    key: value
+                    for key, value in check.progress.get("decisions", {}).items()
+                    if value["action"] != "apply"
+                },
+            }
+        db.flush()
+    db.delete(draft)
 
 
 @router.post("/import")
@@ -294,7 +347,9 @@ def publish(body: Import, db: Database):
     _check_basis(db, body)
     doc = _check_document(body.document)
     draft = None
+    check = None
     if body.draft_id:
+        check = db.scalar(select(GuidelineCheck).filter_by(draft_id=body.draft_id).with_for_update())
         draft = _draft(db, body.draft_id, body.draft_version)
         if (
             draft.guideline_id != doc.id
@@ -303,6 +358,18 @@ def publish(body: Import, db: Database):
             or draft.payload["source_edition"] != body.source_edition
         ):
             raise HTTPException(409, "Черновик относится к другой публикации.")
+        if check and (check.status in {"running", "queued"} or check.progress.get("inflight")):
+            raise HTTPException(409, "Дождитесь окончания сверки или приостановите её перед публикацией.")
+        if check:
+            from ..hypotheses.checks import findings, remaining
+
+            if any(not finding["decision"] for finding in findings(check)):
+                raise HTTPException(409, "Разберите оставшиеся замечания в очереди сверки перед публикацией.")
+            if remaining(check) and not body.confirm_incomplete_check:
+                raise HTTPException(
+                    409,
+                    "Остались несверенные страницы. Завершите сверку или подтвердите публикацию с пропусками.",
+                )
         if Guideline.model_validate(draft.payload["document"]) != doc:
             raise HTTPException(
                 409, "Правки отличаются от сохранённой копии. Сохраните черновик перед публикацией."
@@ -313,10 +380,15 @@ def publish(body: Import, db: Database):
         return {"count": len(doc.items), "changed": False}
     if (body.previous or "kind" in body.model_fields_set or body.reason) and len(body.reason.strip()) < 3:
         raise HTTPException(422, "Укажите причину публикации.")
-    if draft:
-        db.delete(draft)
     try:
         count = install(db, [doc], kind=body.kind, reason=body.reason.strip() or None)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return {"count": count, "changed": body.previous != basis(db, doc.id)["previous"]}
+    published = basis(db, doc.id)["previous"]
+    if draft:
+        if check:
+            from ..hypotheses.checks import finalize_publication
+
+            finalize_publication(check, doc, published)
+        db.delete(draft)
+    return {"count": count, "changed": body.previous != published}

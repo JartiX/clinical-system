@@ -346,6 +346,34 @@ class GuidelineDraft(Base):
     payload: Mapped[dict] = mapped_column(JSONB, deferred=True)
 
 
+class GuidelineCheck(Base):
+    """Сверка одного оригинала с зафиксированной версией пунктов."""
+
+    __tablename__ = "guideline_check"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("account.id"))
+    edition_id: Mapped[str | None] = mapped_column(ForeignKey("guideline_edition.id"), unique=True)
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("guideline_draft.id", ondelete="SET NULL"), unique=True)
+    published_id: Mapped[str | None] = mapped_column(ForeignKey("guideline_edition.id"))
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    pdf: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    snapshot: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    route: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    pages: Mapped[int] = mapped_column(Integer)
+    progress: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = _created_at()
+
+
+class GuidelineCall(Base):
+    """Метрики сверки без изображения и содержимого КР."""
+
+    __tablename__ = "guideline_call"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    actor: Mapped[str] = mapped_column(String(64))
+    metrics: Mapped[dict] = mapped_column(JSONB)
+
+
 class HypothesisRevision(Base):
     """Решение врача с точными ссылками на версии фактов и пункты КР."""
 

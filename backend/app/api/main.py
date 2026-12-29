@@ -37,6 +37,7 @@ from .assistant import router as assistant_router
 from .context_links import router as links_router
 from .document_rules import router as document_rules_router
 from .facts import router as facts_router
+from .guideline_checks import router as check_router
 from .guidelines import router as guideline_router
 from .hypotheses import router as hypotheses_router
 from .instruments import router as instruments_router
@@ -87,6 +88,7 @@ app.include_router(auth_router)
 app.include_router(assistant_router)
 SessionDep = Annotated[Session, Depends(get_session)]
 app.include_router(facts_router)
+app.include_router(check_router)
 app.include_router(guideline_router)
 app.include_router(hypotheses_router)
 app.include_router(instruments_router)

@@ -1,5 +1,6 @@
 """Маршрутизация, ограничения и журналирование вызовов LiteLLM Proxy."""
 
+import base64
 import json
 import math
 import re
@@ -30,9 +31,9 @@ def route_for(data_class: str) -> Route | None:
     provider = settings.model_provider
     # Персональные оригиналы остаются на этапе локального обезличивания.
     # Смена провайдера сама по себе не разрешает передавать их в модель.
-    if provider not in {"openrouter", "local"} or data_class not in ("synthetic", "deidentified"):
+    if provider not in {"openrouter", "local"} or data_class not in ("synthetic", "deidentified", "guideline"):
         return None
-    if provider == "openrouter" and data_class != "synthetic":
+    if provider == "openrouter" and data_class not in {"synthetic", "guideline"}:
         return None
     local = provider == "local"
     url, model, key = (
@@ -96,6 +97,7 @@ def _content(
     comparison: bool = False,
     links: bool = False,
     review: bool = False,
+    proofreading: bool = False,
 ) -> str:
     choice = response.json(object_pairs_hook=_unique_keys)["choices"][0]
     message = choice["message"]
@@ -107,6 +109,10 @@ def _content(
     if len(result) > 65536:
         raise ValueError()
     parsed = json.loads(result, object_pairs_hook=_unique_keys)
+    if proofreading:
+        if not isinstance(parsed, dict) or set(parsed) - {"additions"} != {"items", "suggestions", "needs_review"}:
+            raise ValueError()
+        return result
     if review:
         if (
             not isinstance(parsed, dict)
@@ -161,17 +167,22 @@ class Gateway:
         comparison: bool = False,
         links: bool = False,
         review: bool = False,
+        page_image: bytes | None = None,
+        next_image: bytes | None = None,
     ) -> str:
         # Проверяем маршрут заново у самой границы передачи. URL из документов не открываем.
         if (
             not self.route
+            or (self.data_class == "guideline") != (page_image is not None)
+            or (next_image is not None and (not page_image or not next_image))
+            or (page_image is not None and (not page_image or suggestions or comparison or links or review))
             or self.route != route_for(self.data_class)
             or len(self.calls) >= settings.model_max_calls
         ):
             raise GatewayError("blocked")
         start = monotonic()
         entry = {
-            "route": "local" if self.route.local else "synthetic",
+            "route": "local" if self.route.local else "openrouter" if page_image else "synthetic",
             "class": self.data_class,
             "at": datetime.now(UTC).isoformat(),
             "cost_usd": None,
@@ -183,6 +194,17 @@ class Gateway:
             "model": self.route.model,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if page_image:
+            payload["messages"][0]["content"] = [
+                {"type": "text", "text": prompt},
+            ]
+            for image in (page_image, next_image):
+                if image:
+                    encoded = base64.b64encode(image).decode("ascii")
+                    payload["messages"][0]["content"].append({
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/jpeg;base64," + encoded, "detail": "high"},
+                    })
         if not self.route.local and settings.synthetic_reasoning_effort:
             payload["reasoning_effort"] = settings.synthetic_reasoning_effort
         else:
@@ -209,7 +231,8 @@ class Gateway:
                 ):
                     entry["cost_usd"] = cost
                 result = _content(
-                    response, suggestions=suggestions, comparison=comparison, links=links, review=review
+                    response, suggestions=suggestions, comparison=comparison, links=links, review=review,
+                    proofreading=page_image is not None,
                 )
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code

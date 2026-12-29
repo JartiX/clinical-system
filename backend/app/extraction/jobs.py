@@ -166,9 +166,12 @@ async def worker_lifespan(_app):
     if not settings.extraction_worker:
         yield
         return
-    worker = asyncio.create_task(_worker())
+    from ..hypotheses.checks import work
+
+    workers = [asyncio.create_task(_worker()), asyncio.create_task(work())]
     try:
         yield
     finally:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)

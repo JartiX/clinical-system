@@ -205,11 +205,17 @@ def gateway(
     # Выбираем только метрики, не выдаём отчёт целиком или связь с пациентом.
     rows = db.execute(
         text("""
-        SELECT agent AS actor, item->>'at' AS at, item->>'route' AS route, item->>'class' AS class,
+        WITH calls AS (
+            SELECT agent AS actor, id, item
+            FROM ingestion_run CROSS JOIN LATERAL jsonb_array_elements(report->'model_calls') AS item
+            WHERE kind IN ('extraction', 'suggestion', 'comparison_assist', 'context_assist', 'fragment_assist', 'fact_assist')
+            UNION ALL
+            SELECT actor, id, metrics AS item FROM guideline_call
+        )
+        SELECT actor, item->>'at' AS at, item->>'route' AS route, item->>'class' AS class,
                item->>'cost_usd' AS cost_usd, item->>'model' AS model, item->>'status' AS status,
                item->'elapsed_ms' AS elapsed_ms
-        FROM ingestion_run CROSS JOIN LATERAL jsonb_array_elements(report->'model_calls') AS item
-        WHERE kind IN ('extraction', 'suggestion', 'comparison_assist', 'context_assist', 'fragment_assist', 'fact_assist')
+        FROM calls
         ORDER BY item->>'at' DESC, id LIMIT :limit OFFSET :offset
     """),
         {"limit": limit, "offset": offset},

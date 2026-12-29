@@ -27,6 +27,7 @@ def proxy(monkeypatch):
 
     def send(client, request, **kwargs):
         assert not client.trust_env and not client.follow_redirects
+        state.payload = json.loads(request.content)
         state.calls.append(str(request.url))
         if state.status is None:
             raise httpx.ReadTimeout("PRIVATE", request=request)
@@ -43,6 +44,31 @@ def proxy(monkeypatch):
 
     monkeypatch.setattr(httpx.Client, "send", send)
     return state
+
+
+def test_images_only_for_public_guideline_checks(proxy, monkeypatch):
+    monkeypatch.setattr(settings, "model_provider", "openrouter")
+    gateway = Gateway(route_for("guideline"), "guideline")
+    for kind in ("synthetic", "deidentified", "personal"):
+        with pytest.raises(GatewayError, match="blocked"):
+            Gateway(route_for(kind), kind).complete("Текст", page_image=b"image")
+    with pytest.raises(GatewayError, match="blocked"):
+        gateway.complete("Текст", next_image=b"next")
+    with pytest.raises(GatewayError, match="blocked"):
+        gateway.complete("Текст", page_image=b"first", suggestions=True)
+    assert not proxy.calls
+    proxy.content = '{"items":[],"suggestions":[],"needs_review":false,"additions":[]}'
+    assert gateway.complete("Текст", page_image=b"first", next_image=b"next") == proxy.content
+    sent = proxy.payload["messages"][0]["content"]
+    assert [part["type"] for part in sent] == ["text", "image_url", "image_url"]
+    assert sent[1]["image_url"]["url"].endswith("Zmlyc3Q=")
+    assert sent[2]["image_url"]["url"].endswith("bmV4dA==")
+    assert gateway.calls[0]["class"] == "guideline"
+    assert "Текст" not in str(gateway.calls)
+    monkeypatch.setattr(settings, "model_provider", "local")
+    with pytest.raises(GatewayError, match="blocked"):
+        gateway.complete("Текст", page_image=b"first")
+    assert len(proxy.calls) == 1
 
 
 def _document(text, data_class="synthetic", doc_type="interview_transcript"):
