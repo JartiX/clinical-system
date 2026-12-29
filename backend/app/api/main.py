@@ -29,7 +29,7 @@ from ..ingest.pipeline import (
     ingest_files,
     upload_revision,
 )
-from ..ingest.questionnaires import can_confirm, table_names
+from ..ingest.questionnaires import confirmation_issue, table_names
 from ..models import Document, Fact, Fragment, IngestionRun, Patient, VocabularyEntry
 from ..rdf.export import export_patient, validate_graph
 from .assistant import router as assistant_router
@@ -244,11 +244,11 @@ def document(doc_id: uuid.UUID, session: SessionDep, patient_code: str | None = 
 def patient_measurements(code: str, session: SessionDep) -> list[dict]:
     from ..instruments import scoring_key
 
-    def eligible(fact):
+    def eligible(fact, issue):
         instrument, _ = scoring_key(fact.value, session)
         return bool(
             instrument and instrument.loinc_total and instrument.loinc_total == fact.code
-            and fact.confirmation_status == "confirmed" and can_confirm(fact.value, session)
+            and fact.confirmation_status == "confirmed" and not issue
         )
 
     patient = _patient(session, code)
@@ -270,12 +270,15 @@ def patient_measurements(code: str, session: SessionDep) -> list[dict]:
             )
         ).all()
     )
-    return [
-        {
+    result = []
+    for f in facts:
+        issue = confirmation_issue(f.value, session)
+        result.append({
             "id": str(f.id),
             "version": f.version,
-            "can_confirm": can_confirm(f.value, session),
-            "model_eligible": eligible(f),
+            "can_confirm": issue is None,
+            "confirmation_issue": issue,
+            "model_eligible": eligible(f, issue),
             "instrument_version": f.value.get("instrument_version", 1),
             "code": f.code,
             "date": f.occurred_start.isoformat() if f.occurred_start else None,
@@ -291,9 +294,8 @@ def patient_measurements(code: str, session: SessionDep) -> list[dict]:
                 }
                 for s in f.sources
             ],
-        }
-        for f in facts
-    ]
+        })
+    return result
 
 
 class FileFingerprint(BaseModel):

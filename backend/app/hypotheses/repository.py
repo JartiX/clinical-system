@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from ..facts.repository import load_facts, lock_patient
+from ..ingest.questionnaires import can_confirm
 from ..models import (
     Fact,
     FactSource,
@@ -72,7 +73,11 @@ def verified_facts(db: Session, patient: Patient) -> list[Fact]:
 
 
 def _sources(db, patient):
-    return {str(fact.id): sorted(str(src.id) for src in fact.sources) for fact in verified_facts(db, patient)}
+    return {
+        str(fact.id): sorted(str(src.id) for src in fact.sources)
+        for fact in verified_facts(db, patient)
+        if "instrument" not in fact.value or can_confirm(fact.value, db)
+    }
 
 
 def _revisions(db, patient, hypothesis_id=None):

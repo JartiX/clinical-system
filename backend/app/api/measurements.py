@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_session
-from ..ingest.questionnaires import can_confirm
+from ..ingest.questionnaires import confirmation_issue
 from ..models import Fact, FactSource, IngestionRun, Patient
 
 router = APIRouter(prefix="/api", tags=["Опросники"])
@@ -58,8 +58,8 @@ def review(code: str, fact_id: uuid.UUID, body: Decision, db: Annotated[Session,
         raise HTTPException(409, "Это решение уже принято")
     if not body.note and (body.status == "rejected" or fact.confirmation_status != "unconfirmed"):
         raise HTTPException(422, "Укажите причину отклонения или пересмотра решения")
-    if body.status == "confirmed" and not can_confirm(fact.value, db):
-        raise HTTPException(422, "Подтвердить можно только полную сумму без замечаний по ключу на дату загрузки")
+    if body.status == "confirmed" and (issue := confirmation_issue(fact.value, db)):
+        raise HTTPException(422, issue)
 
     # После возврата отозванного файла текущая версия может быть старше последней сохранённой.
     latest = db.scalar(

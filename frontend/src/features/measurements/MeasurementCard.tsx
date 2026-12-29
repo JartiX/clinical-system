@@ -38,7 +38,7 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
           </Stack>
           <Stack gap={3} align="flex-end" style={{ flexShrink: 0 }}>
             <Text size="xs" c="dimmed">
-              Сумма баллов
+              {m.can_confirm ? "Сумма баллов" : v.total == null ? "Без суммы" : "Без сверки"}
             </Text>
             <Text fz={26} fw={650} lh={1}>
               {v.total ?? "—"}
@@ -54,6 +54,10 @@ export function MeasurementCard({ m, code, focused, onTimeline }: {
           </Anchor>
         </Group>
         {v.review_note && <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{v.review_note}</Text>}
+        {!m.can_confirm && <Text size="sm" c="orange">
+          {m.confirmation_issue ?? "Проверьте полноту ответов и ключ подсчёта."}
+          {v.total != null && " Сумма не используется для сопоставления и гипотез."}
+        </Text>}
         {v.issues.map((issue, i) => <Text key={i} size="sm" c="orange">{issue}</Text>)}
 
         {v.demo_domains && Object.keys(v.demo_domains).length > 0 && (

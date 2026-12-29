@@ -48,11 +48,6 @@ export function MeasurementReview({ m, code }: { m: Measurement; code: string })
   if (!decision)
     return (
       <Stack gap="xs">
-        {!m.can_confirm && (
-          <Text size="sm" c="dimmed">
-            Подтвердить сумму можно только для полной анкеты с ключом подсчёта и без замечаний.
-          </Text>
-        )}
         <Group gap="xs">
           {m.can_confirm && m.confirmation_status !== "confirmed" && (
             <Button size="sm" variant="light" onClick={() => setDecision("confirmed")}>

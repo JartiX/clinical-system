@@ -22,7 +22,9 @@ def load(session, content, *, patient="Scale", code="PHQ9", missing=False):
     if missing:
         answers.pop((code, 1))
     form = make_form_xlsx(content, [{"ts": 46000.0, "name": "П1", "answers": answers}], [code])
-    ingest_files(session, patient, [IncomingFile("опросник.xlsx", form)], data_class="synthetic", content=content)
+    ingest_files(
+        session, patient, [IncomingFile("опросник.xlsx", form)], data_class="synthetic", content=content
+    )
     session.commit()
 
 
@@ -106,5 +108,39 @@ def test_retracted_source_invalidates_review(client, session, content):
     retract_file(session, fact.sources[0].fragment.document.source_file_id, "Дубликат", "врач")
     session.commit()
     assert not client.get(BASE).json()
-    assert client.post(f"{BASE}/{fact.id}/review", json={"version": 1, "status": "confirmed"}).status_code == 409
+    assert (
+        client.post(f"{BASE}/{fact.id}/review", json={"version": 1, "status": "confirmed"}).status_code == 409
+    )
     assert not session.scalar(select(IngestionRun).where(IngestionRun.kind == "measurement_review"))
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("text", "Текст пункта 1"),
+        ("score", "балл пункта 1"),
+        ("answer_scale", "Шкала ответов"),
+        ("total", "сумму баллов"),
+        ("instrument_version", "Не найдена версия"),
+    ],
+)
+def test_unverifiable_results_explain_the_reason_without_changing_answers(
+    client, session, content, field, message
+):
+    load(session, content)
+    fact = session.scalar(select(Fact))
+    value = dict(fact.value)
+    if field in {"text", "score"}:
+        entry = dict(value["items"][0])
+        entry[field] = "Условная подпись" if field == "text" else 3
+        value["items"] = [entry, *value["items"][1:]]
+    else:
+        value[field] = 900
+    fact.value = value
+    session.commit()
+    (view,) = client.get(BASE).json()
+    assert not view["can_confirm"] and not view["model_eligible"]
+    assert message in view["confirmation_issue"]
+    response = client.post(f"{BASE}/{fact.id}/review", json={"version": 1, "status": "confirmed"})
+    assert response.status_code == 422 and response.json()["detail"] == view["confirmation_issue"]
+    assert client.get(BASE).json()[0]["value"] == value

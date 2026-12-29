@@ -26,35 +26,40 @@ _EXCEL_EPOCH = datetime(1899, 12, 30)
 _TS_FORMATS = ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
 
 
-def can_confirm(value: dict, db: Session | None = None) -> bool:
-    """Сверить ответы с ключом, по которому анкета была загружена."""
+def confirmation_issue(value: dict, db: Session | None = None) -> str | None:
+    """Сверить текст, ответы и сумму с ключом, действовавшим при загрузке."""
     inst, scale = scoring_key(value, db)
-    if not inst or inst.scoring != "sum" or not inst.answer_scale:
-        return False
+    if not inst:
+        return "Не найдена версия опросника, по которой получен результат. Сверьте источник и версию."
+    if inst.scoring != "sum" or not inst.answer_scale or not scale or any(score is None for _, score in scale.values()):
+        return "В этой версии нет ключа для подсчёта суммы. Ответы доступны для просмотра."
     if value.get("answer_scale") != inst.answer_scale:
-        return False
-    if not scale or any(score is None for _, score in scale.values()):
-        return False
+        return "Шкала ответов отличается от закреплённой версии. Сверьте исходную таблицу."
     if not value.get("complete") or value.get("issues") or value.get("demo_domains"):
-        return False
+        return "Проверьте полноту ответов и замечания к исходной строке."
     items = value.get("items") or []
     if not isinstance(items, list) or len(items) != inst.item_count:
-        return False
+        return "Количество пунктов не совпадает с версией опросника. Сверьте таблицу."
     if any(not isinstance(item, dict) or type(item.get("no")) is not int for item in items):
-        return False
+        return "Проверьте номера пунктов в исходной таблице."
     if {item["no"] for item in items} != set(inst.items):
-        return False
+        return "Пункты пропущены или повторяются. Сверьте номера с исходной таблицей."
     for item in items:
         title = item.get("text")
         if not isinstance(title, str) or normalize(title) != normalize(inst.items[item["no"]]):
-            return False
+            return f"Текст пункта {item['no']} отличается от этой версии опросника. Сверьте заголовки таблицы."
         answer = item.get("answer")
         key = scale.get(normalize(answer)) if isinstance(answer, str) else None
         if not key or type(item.get("score")) is not int or item["score"] != key[1]:
-            return False
+            return f"Ответ или балл пункта {item['no']} расходится с ключом. Проверьте исходную строку."
     total = value.get("total")
-    return (type(total) is int and value.get("stated_total") in (None, total)
-            and total == sum(item["score"] for item in items))
+    if type(total) is not int or value.get("stated_total") not in (None, total) or total != sum(item["score"] for item in items):
+        return "Проверьте итог в таблице и сумму баллов по пунктам."
+    return None
+
+
+def can_confirm(value: dict, db: Session | None = None) -> bool:
+    return confirmation_issue(value, db) is None
 
 
 @dataclass

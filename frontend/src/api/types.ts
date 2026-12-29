@@ -76,6 +76,7 @@ export interface Measurement {
   instrument_version?: number;
   version: number;
   can_confirm: boolean;
+  confirmation_issue?: string | null;
   model_eligible: boolean;
   code: string;
   date: string | null;
