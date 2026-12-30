@@ -30,6 +30,7 @@ import {
   authors,
   colors,
   comparisonLabels,
+  eventIntents,
   factDate,
   methods,
   needsComparison,
@@ -240,6 +241,7 @@ export function Evidence({ fact, code, showRelated = true }: { fact: Fact; code:
         <Alert color="blue" title="Уточнение модели · требуется проверка">
           {[
             fact.model_suggestion.label && `Формулировка «${fact.model_suggestion.label}»`,
+            fact.fact_type === "event" && fact.model_suggestion.intent && eventIntents[fact.model_suggestion.intent],
             fact.model_suggestion.negated === undefined
               ? null
               : fact.model_suggestion.negated ? "Модель считает, что факт отрицается" : "Модель считает, что факт утверждается",
@@ -429,6 +431,14 @@ function Correction({ fact, original, update }: { fact: Fields; original: Fields
             {field("end_date", "Дата окончания")}
           </>
         )}
+        {fact.fact_type === "event" && <Select
+          label="Характер события"
+          placeholder="Уточнить по источнику"
+          data={options(eventIntents)}
+          value={fact.intent ?? null}
+          clearable
+          onChange={value => update({ intent: value as Fields["intent"] })}
+        />}
         {["symptom", "event"].includes(fact.fact_type) && field("frequency", "Частота по источнику")}
         {fact.fact_type === "measurement" && !fact.qualitative && (
           <>

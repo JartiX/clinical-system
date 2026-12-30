@@ -14,7 +14,7 @@ from ..assistant.grouping import MAX_REVIEW_FACTS
 from ..assistant.plans import Changed, consume, issue, signature
 from ..auth.access import clinical_session_active
 from ..db import get_session
-from ..extraction.catalog import active_catalog, catalog_revision
+from ..extraction.catalog import active_catalog, relevant_revision
 from ..extraction.model import model_candidates
 from ..extraction.windows import SIZE
 from ..facts.repository import latest_facts, lock_patient
@@ -65,7 +65,8 @@ class Selection(Confirmation):
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["dismiss", "add"]
+    decision: Literal["dismiss", "add", "patient", "other", "manual", "restore"]
+    revision: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 def _patient(db, code):
@@ -117,7 +118,7 @@ def _process(db, patient, body, prepare, kind):
             raise Changed()
         if kind == "fragment_assist":
             with active_catalog(db):
-                if plan.catalog != catalog_revision():
+                if plan.catalog != relevant_revision(plan.preview()["context"]):
                     raise Changed()
                 items, rejected = model_candidates(plan.document, gateway, focus=plan.window)
         else:
@@ -140,7 +141,7 @@ def _process(db, patient, body, prepare, kind):
             raise Changed()
         if kind == "fragment_assist":
             with active_catalog(db):
-                if current_plan.catalog != catalog_revision():
+                if current_plan.catalog != relevant_revision(current_plan.preview()["context"]):
                     raise Changed()
                 result["ids"] = hints.collect(
                     db,
@@ -200,6 +201,6 @@ def pending(code: str, db: Database):
 @router.post("/assistant/hints/{hint_id}")
 def decide(code: str, hint_id: UUID, body: Decision, db: Database):
     try:
-        return hints.decide(db, _patient(db, code), hint_id, body.decision)
+        return hints.decide(db, _patient(db, code), hint_id, body.decision, body.revision)
     except Changed as exc:
         raise HTTPException(409, "Подсказка устарела или уже разобрана. Обновите список.") from exc

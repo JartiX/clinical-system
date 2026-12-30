@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session, selectinload
 
-from ..extraction.catalog import catalog_revision
+from ..extraction.catalog import relevant_revision
 from ..extraction.rules import _fold, _matches
 from ..extraction.windows import SIZE, Window
 from ..facts.repository import text_documents
@@ -30,7 +30,8 @@ class FragmentPlan:
             return True
         if "term_position" in item:
             position = item["term_position"]
-            return position < self.end and position + len(item["term_candidate"]) > self.start
+            literal = item.get("term_candidate") or item.get("term_literal")
+            return bool(literal and position < self.end and position + len(literal) > self.start)
         # Нужное утверждение может быть лишь частью общей фразы о двух признаках.
         # Для перефразировки без точного вхождения не угадываем, какие слова имелись в виду.
         assertion = item.get("_assertion_start")
@@ -86,7 +87,7 @@ def prepare(
             last -= 1
     context = doc.text[first:last]
     require_safe_text(context, patient_code=patient.code, aliases=patient.aliases)
-    revision = catalog_revision()
+    revision = relevant_revision(context)
     return FragmentPlan(
         doc,
         Window(first, first, last, (start - first, end - first)),

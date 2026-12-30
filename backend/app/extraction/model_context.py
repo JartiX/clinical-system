@@ -7,14 +7,15 @@ from datetime import date
 from ..facts.schema import Fields
 from ..morphology import analyzer
 from .dates import find_time_mentions
-from .language import language as _language
 from .language import (
+    has_dependent_person_form,
     needs_antecedent,
     reported_author,
     speaker,
     subject_of,
     third_party_reference,
 )
+from .language import language as _language
 from .rules import _DOSE_RE, _FREQUENCY, _actions, _fold, _matches
 
 _BREAK = re.compile(r"[!?;]+|(?<!\bтаб)\.(?!\d)|\n+")
@@ -246,6 +247,29 @@ def adjacent_subject(text: str, start: int, quote: str, author: str) -> dict | N
         "start": base + left + len(raw) - len(raw.lstrip()),
         "end": base + left + len(raw.rstrip()),
     }
+
+
+def stale_subject_evidence(text: str, start: int, end: int, item: dict) -> bool:
+    """Распознать устаревшую ссылку на мнимого участника в соседней фразе."""
+    prior = item.get("_subject_evidence")
+    if (
+        not prior or item.get("subject") != "unclear" or item.get("author") != "patient"
+        or item.get("fact_type") != "symptom"
+        or not 0 <= prior["start"] < prior["end"] <= start < end <= len(text)
+        or text[prior["end"] : start].strip(" .!?;\r\n\t")
+    ):
+        return False
+    quote = _fold(text[start:end])
+    preceding = _fold(text[prior["start"] : prior["end"]])
+    return bool(
+        re.match(r"^(?:также\s+)?жалобы\s+на\b", quote)
+        and subject_of(quote, "patient") == "patient"
+        and not third_party_reference(quote)
+        and has_dependent_person_form(preceding)
+        and not third_party_reference(preceding)
+        and subject_of(preceding, "patient") == "patient"
+        and not needs_antecedent(preceding, "patient")
+    )
 
 
 def supported_action(action: str, evidence: str, quote: str) -> bool:

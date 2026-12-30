@@ -51,6 +51,15 @@ def test_referral_is_not_confirmation_of_admission():
     assert event["quality_issue"] == "action"
 
 
+def test_consultation_intent_from_context():
+    (plan,) = _facts("Рекомендации:\nКонсультация эндокринолога.")
+    (mention,) = _facts("Консультация пульмонолога.")
+    (actual,) = _facts("Вчера был у терапевта.")
+    assert plan["intent"] == "prescription" and plan["quality_issue"] == "action"
+    assert mention["intent"] == "mention" and mention["review_reason"] == "meaning"
+    assert actual.get("intent") not in {"prescription", "mention"}
+
+
 def test_lab_grade_is_not_a_number():
     assert not _facts("Билирубин: 2+")
     (lab,) = _facts("Общий билирубин 2 мкмоль/л")

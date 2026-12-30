@@ -1,6 +1,6 @@
 import { Anchor, Paper, Stack, Text, Title } from "@mantine/core";
 import { useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements, usePatients } from "../../api/queries";
 import { methods, needsComparison, statuses } from "../facts/facts";
@@ -32,8 +32,6 @@ export function Assistance(props: AssistantProps) {
       origin.current = null;
     });
   };
-  const [params] = useSearchParams();
-  const focusHint = params.has("hint");
   const { data: measurements, isError: measurementsError } = useMeasurements(code);
   const onlyScales = !overview.facts.length && !!measurements?.length;
   const { data: patients } = usePatients();
@@ -49,13 +47,12 @@ export function Assistance(props: AssistantProps) {
       {review && <FactReview {...props} route={route} eligible={eligible} initial={review} close={close} />}
       <div className={styles.layout} hidden={!!review}>
         <Stack gap="md" miw={0}>
-          {focusHint && <Paper withBorder p="md"><Hints {...props} /></Paper>}
+          {!!overview.documents && <Paper withBorder p="md"><Hints {...props} /></Paper>}
           {onlyScales ? <QuestionnaireHistory code={code} data={measurements} primary /> :
             <RelatedFacts {...props} eligible={eligible} start={start} />}
         </Stack>
         <Stack gap="sm" miw={0}>
           {measurementsError && <Text size="sm" c="orange">Не удалось обновить результаты опросников.</Text>}
-          {!focusHint && !!overview.documents && <Paper withBorder p="md"><Hints {...props} /></Paper>}
           {!onlyScales && <QuestionnaireHistory code={code} data={measurements} />}
           <Guidance {...props} />
         </Stack>

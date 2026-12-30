@@ -331,7 +331,7 @@ def test_budget_does_not_mix_catalog_versions(client, engine, monkeypatch):
     monkeypatch.setattr(Gateway, "complete", respond)
     client.post(BASE + "/extract", json={"use_model": True}).raise_for_status()
     work(engine)
-    monkeypatch.setattr(pipeline, "catalog_revision", lambda: "new")
+    monkeypatch.setattr(pipeline, "relevant_revision", lambda *_: "new")
     client.post(BASE + "/extract", json={"use_model": True, "retry_only": True}).raise_for_status()
     work(engine)
     result = client.get(URL).json()
@@ -608,3 +608,16 @@ def test_invalid_long_reply_stops_on_small_parts_and_privacy_is_not_retried(monk
             assert 2<=len(calls)<=5
         else:
             assert len(calls)==1
+
+
+def test_shorter_failed_window_keeps_adjacent_context_and_moves_forward():
+    from app.extraction.windows import Window, subdivide
+
+    text = "Заголовок. " * 300
+    original = Window(0, 1150, 2320)
+    first, second = subdivide(text, original)
+    assert 0 < first.start < first.cursor == original.cursor
+    assert first.end == second.cursor and first.start < second.start < first.end
+    assert first.cursor < first.end < second.end == original.end
+    assert second.end - second.start < original.end - original.start
+    assert subdivide(text, Window(0, 0, 500)) is None

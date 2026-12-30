@@ -32,11 +32,7 @@ from .windows import SIZE, Window, subdivide, windows
 
 def _conditional_advice(text: str) -> bool:
     """Для рекомендации проверить всю фразу, даже если модель выделила только следствие."""
-    match = re.search(r"\bпри\s+", text)
-    if not match:
-        return False
-    after = text[match.end() :]
-    return conditional_event(match[0], after) or bool(re.match(r"бол(?:и|ях)\s*[-–—]\s*\w", after))
+    return any(conditional_event(match[0], text[match.end() :]) for match in re.finditer(r"\bпри\s+", text))
 
 
 def _turn_author(text: str, start: int, window: Window, blocked_spans: list) -> str | None:
@@ -153,9 +149,7 @@ def model_candidates(
 
 
 def _hit_span(text, window, hit, anchor):
-    """Использовать проверенную позицию или однозначный дословный контекст повтора."""
-    from langextract.core.data import AlignmentStatus
-
+    """Проверить дословную цитату или контекст повтора независимо от порядка ответа."""
     quote = hit.extraction_text
     if not quote or not quote.strip():
         raise ValueError()
@@ -177,16 +171,12 @@ def _hit_span(text, window, hit, anchor):
         ):
             raise ValueError()
         return first + offset, first + offset + len(quote)
-    pos = hit.char_interval
-    if (
-        not pos
-        or hit.alignment_status != AlignmentStatus.MATCH_EXACT
-        or pos.start_pos is None
-        or pos.end_pos is None
-        or text.find(quote) != text.rfind(quote)
-    ):
+    # При перестановке пунктов библиотека может не выровнять даже дословную
+    # фразу. Позицию проверяем по оригиналу, включая повторы вне текущего окна.
+    start = text.find(quote)
+    if start < window.start or start + len(quote) > window.end or start != text.rfind(quote):
         raise ValueError()
-    return window.start + pos.start_pos, window.start + pos.end_pos
+    return start, start + len(quote)
 
 
 def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans, ambiguous_spans):
@@ -261,6 +251,8 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
                 scope,
                 action_evidence,
             )
+            if fields.fact_type == "event" and fields.intent in {"prescription", "mention"}:
+                value["quality_issue"] = "action"
             same_local = any(
                 item["fact_type"] == fields.fact_type and item.get("code") == value.get("code")
                 for item in context

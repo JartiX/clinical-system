@@ -47,6 +47,10 @@
 .choice:has(input:disabled) { cursor: default; opacity: .7; }
 .choice:hover:not(:has(input:disabled)) { border-color: var(--accent); }
 .choice:has(input:checked) { border-color: var(--accent); background: var(--active); }
+.hint { min-width: 0; overflow-wrap: anywhere; }
+.hint button { max-width: 100%; }
+.hint button:has(> span) { height: auto; min-height: 34px; padding-block: 6px; }
+.hint button span { white-space: normal; line-height: 1.35; }
 .quote {
   padding: 6px 12px;
   border-left: 3px solid var(--accent);

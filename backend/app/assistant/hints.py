@@ -6,7 +6,9 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, selectinload
 
-from ..extraction.catalog import active_catalog, catalog_revision
+from ..extraction.catalog import active_catalog, term_key, terms
+from ..extraction.model_context import stale_subject_evidence
+from ..extraction.rules import _CLINICAL_TYPES, _fold
 from ..facts.repository import (
     _context,
     evidence,
@@ -32,7 +34,7 @@ def _same_concept(item: dict, fact: Fact) -> bool:
         return (
             kind == item["fact_type"]
             and code == item.get("code")
-            and (bool(code) or label.casefold() == item["label"].casefold())
+            and (bool(code) or term_key(label) == term_key(item["label"]))
         )
 
     if matches(fact.fact_type, fact.code, fact.value["label"]):
@@ -54,7 +56,7 @@ def _same_concept(item: dict, fact: Fact) -> bool:
     return any(matches(kind, code, label) for kind, code, label in previous if label)
 
 
-def related(doc: Document, item: dict, existing):
+def _matches(doc: Document, item: dict, existing):
     key = fact_key(item, doc.logical_key)
     matches = []
     fragments = {part.id for part in doc.fragments}
@@ -66,10 +68,87 @@ def related(doc: Document, item: dict, existing):
             for s in fact.sources
         ):
             if key == fact.logical_key:
-                return fact
+                return [fact]
             if _same_concept(item, fact):
                 matches.append(fact)
+    return matches
+
+
+def related(doc: Document, item: dict, existing):
+    matches = _matches(doc, item, existing)
     return matches[0] if len(matches) == 1 else None
+
+
+def _identity(kind, fact_id, payload):
+    # Версия всего словаря не входит в идентичность клинического предложения.
+    return digest(kind, fact_id, {k: v for k, v in payload.items() if k != "_catalog"})
+
+
+def catalog_state(value, catalog):
+    """Проверяем только привязку названия, кода, единицы и предлагаемого синонима."""
+    kind, code = value["fact_type"], value.get("code")
+    literal = value.get("term_candidate") or value.get("term_literal") or value["label"]
+    label = term_key(literal)
+    matches = [
+        term for term in catalog if term.fact_type == kind
+        and (term_key(term.label) == label or term.pattern.fullmatch(_fold(literal)))
+    ]
+    alias = value.get("alias_candidate")
+    linked_code = code or (alias and alias.get("code"))
+    target = next((t for t in catalog if t.fact_type == kind and t.code == linked_code), None) if linked_code else None
+    if linked_code and not target:
+        return "removed", None
+    if len(matches) > 1 or (target and matches and target not in matches):
+        return "conflict", None
+    term = matches[0] if matches else target
+    if term and kind == "measurement" and value.get("unit"):
+        unit = value["unit"]
+        if term.unit != unit and not (term.unit_pattern and term.unit_pattern.fullmatch(_fold(unit))):
+            return "unit", None
+    if code and target and term_key(target.label) != term_key(value["label"]):
+        return "renamed", target
+    if not code and matches:
+        return "recognized", term
+    if alias and target and term_key(alias["label"]) != term_key(target.label):
+        return "alias", target
+    return None, term
+
+
+def _resolve(hint, doc, catalog, previous):
+    item = hint.proposal.copy()
+    start, end = item["start"], item["end"]
+    if doc.doc_type in _CLINICAL_TYPES and stale_subject_evidence(doc.text, start, end, item):
+        item.update(subject="patient", review_reason="meaning")
+        item.pop("_subject_evidence", None)
+    state, term = catalog_state(item, catalog)
+    if state == "alias":
+        item["alias_candidate"] = {**item["alias_candidate"], "label": term.label}
+    elif state in ("recognized", "renamed"):
+        item.update(code=term.code, label=term.label, dictionary_match=True)
+        item.pop("alias_candidate", None)
+        if literal := item.pop("term_candidate", None):
+            item["term_literal"] = literal
+    elif state:
+        # Устаревший код нельзя переносить в карту даже при ручной сверке.
+        item.pop("alias_candidate", None)
+        item.update(code=None, review_reason=item.get("review_reason") or "meaning")
+    if _unclear(item):
+        if item.get("subject") != "other":
+            item["subject"] = "unclear"
+        item["review_reason"] = "subject"
+    matches = _matches(doc, item, previous)
+    if item.get("code") != hint.proposal.get("code"):
+        matches.extend(f for f in _matches(doc, hint.proposal, previous) if f not in matches)
+    prior = previous.get(fact_key(item, doc.logical_key))
+    if prior and prior.is_current and prior not in matches:
+        matches.append(prior)
+    if hint.fact_id and all(f.id != hint.fact_id for f in matches):
+        matches.extend(f for f in previous.values() if f.is_current and f.id == hint.fact_id)
+    action = None
+    if not matches and not hint.fact_id and item["fact_type"] != "diagnosis":
+        action = "patient" if _unclear(item) else "manual" if state else "add"
+    revision = digest(hint.id, doc.id, doc.version, _clinical_fields(item), action, state, sorted(str(f.id) for f in matches))
+    return item, state, matches, action, revision
 
 
 def _new_information(item: dict, fact: Fact) -> bool:
@@ -97,15 +176,37 @@ def _new_information(item: dict, fact: Fact) -> bool:
     )
 
 
-def collect(db: Session, doc: Document, items: list[dict], existing, *, focused: bool) -> list[str]:
+def collect(
+    db: Session, doc: Document, items: list[dict], existing, *, focused: bool,
+    mergeable: list[tuple[dict, bool]] | None = None,
+) -> list[str]:
     """При полном разборе сюда попадают только конфликт с решением или отдельное спорное место."""
     if not items:
         return []
     result = []
-    seen = {h.digest: h for h in db.scalars(select(AssistantHint).where(AssistantHint.document_id == doc.id))}
-    revision = catalog_revision()
+    seen = {
+        _identity(h.kind, h.fact_id, h.proposal): h
+        for h in db.scalars(select(AssistantHint).where(AssistantHint.document_id == doc.id))
+    }
+    # Решение о принадлежности относится к той же фразе и тому же утверждению.
+    # После подтверждения факта меняется его версия, но не предмет этого решения.
+    subjects = {
+        _identity("context", None, hint.proposal): hint.decision
+        for hint in seen.values() if hint.decision in {"patient", "other"}
+    }
     for item in items:
         if not evidence(doc, item):
+            continue
+        payload = _clinical_fields(item)
+        payload.update(start=item["start"], end=item["end"])
+        if context := item.get("_subject_evidence"):
+            payload["_subject_evidence"] = {"start": context["start"], "end": context["end"]}
+        subject = subjects.get(_identity("context", None, payload)) if subjects else None
+        if subject == "other":
+            continue
+        if mergeable is not None:
+            mergeable.append((item, subject == "patient"))
+        if subject == "patient":
             continue
         fact = related(doc, item, existing)
         if fact:
@@ -121,13 +222,7 @@ def collect(db: Session, doc: Document, items: list[dict], existing, *, focused:
             kind = "context"
         else:
             kind = "revision" if fact else "proposal"
-        payload = _clinical_fields(item)
-        payload.update(start=item["start"], end=item["end"])
-        if context := item.get("_subject_evidence"):
-            payload["_subject_evidence"] = {"start": context["start"], "end": context["end"]}
-        if item.get("code") or item.get("term_candidate"):
-            payload["_catalog"] = revision
-        fingerprint = digest(kind, fact.id if fact else None, payload)
+        fingerprint = _identity(kind, fact.id if fact else None, payload)
         hint = seen.get(fingerprint)
         if not hint:
             hint = AssistantHint(
@@ -145,6 +240,28 @@ def collect(db: Session, doc: Document, items: list[dict], existing, *, focused:
     return result
 
 
+def follow_versions(db: Session, replacements: dict[uuid.UUID, Fact]):
+    """Оставить нерешённое расхождение у новой версии с той же цитатой."""
+    if not replacements:
+        return
+    rows = db.execute(
+        select(AssistantHint, Document)
+        .join(Document, Document.id == AssistantHint.document_id)
+        .where(AssistantHint.fact_id.in_(replacements), AssistantHint.decision.is_(None), Document.is_current)
+        .options(selectinload(Document.fragments))
+    )
+    for hint, doc in rows:
+        current = replacements[hint.fact_id]
+        proposal = hint.proposal
+        if not _new_information(proposal, current):
+            continue
+        fragments = {part.id for part in doc.fragments}
+        if any(s.fragment_id in fragments and s.quote_start < proposal["end"] and s.quote_end > proposal["start"]
+               for s in current.sources):
+            hint.fact_id = current.id
+            hint.digest = _identity(hint.kind, current.id, proposal)
+
+
 def move_hints(db: Session, original, current, fact_ids):
     """Правка специальности не меняет текст, координаты и решения по подсказкам."""
     for hint in db.scalars(select(AssistantHint).where(AssistantHint.document_id == original)):
@@ -153,17 +270,17 @@ def move_hints(db: Session, original, current, fact_ids):
         hint.document_id = current
         if hint.fact_id:
             hint.fact_id = fact_ids[hint.fact_id]
-            hint.digest = digest(hint.kind, hint.fact_id, hint.proposal)
+            hint.digest = _identity(hint.kind, hint.fact_id, hint.proposal)
 
 
-def _query(patient: Patient):
+def _query(patient: Patient, *, restoring=False):
     return (
         select(AssistantHint, Document)
         .join(Document, Document.id == AssistantHint.document_id)
         .join(SourceFile, SourceFile.id == Document.source_file_id)
         .outerjoin(Fact, Fact.id == AssistantHint.fact_id)
         .where(
-            AssistantHint.decision.is_(None),
+            AssistantHint.decision.in_(("dismiss", "other")) if restoring else AssistantHint.decision.is_(None),
             Document.is_current,
             Document.patient_id == patient.id,
             Document.data_class == patient.data_class,
@@ -182,16 +299,6 @@ def pending_count(db: Session, patient: Patient) -> int:
     return db.scalar(_query(patient).with_only_columns(func.count(AssistantHint.id)).order_by(None))
 
 
-def _can_add(hint, doc, previous, revision):
-    value = hint.proposal
-    if hint.kind != "proposal" or hint.fact_id or _unclear(value) or value["fact_type"] == "diagnosis":
-        return False
-    if value.get("_catalog", revision) != revision or related(doc, value, previous):
-        return False
-    prior = previous.get(fact_key(value, doc.logical_key))
-    return not prior or not prior.is_current
-
-
 def pending(db: Session, patient: Patient) -> dict:
     hints = []
     rows = db.execute(_query(patient)).all()
@@ -199,9 +306,9 @@ def pending(db: Session, patient: Patient) -> dict:
         return {"pending": 0, "hints": []}
     existing = latest_facts(db, patient)
     with active_catalog(db):
-        revision = catalog_revision()
+        catalog = terms()
     for hint, doc in rows:
-        item = hint.proposal
+        item, state, matches, action, revision = _resolve(hint, doc, catalog, existing)
         sources = evidence(doc, item)
         if not sources:
             continue
@@ -220,54 +327,84 @@ def pending(db: Session, patient: Patient) -> dict:
                 "before": before,
                 "after": after,
                 "quote": doc.text[start:end],
-                "kind": hint.kind,
+                "kind": "context" if _unclear(item) else "revision" if matches else "proposal",
                 "proposal": _clinical_fields(item),
-                "fact_id": str(hint.fact_id) if hint.fact_id else None,
-                "can_add": _can_add(hint, doc, existing, revision),
-                "catalog_changed": item.get("_catalog", revision) != revision,
+                "fact_id": str(matches[0].id) if len(matches) == 1 else None,
+                "related_ids": [str(f.id) for f in matches],
+                "can_add": action == "add",
+                "action": action,
+                "revision": revision,
+                "catalog_changed": bool(state),
+                "catalog_state": state,
+                "original_label": hint.proposal["label"],
             }
         )
     return {"pending": len(hints), "hints": hints}
 
 
-def decide(db: Session, patient: Patient, hint_id: uuid.UUID, decision: str) -> dict:
+def decide(db: Session, patient: Patient, hint_id: uuid.UUID, decision: str, revision: str | None = None) -> dict:
     lock_patient(db, patient.id)
-    row = db.execute(_query(patient).where(AssistantHint.id == hint_id)).one_or_none()
+    restoring = decision == "restore"
+    row = db.execute(_query(patient, restoring=restoring).where(AssistantHint.id == hint_id)).one_or_none()
     if not row:
         raise Changed()
     hint, doc = row
-    hint.decision = decision
-    hint.reviewer = db.info["actor"]
-    hint.reviewed_at = datetime.now(UTC)
+    if restoring and hint.reviewer != db.info["actor"]:
+        raise Changed()
+    if not restoring and (decision != "dismiss" or revision is not None):
+        previous = latest_facts(db, patient)
+        with active_catalog(db):
+            item, state, matches, action, current = _resolve(hint, doc, terms(), previous)
+        if (revision is not None and revision != current) or (decision != "add" and not revision):
+            raise Changed()
+        if decision == "other":
+            if not _unclear(item):
+                raise Changed()
+        elif decision != "dismiss" and (decision != action or matches or (state and not revision)):
+            raise Changed()
+    hint.decision = None if restoring else decision
+    hint.reviewer = None if restoring else db.info["actor"]
+    now = datetime.now(UTC)
+    hint.reviewed_at = None if restoring else now
     run = IngestionRun(
         patient_id=patient.id,
         kind="hint_review",
-        agent=hint.reviewer,
+        agent=db.info["actor"],
         status="done",
-        finished_at=hint.reviewed_at,
+        finished_at=now,
         report={"decision": decision},
     )
     db.add(run)
     db.flush()
-    if decision == "dismiss":
+    if decision in {"dismiss", "other", "restore"}:
         return {"fact_id": None}
-    previous = latest_facts(db, patient)
-    with active_catalog(db):
-        if not _can_add(hint, doc, previous, catalog_revision()):
-            raise Changed()
-    item = hint.proposal
     sources = evidence(doc, item)
+    if prior := item.get("_subject_evidence"):
+        sources.extend(evidence(doc, prior))
     if not sources:
         raise Changed()
     value = _clinical_fields(item)
     value.update(
         source_method="model",
         review_reason="meaning",
+        subject="patient",
         requested_review=True,
         known_at=doc.doc_date.isoformat() if doc.doc_date else None,
     )
     value.setdefault("negated", False)
+    if decision == "patient":
+        value["subject_position"] = item["start"]
+        value["review_reason"] = "subject"
+        value["model_subject"] = item.get("subject", "unclear")
+        value.pop("alias_candidate", None)
+    if state in ("removed", "conflict", "unit"):
+        value["quality_issue"] = "meaning"
+        if state in ("removed", "conflict") and (literal := value.pop("term_candidate", None)):
+            # Утраченную привязку нельзя восстановить по одному совпадению названия.
+            value["term_literal"] = literal
     key = fact_key(value, doc.logical_key)
+    if previous.get(key) and previous[key].is_current:
+        raise Changed()
     fact = save_version(db, run, key, patient.data_class, value, sources, previous.get(key))
     db.flush()
     return {"fact_id": str(fact.id)}

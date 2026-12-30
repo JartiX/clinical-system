@@ -170,6 +170,24 @@ def terms() -> list[Term]:
     return catalog if catalog is not None else base_terms()
 
 
+def relevant_revision(text: str, codes=()) -> str:
+    """Учитывать только совпадения в источнике и уже предложенные коды.
+
+    Новые синонимы, которых нет в тексте, не меняют смысл завершённой части.
+    """
+    folded = text.lower().replace("ё", "е")
+    keys = set(codes)
+    entries = []
+    for term in terms():
+        spans = [(m.start(), m.end()) for m in term.pattern.finditer(folded)]
+        if spans or (term.fact_type, term.code) in keys:
+            entries.append((
+                term.fact_type, term.code or "", term.label, term.unit or "",
+                term.unit_pattern.pattern if term.unit_pattern else "", term.calculation or "", spans,
+            ))
+    return hashlib.sha256(json.dumps(sorted(entries), ensure_ascii=False).encode()).hexdigest()
+
+
 @contextmanager
 def active_catalog(session: Session) -> Iterator[None]:
     """Зафиксировать каталог для одной операции извлечения или сверки."""

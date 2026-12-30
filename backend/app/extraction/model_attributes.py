@@ -8,7 +8,7 @@ from ..morphology import analyzer
 from .catalog import Term, terms
 from .dates import find_time_mentions
 from .language import language as _language
-from .language import speaker
+from .language import speaker, temporal_boundary
 from .model_context import Assertion, has_negation, quoted_frequency, supported_action
 from .rules import (
     _DOSE_RE,
@@ -119,7 +119,10 @@ def _literal_term(
         )
         if not amount or float(amount[1].replace(",", ".")) != fields.amount:
             raise ValueError()
-    if fields.fact_type == "event" and fields.intent is not None:
+    if (
+        fields.fact_type == "event" and fields.intent not in {None, "mention"}
+        and (fields.intent != "prescription" or not any(a.intent == "prescription" for a in _actions(text)))
+    ):
         raise ValueError()
     return Match(Term(fields.fact_type, None, literal, unit_pattern=unit), pos.start(), pos.end())
 
@@ -359,7 +362,7 @@ def validate_attributes(
         if assertion and len(list(_DOSE_RE.finditer(text))) != 1:
             raise ValueError()
         fields.dose = dosage["dose"]
-        details.update({key: dosage[key] for key in ("dose", "dose_text", "prior_dose") if key in dosage})
+        details.update({key: dosage[key] for key in ("dose", "dose_text", "prior_dose", "strength") if key in dosage})
     if kind == "measurement" and not literal:
         fields.code = code
         _check_measurement(fields, terms, text, dates)
@@ -437,6 +440,11 @@ def validate_attributes(
     result.update(code=code, label=label, precision=precision)
     if fields.date:
         if len(dates) != 1 or dates[0].value != fields.date or dates[0].precision != precision:
+            raise ValueError()
+        if not assertion and any(
+            temporal_boundary(text, term.start) > dates[0].start
+            for term in terms if term is literal or (term.term.fact_type == kind and term.term.code == code)
+        ):
             raise ValueError()
         result["date_origin"] = "text"
         if dates[0].approximate:

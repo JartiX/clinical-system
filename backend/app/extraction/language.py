@@ -98,6 +98,27 @@ def reported_author(text: str, fallback: str | None = None) -> str | None:
     return fallback
 
 
+def _dependent_noun(text: str, word: re.Match) -> bool:
+    """Отличать объект переживаний и зависимое существительное от действующего лица."""
+    before = text[: word.start()]
+    forms = analyzer().parse(word[0])
+    # В «переживает за брата» форма винительного совпадает с родительным.
+    if re.search(r"(?<!-)\bза\s+$", before) and any(p.tag.case == "accs" for p in forms):
+        return True
+    # «Отёки лица», «отёки рук и лица»: у второго существительного
+    # есть неодушевлённый разбор в родительном падеже. «У третьего лица»
+    # и «доверенные лица» сохраняют исходную проверку человека.
+    if not any(p.tag.animacy == "inan" and p.tag.case == "gent" for p in forms):
+        return False
+    head = re.search(r"\b([а-я]+)\s+(?:и\s+)?$", before)
+    if not head or _OWNER.search(before):
+        return False
+    return any(
+        p.tag.POS == "NOUN" and p.tag.animacy == "inan"
+        for p in analyzer().parse(head[1])
+    )
+
+
 def subject_of(clause: str, author: str, *, study: bool = False) -> str:
     """Отличать владельца данных от источника сообщения и исполнителя назначения."""
     rules = language()
@@ -117,7 +138,7 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
             text[max(0, word.start() - 100) : word.start()],
             text[word.end() : word.end() + 60].lstrip(),
         )
-        if _modifies_noun(word[0], after):
+        if _modifies_noun(word[0], after) or _dependent_noun(text, word):
             continue
         owner = "gent" in cases and (study or _OWNER.search(before))
         recipient = "datv" in cases and treatment
@@ -127,7 +148,8 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
         # У врача и у пациента разные роли в «врач назначил» и «у врача выявлено».
         is_staff = _staff(word[0])
         if is_staff and re.search(
-            r"\b(?:консультаци\w*|осмотр\w*|прием\w*|обследовани\w*|экг\s+у)\s+(?:у\s+)?$", before
+            r"\b(?:(?:консультаци\w*|осмотр\w*|прием\w*|обследовани\w*|экг)\s+(?:у\s+)?"
+            r"|(?:был[аи]?|обратил(?:ся|ась))\s+[ку]\s+)$", before
         ):
             continue
         if owner or recipient or (actor and not is_staff):
@@ -174,19 +196,27 @@ def boundaries(text: str):
 
 def conditional_event(before: str, after: str) -> bool:
     """В «при … носить» событие — условие рекомендации, в «при … носил» — часть анамнеза."""
-    if not re.search(r"\bпри\s+$", before):
+    if not re.search(r"\bпри\s+(?:\w+\s+){0,3}$", before):
         return False
     for word in _WORD.finditer(after):
         form = analyzer().parse(word[0])[0].tag
         if form.POS in {"INFN", "VERB"}:
             return form.POS == "INFN" or form.mood == "impr"
-    return False
+    return bool(re.match(r"\s*(?:\w+\s+){0,4}[-–—]\s*\w", after))
+
+
+def has_dependent_person_form(text: str) -> bool:
+    """Есть ли форма, которую раньше ошибочно принимали за упоминание другого лица."""
+    return any(person_cases(word[0]) and _dependent_noun(text, word) for word in _WORD.finditer(text))
 
 
 def third_party_reference(text: str) -> bool:
     """Соседняя фраза о человеке требует сверки отсылки, даже без известной роли."""
+    reported = _REPORT.search(text)
     return any(
         person_cases(word[0])
+        and not (reported and word.span() == reported.span(1))
+        and not _dependent_noun(text, word)
         and not _staff(word[0])
         and not _modifies_noun(word[0], text[word.end() : word.end() + 60].lstrip())
         for word in _WORD.finditer(text)
@@ -194,11 +224,46 @@ def third_party_reference(text: str) -> bool:
 
 
 def needs_antecedent(text: str, author: str, previous_person: bool = False) -> bool:
-    """В расшифровке пациент может продолжить рассказ о третьем лице без его имени."""
+    """Без явной смены лица автор может продолжить рассказ о другом человеке."""
     if (
-        author != "patient"
+        author not in {"patient", "clinician", "informant"}
         or language()["first_person"].search(text)
         or language()["new_subject"].match(text)
     ):
         return False
-    return previous_person or bool(re.match(r"^(?:он[аи]?|у (?:него|нее|них)|ему|ей|им)\b", text))
+    return previous_person or bool(
+        author == "patient" and re.match(r"^(?:он[аи]?|у (?:него|нее|них)|ему|ей|им)\b", text)
+    )
+
+
+def temporal_boundary(text: str, position: int) -> int:
+    """Вернуть начало части с самостоятельным временем относительно другого события."""
+    return max(
+        (m.end() for m in re.finditer(r",\s*(?:после|до)\s+котор\w+\b", text[:position])),
+        default=0,
+    )
+
+
+@lru_cache(maxsize=4096)
+def _main_form(word: str):
+    return analyzer().parse(word)[0].tag
+
+
+def has_predicate(text: str) -> bool:
+    """Новое сказуемое ограничивает область предшествующего отрицания."""
+    return any(_main_form(word[0]).POS in {"VERB", "PRTS"} for word in _WORD.finditer(text))
+
+
+def intervening_adverbial(text: str) -> bool:
+    """Пропустить краткое обстоятельство вроде «при осмотре» или «на момент беседы»."""
+    if not re.fullmatch(r"(?:[а-я]+\s+){1,5}", text):
+        return False
+    words = [_main_form(word) for word in text.split()]
+    if all(word.POS == "ADVB" for word in words):
+        return True
+    if words[0].POS != "PREP" or words[-1].POS != "NOUN":
+        return False
+    return all(
+        word.POS in {"NOUN", "ADJF"} and word.animacy != "anim" and word.case != "nomn"
+        for word in words[1:]
+    )

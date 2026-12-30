@@ -389,18 +389,16 @@ def test_hint_addition_is_atomic_and_requires_current_dictionary(
     upload(client, TEXT, code="Another")
     assert client.post(path.replace("ClinicTest", "Another"), json=body).status_code == 409
     if catalog_changed:
+        # Переименование другого понятия не влияет на эту цитату.
         _edit_catalog(session)
-        assert client.post(path, json=body).status_code == 409
         (hint,) = client.get(HINTS).json()["hints"]
-        assert hint["catalog_changed"] and not hint["can_add"]
+        assert not hint["catalog_changed"] and hint["can_add"]
         assert session.scalar(select(Fact)) is None
-        client.post(path, json={"decision": "dismiss"}).raise_for_status()
-    else:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [pool.submit(client.post, path, json=body) for _ in range(2)]
-            assert sorted(job.result(timeout=12).status_code for job in jobs) == [200, 409]
-        fact = session.scalars(select(Fact)).one()
-        assert fact.confirmation_status == "unconfirmed" and fact.value["review_reason"] == "meaning"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(client.post, path, json=body) for _ in range(2)]
+        assert sorted(job.result(timeout=12).status_code for job in jobs) == [200, 409]
+    fact = session.scalars(select(Fact)).one()
+    assert fact.confirmation_status == "unconfirmed" and fact.value["review_reason"] == "meaning"
     assert client.post(path, json=body).status_code == 409
     assert client.get(HINTS).json()["pending"] == 0
     assert len(list(session.scalars(select(IngestionRun).where(IngestionRun.kind == "hint_review")))) == 1

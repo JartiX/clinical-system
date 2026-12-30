@@ -33,8 +33,9 @@ export const actions: Record<string, string> = {
   not_taking: "Не принимает",
 };
 export const methods = { rules: "Правила", model: "Модель", manual: "Вручную" };
+export const eventIntents = { prescription: "План или направление", actual: "Событие состоялось", mention: "Только упоминание" };
 export const qualityIssues = {
-  not_repeated: ["Не найдено повторно", "При повторном разборе это предложение не повторилось. Сравните с цитатой, прежде чем принять или отклонить его."],
+  not_repeated: ["Сверить повторно", "При новом разборе факт или часть его цитат не нашлись. Прежняя запись сохранена. Проверьте её по источнику."],
   condition: ["Условие", "В тексте может быть условие рекомендации. Проверьте, описано ли само событие."],
   action: ["План или действие?", "Уточните, что описано в источнике. Направление или назначение само по себе не подтверждает выполнение."],
   denial: ["Область отрицания", "Проверьте, что именно отрицается и в какой период. Ограничение или временное улучшение меняет смысл."],
@@ -57,6 +58,7 @@ export interface Fields {
   date: string | null;
   author: string;
   dose?: string | null;
+  strength?: string | null;
   action?: string | null;
   amount?: number | null;
   unit?: string | null;
@@ -253,13 +255,15 @@ export function periodLabel(p: Period, byId: Map<string, Fact>) {
 export function summary(f: Fact) {
   return [
     ["diagnosis", "medication"].includes(f.fact_type) && f.code,
-    f.intent === "prescription" && f.action !== "prescribed" && "Назначение",
+      f.fact_type === "event" && f.intent && eventIntents[f.intent],
+      f.fact_type === "medication" && f.intent === "prescription" && f.action !== "prescribed" && "Назначение",
     f.fact_type === "medication" &&
       f.intent === "actual" &&
       !["taking", "not_taking"].includes(f.action ?? "") &&
       "Фактический приём",
     f.action && actions[f.action],
     f.dose,
+      f.strength && f.strength !== f.dose && `Дозировка препарата — ${f.strength}`,
     f.frequency,
     f.duration_days && plural(f.duration_days, "день", "дня", "дней"),
     f.missing

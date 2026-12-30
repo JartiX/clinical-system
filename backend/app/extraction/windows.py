@@ -46,7 +46,7 @@ def windows(text: str, cursor: int = 0):
 def subdivide(text: str, window: Window) -> tuple[Window, Window] | None:
     """При обрыве ответа сократить только неразобранную часть, оставив контекст на стыке."""
     size = window.end - window.cursor
-    if window.selection or size < 1400:
+    if window.selection or size < 640:
         return None
     middle = window.cursor + size // 2
     pivot = _edge(text, middle - size // 10, middle + size // 10, last=True)
@@ -54,4 +54,9 @@ def subdivide(text: str, window: Window) -> tuple[Window, Window] | None:
         return None
     overlap = min(OVERLAP, size // 5)
     start = _edge(text, max(window.start, pivot - overlap - 120), pivot - overlap, last=False)
-    return Window(window.start, window.cursor, pivot), Window(start, pivot, window.end)
+    # При повторном делении большого окна уже обработанный контекст может
+    # превышать объём нового текста. Сохраняем ближайшие фразы с обеих сторон.
+    left = max(window.start, _edge(
+        text, max(0, window.cursor - overlap - 120), max(0, window.cursor - overlap), last=False
+    ))
+    return Window(left, window.cursor, pivot), Window(start, pivot, window.end)

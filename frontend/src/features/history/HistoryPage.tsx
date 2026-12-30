@@ -20,6 +20,7 @@ const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   fragment_assist: { label: "разбор фрагмента", color: "blue" },
   fact_assist: { label: "сопоставление фактов", color: "blue" },
   hint_review: { label: "проверка подсказки", color: "teal" },
+  extraction_review: { label: "сверка извлечения", color: "blue" },
   comparison_assist: { label: "анализ контекста", color: "blue" },
   manual_edit: { label: "правка", color: "grape" },
   retract: { label: "отзыв файла", color: "orange" },
@@ -41,7 +42,11 @@ function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
       return a.status === "failed" ? "Не удалось завершить разбор" :
         (a.kind === "fragment_assist" ? "Подсказок" : "Вопросов для сверки") + " · " + a.report?.count;
     case "hint_review":
-      return a.report?.decision === "add" ? "Факт направлен на проверку" : "Подсказка снята";
+      return a.report?.decision === "restore" ? "Подсказка возвращена" :
+        a.report?.decision === "dismiss" ? "Подсказка снята" :
+        a.report?.decision === "other" ? "Сведения о другом человеке" : "Факт направлен на проверку";
+    case "extraction_review":
+      return "Предложения сверены с источниками. Решения врача сохранены.";
     case "comparison_review":
       return (comparisonLabels[a.report?.decision as ComparisonDecision] ?? "Сверено") + " · записей " + a.report?.count;
     case "context_assist":
@@ -111,8 +116,8 @@ export function HistoryPage() {
         {rows.map((a) => (
           <Card key={a.id} withBorder padding="sm">
             <Group justify="space-between" gap="xs" mb={4}>
-              <Badge variant="light" color={KINDS[a.kind].color}>
-                {KINDS[a.kind].label}
+              <Badge variant="light" color={KINDS[a.kind]?.color ?? "gray"}>
+                {KINDS[a.kind]?.label ?? "изменение карты"}
               </Badge>
               <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
                 {formatDateTime(a.started_at)} · {a.kind === "fact_review" ? a.agent : AGENTS[a.agent] ?? a.agent}
@@ -143,8 +148,8 @@ export function HistoryPage() {
               <Table.Tr key={a.id}>
                 <Table.Td style={{ whiteSpace: "nowrap" }}>{formatDateTime(a.started_at)}</Table.Td>
                 <Table.Td>
-                  <Badge variant="light" color={KINDS[a.kind].color}>
-                    {KINDS[a.kind].label}
+                  <Badge variant="light" color={KINDS[a.kind]?.color ?? "gray"}>
+                    {KINDS[a.kind]?.label ?? "изменение карты"}
                   </Badge>
                 </Table.Td>
                 <Table.Td><Text size="sm" maw={180} style={{ overflowWrap: "break-word" }}>

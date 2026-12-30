@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.extraction.pipeline import extract_patient, refresh
+from app.facts.courses import summarize
 from app.facts.repository import as_dict, load_facts, review_fact
 from app.facts.schema import Review
 from app.files import delete_file, restore_file, retract_file
@@ -16,6 +17,8 @@ def test_base_dictionary_keeps_a_previous_term_at_the_same_position(session, con
     from app.extraction.rules import extract
 
     text = "Беспокоит сонливость."
+    # Загрузка уже запускает правила. В исходном словаре термина ещё нет.
+    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [])
     run = ingest_files(
         session, "TEST-T", [IncomingFile("запись.txt", text.encode())], data_class="synthetic", content=content
     )
@@ -25,11 +28,12 @@ def test_base_dictionary_keeps_a_previous_term_at_the_same_position(session, con
         "fact_type": "symptom", "author": "clinician", "precision": "unknown", "start": 0, "end": len(text),
         "source_method": "model", "review_reason": "meaning", "subject": "patient",
     }
-    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [])
+    assert not load_facts(session, patient.id)
     monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
     monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([original], 0))
     extract_patient(session, patient, use_model=True)
     (prior,) = load_facts(session, patient.id)
+    assert prior.value["term_candidate"] == "сонливость"
     if decision:
         prior = review_fact(session, prior.id, Review(status=decision, reviewer="Врач", verified_context=True))
     monkeypatch.setattr("app.extraction.pipeline.extract", extract)
@@ -142,10 +146,123 @@ def test_restore_shared_model_evidence_then_delete(session, shared_fact, removed
     assert set(session.scalars(select(FactSource.quote))) == {f"Синтетическое событие {kept}."}
 
 
-def test_restore_does_not_revive_retired_proposals(session, shared_fact, monkeypatch):
+def test_missing_shared_model_fact_keeps_only_active_sources(session, shared_fact, monkeypatch):
     fact, a, _ = shared_fact
     monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([], 0))
     extract_patient(session, session.get(Patient, fact.patient_id), use_model=True)
+    (missing,) = load_facts(session, fact.patient_id)
+    assert missing.supersedes_id == fact.id and len(missing.sources) == 2
+    assert missing.value["quality_issue"] == "not_repeated" and missing.value["review_reason"] == "meaning"
+    retract_file(session, a.id, "Проверка", "А")
+    (remaining,) = load_facts(session, fact.patient_id)
+    assert [s.quote for s in remaining.sources] == ["Синтетическое событие B."]
+    restore_file(session, a.id, "А")
+    (restored,) = load_facts(session, fact.patient_id)
+    assert len(restored.sources) == 2 and restored.value["quality_issue"] == "not_repeated"
+
+
+def test_repeat_preserves_missing_quote_and_original_doubt(session, shared_fact, monkeypatch):
+    fact, _, _ = shared_fact
+    patient = session.get(Patient, fact.patient_id)
+    full = True
+    issue = True
+
+    def proposals(doc, *_):
+        if not full and doc.text.endswith("B."):
+            return [], 0
+        item = {**fact.value, "start": 0, "end": len(doc.text) - 1, "review_reason": "meaning"}
+        if issue:
+            item["quality_issue"] = "date"
+        return [item], 0
+
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", proposals)
+
+    def repeat(**options):
+        extract_patient(session, patient, **options)
+        (current,) = load_facts(session, fact.patient_id)
+        assert len(current.sources) == 2
+        assert current.logical_key == fact.logical_key
+        return current
+
+    original = repeat(use_model=True)
+    assert original.value["quality_issue"] == "date"
+    full = issue = False
+    missing = repeat(use_model=True)
+    assert missing.value["quality_issue"] == "not_repeated" and missing.value["review_reason"] == "meaning"
+    assert repeat().id == repeat(use_model=True).id == missing.id
+    full = True
+    returned = repeat(use_model=True)
+    assert returned.value["quality_issue"] == "date"
+    assert repeat(use_model=True).id == returned.id
+
+
+def test_repeated_dose_and_document_date_keep_history_and_separate_denials(session, content, monkeypatch):
+    text = "Синтетическое упоминание препарата 50 мг."
+    run = ingest_files(
+        session, "TEST-P", [IncomingFile("консультация 2025-03-10.txt", text.encode())],
+        data_class="synthetic", content=content,
+    )
+    patient = session.get(Patient, run.patient_id)
+    proposal = {
+        "label": "Препарат", "code": "demo", "fact_type": "medication", "author": "clinician",
+        "precision": "unknown", "start": 0, "end": len(text), "source_method": "model",
+        "action": "taking", "intent": "actual",
+    }
+    results = [proposal]
+    monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: (results, 0))
+
+    def repeat():
+        extract_patient(session, patient, use_model=True)
+        return load_facts(session, patient.id)
+
+    (first,) = repeat()
+    proposal.update(start=text.index("препарата"), date="2025-03-10", precision="day", label="Тестовый препарат")
+    (dated,) = repeat()
+    assert dated.supersedes_id == first.id and dated.value["date"] == "2025-03-10"
+    proposal.update(dose="50 мг")
+    (dosed,) = repeat()
+    assert dosed.supersedes_id == dated.id and dosed.value["dose"] == "50 мг"
+    assert [f.id for f in load_facts(session, patient.id, key=first.logical_key)] == [dosed.id, dated.id, first.id]
+    assert repeat()[0].id == dosed.id
+    results.extend([
+        {**proposal, "negated": True, "action": "not_taking"},
+        {**proposal, "date": "2025-03-09"},
+    ])
+    assert {(f.value["date"], f.negated) for f in repeat()} == {
+        ("2025-03-10", False), ("2025-03-10", True), ("2025-03-09", False)
+    }
+    assert len(repeat()) == 3
+
+
+def test_missing_rules_require_review_and_never_retain_calculations(session, content, monkeypatch):
+    text = "Принимает сертралин 50 мг. Рост 160 см. Вес 80 кг."
+    run = ingest_files(
+        session, "TEST-C", [IncomingFile("консультация 2025-03-10.txt", text.encode())],
+        data_class="synthetic", content=content,
+    )
+    patient = session.get(Patient, run.patient_id)
+    original = load_facts(session, patient.id)
+    assert any(f.value.get("derived") for f in original)
+    assert summarize([as_dict(f) for f in original])["courses"]
+    monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
+    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [])
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([], 0))
+    extract_patient(session, patient, use_model=True)
+    missing = load_facts(session, patient.id)
+    assert {f.supersedes_id for f in missing} == {f.id for f in original if not f.value.get("derived")}
+    assert all(f.value["quality_issue"] == "not_repeated" and f.value["review_reason"] for f in missing)
+    assert not summarize([as_dict(f) for f in missing])["courses"]
+    drug = next(f for f in missing if f.fact_type == "medication")
+    with pytest.raises(ValueError, match="Подтвердите смысл"):
+        review_fact(session, drug.id, Review(status="confirmed", reviewer="Врач"))
+
+
+def test_restore_does_not_revive_retired_proposals(session, shared_fact):
+    fact, a, _ = shared_fact
+    # Историческая запись, снятая с показа до отзыва файла.
+    fact.is_current = False
+    session.flush()
     assert not load_facts(session, fact.patient_id)
     retract_file(session, a.id, "Проверка", "А")
     restore_file(session, a.id, "А")

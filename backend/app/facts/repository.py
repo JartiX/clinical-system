@@ -93,6 +93,13 @@ def source_key(src: FactSource):
     return src.fragment_id, src.quote_start, src.quote_end
 
 
+def nested_quotes(a: FactSource, b: FactSource) -> bool:
+    return a.fragment_id == b.fragment_id and (
+        a.quote_start <= b.quote_start and b.quote_end <= a.quote_end
+        or b.quote_start <= a.quote_start and a.quote_end <= b.quote_end
+    )
+
+
 def evidence(doc: Document, item: dict) -> list[FactSource]:
     result = {}
     for span in item.get("evidence") or [item]:
@@ -177,6 +184,8 @@ def check_transition(fact: Fact, status: str) -> None:
 
 
 def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
+    from ..assistant.hints import catalog_state, follow_versions
+
     owner = session.scalar(select(Fact.patient_id).where(Fact.id == fact_id))
     if owner is None:
         raise LookupError("Факт не найден")
@@ -194,16 +203,17 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
         value.pop("review_reason")
         value["subject"] = "patient"
     if decision.changes or value.get("term_candidate") and decision.status != "rejected":
-        from ..extraction.catalog import active_catalog
-        from ..extraction.rules import normalize_candidate
+        from ..extraction.catalog import active_catalog, terms
 
         with active_catalog(session):
             if decision.changes:
                 value = corrected_value(value, decision.changes)
-            if value.get("term_candidate") and not value.get("code"):
-                code, label = normalize_candidate(value["fact_type"], value["label"])
-                if code:
-                    value.update(code=code, label=label, dictionary_match=True)
+            if (value.get("term_candidate") and not value.get("code")
+                    and not {"label", "fact_type"}.intersection(decision.changes)):
+                # При подтверждении действуют те же ограничения на код и единицу, что в подсказке.
+                state, term = catalog_state(value, terms())
+                if state == "recognized":
+                    value.update(code=term.code, label=term.label, dictionary_match=True)
     value.pop("model_suggestion", None)
     if {"fact_type", "label"}.intersection(decision.changes):
         # Синоним из старого извлечения мог относиться к другому понятию.
@@ -212,6 +222,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
         value.pop("alias_candidate", None)
     value.pop("model_subject", None)
     value.pop("quality_issue", None)
+    value.pop("previous_quality_issue", None)
     value.pop("negation_scope", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
@@ -227,6 +238,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
     new = save_version(
         session, run, fact.logical_key, fact.data_class, value, fact.sources, fact, status=decision.status
     )
+    follow_versions(session, {fact.id: new})
     run.report = {
         "status": decision.status,
         "fact_id": str(new.id),
@@ -380,44 +392,75 @@ def reconcile(
     keep_failed,
     restored,
 ):
-    # При перезапуске правил оставляем найденное моделью, пока актуален его источник.
-    active = {fr.id for doc in docs for fr in doc.fragments}
+    active = {fr.id: doc.logical_key for doc in docs for fr in doc.fragments}
+    separated = set()
+    reclassified = set()
+    for key, value in values.items():
+        if value.get("source_method") == "rules" and value.get("code") and not value.get("derived"):
+            for src in evidence_map[key].values():
+                reclassified.add((value["fact_type"], value["code"], value["author"], source_key(src)))
+        if "subject_position" in value:
+            base = dict(value)
+            base.pop("subject_position")
+            for src in evidence_map[key].values():
+                separated.add((fact_key(base, active[src.fragment_id]), source_key(src)))
 
     def retain_sources(fact, allowed):
-        retain = fact.confirmation_status != "unconfirmed" and not fact.value.get("derived")
-        protected = fact.value.get("term_candidate") or fact.value.get("requested_review") or (
-            fact.value.get("source_method") == "model" and fact.value.get("quality_issue")
+        key = fact.logical_key
+        sources = evidence_map[key]
+        checked = fact.confirmation_status != "unconfirmed"
+        complete = fact.is_current and all(
+            s.fragment_id in allowed and s.fragment_id not in keep_failed and s.fragment_id not in keep_model
+            for s in fact.sources
         )
-        # Отсутствие при полной повторной обработке не заменяет решение врача.
-        # При недоступной модели, частичном ответе и локальном пересчёте сравнения нет.
-        missed = (
-            fact.confirmation_status == "unconfirmed"
-            and fact.is_current
-            and fact.logical_key not in values
-            and fact.value.get("source_method") == "model"
-            and protected
-            and fact.sources
-            and all(s.fragment_id in allowed and s.fragment_id not in keep_failed
-                    and s.fragment_id not in keep_model for s in fact.sources)
-        )
-        if fact.value.get("term_candidate") and fact.logical_key in values and not retain:
-            return
-        if protected:
-            # При повторном извлечении отсутствие предложения не заменяет решение врача.
-            retain = True
+        missing = False
         for src in fact.sources:
-            if src.fragment_id in allowed and (
-                src.fragment_id in keep_failed
-                or retain
-                or (fact.value["source_method"] == "model" and src.fragment_id in keep_model)
+            if src.fragment_id not in allowed:
+                continue
+            # Производные значения действительны только при повторном расчёте по их основаниям.
+            if fact.value.get("derived") and src.fragment_id not in keep_failed:
+                continue
+            if not checked and (key, source_key(src)) in separated:
+                continue
+            # Вчера несколько упоминаний могли входить в один факт. Если правила
+            # теперь разделяют их, оставляем каждую цитату у своего утверждения.
+            if (
+                not checked and len(fact.sources) > 1 and fact.value.get("source_method") == "rules"
+                and (fact.fact_type, fact.code, fact.value["author"], source_key(src)) in reclassified
+                and not any(nested_quotes(src, other) for other in sources.values())
             ):
-                evidence_map[fact.logical_key][source_key(src)] = src
-                value = fact.value
-                if missed:
-                    value = {"quality_issue": "not_repeated", "review_reason": "meaning", **value}
-                values.setdefault(fact.logical_key, value)
+                continue
+            values.setdefault(key, fact.value)
+            matches = [k for k, other in sources.items() if nested_quotes(src, other)]
+            if matches:
+                if not checked or source_key(src) in sources:
+                    continue
+                # Для решения врача сохраняем именно проверенные границы фразы.
+                for match in matches:
+                    sources.pop(match)
+            else:
+                missing = True
+            sources[source_key(src)] = src
 
-    returned = active.intersection(restored_sources)
+        if (checked or not fact.is_current or fact.value.get("derived") or key not in values
+                or not any(s.fragment_id in allowed for s in fact.sources)):
+            return
+        # Отсутствие хотя бы одной цитаты учитываем только после полного прохода.
+        # При локальном или частичном запуске прежнее сомнение остаётся в силе.
+        value = values[key]
+        prior_issue = fact.value.get("quality_issue")
+        if prior_issue == "not_repeated":
+            prior_issue = fact.value.get("previous_quality_issue")
+        if (missing and complete) or (not complete and fact.value.get("quality_issue") == "not_repeated"):
+            updated = {**value, "review_reason": value.get("review_reason") or "meaning", "quality_issue": "not_repeated"}
+            issue = value.get("quality_issue") or prior_issue
+            if issue and issue != "not_repeated":
+                updated["previous_quality_issue"] = issue
+            values[key] = updated
+        elif prior_issue and not value.get("quality_issue"):
+            values[key] = {**value, "review_reason": value.get("review_reason") or "meaning", "quality_issue": prior_issue}
+
+    returned = active.keys() & restored_sources
     for key, fact in previous.items():
         if fact.is_current:
             retain_sources(fact, active)
@@ -427,6 +470,7 @@ def reconcile(
             fact.is_current = False
             report["retired"] += 1
 
+    replacements = {}
     for key, value in values.items():
         prior = previous.get(key)
         new_sources = evidence_map[key]
@@ -449,6 +493,7 @@ def reconcile(
             and (
                 value.get("review_reason") != prior.value.get("review_reason")
                 or value.get("quality_issue") != prior.value.get("quality_issue")
+                or value.get("previous_quality_issue") != prior.value.get("previous_quality_issue")
                 or value.get("subject") != prior.value.get("subject")
                 or value.get("model_suggestion") != prior.value.get("model_suggestion")
                 or value.get("model_subject") != prior.value.get("model_subject")
@@ -456,10 +501,13 @@ def reconcile(
                 or value.get("dictionary_match") != prior.value.get("dictionary_match")
                 or value.get("term_candidate") != prior.value.get("term_candidate")
                 or value.get("alias_candidate") != prior.value.get("alias_candidate")
-                or ("term_position" in value and any(
+                or any(
                     value.get(field) != prior.value.get(field)
-                    for field in ("code", "label", "negated", "uncertain", "author", "date", "precision", "dose", "action", "frequency", "reason", "unit", "amount")
-                ))
+                    for field in (
+                        "code", "label", "negated", "uncertain", "author", "date", "precision", "dose",
+                        "action", "intent", "strength", "frequency", "reason", "unit", "amount",
+                    )
+                )
             )
         )
         corrected_input = prior and value.get("calculation") == "bazett" and (
@@ -474,7 +522,13 @@ def reconcile(
         if decision and decision.confirmation_status != "unconfirmed" and not corrected_input:
             status = decision.confirmation_status
             value = {**decision.value, "known_at": value.get("known_at")}
-        save_version(
+        updated = save_version(
             session, run, key, patient.data_class, value, list(new_sources.values()), prior, status=status
         )
+        if prior:
+            replacements[prior.id] = updated
         report["created" if not prior else "updated"] += 1
+    if replacements:
+        from ..assistant.hints import follow_versions
+
+        follow_versions(session, replacements)

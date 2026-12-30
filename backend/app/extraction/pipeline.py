@@ -15,6 +15,7 @@ from ..facts.repository import (
     latest_facts,
     lock_patient,
     matching_decision,
+    nested_quotes,
     reconcile,
     restored_facts,
     source_key,
@@ -23,9 +24,15 @@ from ..facts.repository import (
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import sources_match
 from ..models import Document, Fact, IngestionRun, Patient
-from .catalog import active_catalog, catalog_revision
+from .catalog import active_catalog, catalog_revision, relevant_revision, term_key
 from .model import InterruptedExtraction, model_candidates
-from .rules import derive_bmi, derive_qtc, extract, observation_codes
+from .rules import (
+    derive_bmi,
+    derive_qtc,
+    extract,
+    normalize_candidate,
+    observation_codes,
+)
 
 
 def _same_mention(item, candidate):
@@ -142,6 +149,13 @@ def merge_proposals(candidates, proposals):
                     {"start": proposal["start"], "end": proposal["end"]},
                 ]
         for item in matches:
+            if (
+                item["fact_type"] == "event" and proposal.get("intent") in {"prescription", "mention"}
+                and proposal["intent"] != item.get("intent")
+            ):
+                item.setdefault("review_reason", "meaning")
+                item.setdefault("quality_issue", "action")
+                item.setdefault("model_suggestion", {})["intent"] = proposal["intent"]
             if issue := proposal.get("quality_issue"):
                 item.setdefault("quality_issue", issue)
                 item.setdefault("review_reason", "meaning")
@@ -151,12 +165,132 @@ def merge_proposals(candidates, proposals):
                 item.setdefault("review_reason", "meaning")
 
 
+def _same_assertion(doc, old, new):
+    """Допустимы уточнение дозы и привязка ко дню документа, но не два разных события."""
+    if old["fact_type"] != new["fact_type"] or old.get("subject", "patient") != new.get("subject", "patient"):
+        return False
+    for field in ("term_position", "dose", "date"):
+        if old.get(field) is not None and new.get(field) is not None and old[field] != new[field]:
+            return False
+    if old.get("date") != new.get("date"):
+        dated = old if old.get("date") else new
+        if not doc.doc_date or dated["date"] != doc.doc_date.isoformat() or dated["precision"] != "day":
+            return False
+    elif old["precision"] != new["precision"]:
+        return False
+
+    def comparable(item):
+        value = {"negated": False, "uncertain": False, **item}
+        for field in ("date", "precision", "dose", "term_position"):
+            value.pop(field, None)
+        if not value.get("code"):
+            value["label"] = term_key(value["label"])
+            value["code"], _ = normalize_candidate(value["fact_type"], value["label"])
+        return fact_key(value, doc.logical_key)
+
+    return comparable(old) == comparable(new)
+
+
+def _bind_repeats(doc, candidates, previous):
+    """Переиспользуем цепочку версий только при однозначном совпадении в обе стороны."""
+    keys = [_subject_key(doc, item, previous) for item in candidates]
+    reserved = set(keys)
+    by_fragment = defaultdict(list)
+    for key, fact in previous.items():
+        if fact.is_current and key not in reserved and not fact.value.get("derived") and len(fact.sources) == 1:
+            by_fragment[fact.sources[0].fragment_id].append(fact)
+    matches = defaultdict(list)
+    for key, item in zip(keys, candidates):
+        if key in previous:
+            continue
+        spans = evidence(doc, item)
+        if len(spans) != 1:
+            continue
+        span = spans[0]
+        possible = []
+        for fact in by_fragment[span.fragment_id]:
+            old = fact.sources[0]
+            if not nested_quotes(old, span):
+                continue
+            if _same_assertion(doc, fact.value, item):
+                possible.append(fact)
+        if len(possible) == 1:
+            matches[possible[0]].append(item)
+    for prior, items in matches.items():
+        if len(items) == 1:
+            item = items[0]
+            item["_repeat_key"] = prior.logical_key
+            item.setdefault("review_reason", "meaning")
+            if prior.confirmation_status != "unconfirmed":
+                # Сохраняем именно проверенные границы цитаты.
+                src = prior.sources[0]
+                item["evidence"] = [{"start": src.quote_start, "end": src.quote_end}]
+
+
+def _bind_rule_revisions(values, evidence_map, previous):
+    """Переоценка того же понятия правилами не должна дублировать исходную запись.
+
+    Сопоставление после сбора всех источников учитывает и переносы строк, и
+    повторные упоминания. Не объединяем две конкурирующие трактовки одного места.
+    """
+    index = defaultdict(set)
+    for key, fact in previous.items():
+        if (
+            not fact.is_current or key in values or not fact.code or fact.value.get("derived")
+            or fact.value.get("source_method") != "rules"
+        ):
+            continue
+        for src in fact.sources:
+            index[fact.fact_type, fact.code, src.fragment_id].add(key)
+    replacements = defaultdict(list)
+    for key, item in values.items():
+        if key in previous or item.get("derived") or item.get("source_method") != "rules":
+            continue
+        sources = list(evidence_map[key].values())
+        possible = set()
+        for src in sources:
+            for old in index[item["fact_type"], item.get("code"), src.fragment_id]:
+                prior = previous[old]
+                if prior.value.get("author") != item["author"]:
+                    continue
+                if not any(nested_quotes(src, s) for s in prior.sources):
+                    continue
+                # Не переносим решение с одного замера на другой и не склеиваем
+                # два факта, у которых совпал только заголовок выписки.
+                if item["fact_type"] == "measurement" and any(
+                    prior.value.get(k) != item.get(k) for k in ("amount", "unit", "measurement_position")
+                ):
+                    continue
+                if prior.value.get("date") and item.get("date") and prior.value["date"] != item["date"]:
+                    continue
+                if not all(any(nested_quotes(s, q) for q in sources) for s in prior.sources):
+                    continue
+                if not all(any(nested_quotes(s, q) for q in prior.sources) for s in sources):
+                    continue
+                possible.add(old)
+        if len(possible) == 1:
+            replacements[possible.pop()].append(key)
+    for old, keys in replacements.items():
+        if len(keys) != 1:
+            continue
+        key = keys[0]
+        item = values.pop(key)
+        prior = previous[old]
+        item.setdefault("review_reason", "meaning")
+        item.setdefault("subject", "patient")
+        if item.get("negated", False) != prior.negated:
+            item.setdefault("quality_issue", "denial")
+        values[old] = item
+        evidence_map[old] = evidence_map.pop(key)
+
+
 def _collect(doc, candidates, values, evidence_map, report):
     for item in candidates:
         sources = evidence(doc, item)
         if not sources:
             report["rejected"] += 1
             continue
+        repeat_key = item.pop("_repeat_key", None)
         value = {
             k: v
             for k, v in item.items()
@@ -166,7 +300,7 @@ def _collect(doc, candidates, values, evidence_map, report):
         value.setdefault("negated", False)
         value.setdefault("uncertain", False)
         value["known_at"] = doc.doc_date.isoformat() if doc.doc_date else None
-        key = fact_key(value, doc.logical_key)
+        key = repeat_key or fact_key(value, doc.logical_key)
         existing = values.setdefault(key, value)
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
@@ -183,7 +317,7 @@ def _measurements_with_decisions(doc, candidates, previous, restored, restored_s
     for candidate in candidates:
         if candidate["fact_type"] != "measurement":
             continue
-        key = fact_key(candidate, doc.logical_key)
+        key = candidate.get("_repeat_key") or fact_key(candidate, doc.logical_key)
         value = candidate
         sources = evidence(doc, candidate)
         decision = matching_decision(
@@ -274,16 +408,31 @@ def _subject_key(doc, candidate, previous):
         return separate
     if candidate.get("review_reason") == "subject":
         prior = previous.get(key)
-        if prior and prior.confirmation_status != "unconfirmed":
-            # Ранее принятое решение относится только к совпадающей цитате.
+        if prior and prior.is_current:
+            # Уточнение принадлежности единственной цитаты продолжает её историю.
+            # Из нескольких упоминаний отделяем спорное, не меняя остальные.
             anchors = {
                 source_key(s) for s in evidence(doc, candidate) if s.quote_start <= position < s.quote_end
             }
-            if anchors.intersection(source_key(s) for s in prior.sources):
+            if (prior.confirmation_status != "unconfirmed" or len(prior.sources) == 1) and anchors.intersection(
+                source_key(s) for s in prior.sources
+            ):
                 return key
         candidate["subject_position"] = position
         return separate
     return key
+
+
+def _completed_revision(doc, previous):
+    """Смена несвязанных понятий не отменяет уже оплаченные части документа."""
+    fragments = {part.id for part in doc.fragments}
+    codes = {
+        (fact.fact_type, fact.code)
+        for fact in previous.values()
+        if fact.is_current and fact.code and fact.value.get("source_method") == "model"
+        and any(s.fragment_id in fragments and s.quote_start < doc.model_cursor for s in fact.sources)
+    }
+    return relevant_revision(doc.text[:doc.model_cursor], codes)
 
 
 def extract_patient(session: Session, patient: Patient, **options) -> dict:
@@ -331,6 +480,7 @@ def _extract_patient(
     }
     values, evidence_map, keep_model, keep_failed = {}, defaultdict(dict), set(), set()
     previous = latest_facts(session, patient)
+    paused = []
     restored = restored_facts(session, patient, previous, restored_sources, restored_fact_ids)
     for doc in docs:
         try:
@@ -357,14 +507,16 @@ def _extract_patient(
             try:
                 if not sources_match(session, patient, [doc.id]):
                     raise GatewayError("blocked")
-                if doc.model_cursor and doc.model_catalog != revision:
+                if doc.model_cursor and doc.model_catalog not in (revision, _completed_revision(doc, previous)):
                     # Не тратим бюджет на повтор с начала без явного выбора врача.
                     raise GatewayError("catalog_changed")
                 from_model, rejected = model_candidates(doc, gateway, candidates)
             except GatewayError as exc:
                 if isinstance(exc, InterruptedExtraction):
                     doc.model_cursor = exc.cursor
-                    doc.model_catalog = revision if exc.cursor else None
+                    doc.model_catalog = None
+                    if exc.cursor:
+                        paused.append(doc)
                     report["rejected"] += exc.discarded
                     _merge_checked(session, doc, previous, candidates, exc.items, report)
                 doc.extraction_status = "model_failed"
@@ -393,8 +545,9 @@ def _extract_patient(
                 bool(item.get("model_subject") or item.get("model_suggestion"))
                 for item in candidates[:local_count]
             )
+        _bind_repeats(doc, candidates, previous)
         for candidate in candidates:
-            prior = previous.get(_subject_key(doc, candidate, previous))
+            prior = previous.get(candidate.get("_repeat_key") or fact_key(candidate, doc.logical_key))
             if (
                 prior
                 and prior.is_current
@@ -412,10 +565,7 @@ def _extract_patient(
                     k: prior.value[k]
                     for k in ("model_suggestion", "model_subject", "negation_scope", "alias_candidate", "quality_issue")
                     if k in prior.value and k not in candidate
-                    and not (
-                        k == "quality_issue" and prior.value[k] == "not_repeated"
-                        and candidate.get("source_method") == "model"
-                    )
+                    and not (k == "quality_issue" and prior.value[k] == "not_repeated")
                     and (k != "alias_candidate" or (
                         not candidate.get("code") and candidate.get("subject", "patient") == "patient"
                         and candidate.get("review_reason") != "subject"
@@ -435,6 +585,7 @@ def _extract_patient(
     if gateway:
         report["model_calls"] = gateway.calls
         report["masked_parts"] = sum(bool(call.get("masked")) for call in gateway.calls)
+    _bind_rule_revisions(values, evidence_map, previous)
     reconcile(
         session,
         patient,
@@ -449,6 +600,11 @@ def _extract_patient(
         keep_failed=keep_failed,
         restored=restored,
     )
+    if paused:
+        session.flush()
+        current = latest_facts(session, patient)
+        for doc in paused:
+            doc.model_catalog = _completed_revision(doc, current)
     run.report = report
     run.status = "partial" if report["failed_documents"] else "done"
     run.finished_at = datetime.now(UTC)
@@ -457,13 +613,29 @@ def _extract_patient(
 
 
 def _merge_checked(session, doc, previous, candidates, items, report):
-    ids = collect_hints(session, doc, items, previous, focused=False)
+    mergeable = []
+    ids = collect_hints(session, doc, items, previous, focused=False, mergeable=mergeable)
     if ids:
         report["hints"] = report.get("hints", 0) + len(ids)
-    merge_proposals(candidates, [
-        item for item in items
-        if not (prior := related(doc, item, previous)) or prior.confirmation_status == "unconfirmed"
-    ])
+    proposals = []
+    for item, patient_selected in mergeable:
+        prior = related(doc, item, previous)
+        if prior and prior.confirmation_status != "unconfirmed":
+            continue
+        if not patient_selected:
+            proposals.append(item)
+        elif prior and prior.value.get("requested_review") and prior.value.get("subject_position") == item["start"]:
+            # Врач уже отнёс эту фразу к пациенту. В том числе повтор контекста
+            # без локального совпадения подтверждает наличие исходной цитаты.
+            value = {**prior.value, "start": item["start"], "end": item["end"]}
+            if value.get("quality_issue") == "not_repeated":
+                value.pop("quality_issue")
+                if issue := value.pop("previous_quality_issue", None):
+                    value["quality_issue"] = issue
+            if context := item.get("_subject_evidence"):
+                _add_span(value, context)
+            candidates.append(value)
+    merge_proposals(candidates, proposals)
 
 
 def refresh(
