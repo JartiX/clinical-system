@@ -598,8 +598,19 @@ def test_remote_scan_resume_preserves_results_and_report(expert, edit, worker, m
 
 
 def test_apply_and_undo_grade_is_numeric(expert, edit, worker, monkeypatch):
+    observed = {}
+
     def grade(self, prompt, **kwargs):
         items = json.loads(prompt.splitlines()[-1])
+        if isinstance(items, dict):
+            # Пустой учебный слой требует независимого чтения подписи.
+            point = items["items"][0]
+            row = observed[point["id"]]
+            return json.dumps({
+                "items": [point], "suggestions": [], "needs_review": False,
+                "quote": f"{row['text']} || УУР {row['uur']} УДД {row['udd'] % 5 + 1}",
+            })
+        observed.update({item["id"]: item for item in items})
         return json.dumps(
             {
                 "items": [{"id": i["id"], "visible": True} for i in items],
@@ -617,6 +628,7 @@ def test_apply_and_undo_grade_is_numeric(expert, edit, worker, monkeypatch):
         assert worker.run()
     report = expert.get(url).json()
     before = report["passages"][0]["udd"]
+    assert report["findings"][0]["visual_grade"]["state"] == "confirmed"
     applied = _decide(expert, url, report, "3-0", "apply")
     draft = DRAFTS + "/" + applied["draft_id"]
     assert expert.get(draft).json()["document"]["items"][0]["udd"] == before % 5 + 1

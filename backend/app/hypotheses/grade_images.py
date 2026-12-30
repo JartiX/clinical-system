@@ -31,6 +31,32 @@ def _crop(image, top, bottom):
         return output.getvalue()
 
 
+def page_lines(sheet, number):
+    """Строки текстового слоя и вертикальные границы относительно изображения."""
+    if sheet.get_rotation():
+        return []
+    with closing(sheet.get_textpage()) as layer:
+        count = layer.count_chars()
+        if not 0 < count <= 100_000:
+            return []
+        raw = layer.get_text_range()
+        height = sheet.get_height()
+        if not raw.strip() or len(raw) != count or not 1 <= height <= 14400:
+            return []
+        rows = []
+        for line in re.finditer(r"[^\r\n]+", raw):
+            text = line[0].strip()
+            if not text or text == str(number):
+                continue
+            offset = line.start() + len(line[0]) - len(line[0].lstrip())
+            # Середина строки может попасть на пробел с нулевой высотой.
+            positions = {0, len(text) // 2, len(text) - 1}
+            boxes = [layer.get_charbox(offset + i) for i in positions if not text[i].isspace()]
+            low, high = min(box[1] for box in boxes), max(box[3] for box in boxes)
+            rows.append((text, 1 - high / height, 1 - low / height))
+        return rows
+
+
 def _locate(pdf, page, images, body):
     # Используем только листы первого запроса. Для пустого или неоднозначного
     # слоя повторная сверка возможна на том же полном изображении.
@@ -39,20 +65,11 @@ def _locate(pdf, page, images, body):
         lines, boxes = [], []
         for index in range(len(images)):
             sheet = stack.enter_context(closing(doc[page + index - 1]))
-            if sheet.get_rotation():
+            rows = page_lines(sheet, page + index)
+            if not rows:
                 return None
-            layer = stack.enter_context(closing(sheet.get_textpage()))
-            raw = layer.get_text_range()
-            if not raw.strip() or len(raw) != layer.count_chars() or len(raw) > 100_000:
-                return None
-            height = sheet.get_height()
-            for line in re.finditer(r"[^\r\n]+", raw):
-                text = line[0].strip()
-                if not text or text == str(page + index):
-                    continue
-                offset = line.start() + len(line[0]) - len(line[0].lstrip())
-                _, low, _, high = layer.get_charbox(offset + len(text) // 2)
-                boxes.append((index, 1 - high / height, 1 - low / height))
+            for text, top, bottom in rows:
+                boxes.append((index, top, bottom))
                 lines.append(text)
     if not lines:
         return None

@@ -74,6 +74,20 @@ def test_empty_signature_does_not_inherit_value_from_next_record(monkeypatch):
     (issue,) = rows
     assert len(images) == 2 and issue["kind"] == "page" and issue["reason"] == "source"
     assert issue["visual_grade"]["state"] == "empty" and "review_suggestions" not in issue
+    snapshot = {"items": [ITEM]}
+    progress = {"results": {"1": rows}, "decisions": {}}
+    check = SimpleNamespace(snapshot=snapshot, progress=progress, published_id=None)
+    (note,) = checks.findings(check)
+    assert note["observation"]["reason"] == "source" and not checks.awaiting_decision(note)
+    assert not progress["decisions"] and checks.projected_document(check) == snapshot
+    assert "observation" not in rows[0]
+    check.progress["decisions"][note["key"]] = {"action": "reviewed", "actor": "Эксперт"}
+    (saved,) = checks.findings(check)
+    assert saved["key"] == note["key"] and saved["decision"] and "observation" not in saved
+    del check.progress["decisions"][note["key"]]
+    for fields in ({"udd": 2}, {"uur": "A"}, {"page": 2}):
+        check.snapshot = {"items": [{**ITEM, **fields}]}
+        assert checks.awaiting_decision(next(checks.findings(check)))
 
 
 def test_full_scan_without_coordinates_can_confirm_the_exact_signature(monkeypatch):

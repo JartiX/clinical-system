@@ -1,11 +1,85 @@
 """Независимое чтение спорной подписи по изображению, без подсказки ожидаемой цифры."""
 
 import json
+import re
+import unicodedata
+from hashlib import sha256
 from itertools import groupby
 
 from .grade_images import compact, grade_area
 from .point_splitting import _EMPTY_GRADE, _GRADE_LETTERS, _LEVELS
 from .proofreading import _Reply, _unique_keys
+
+
+def grade_target(item, pdf_sha256):
+    """Идентичность печатного пункта не зависит от присвоенного ему номера."""
+    text = unicodedata.normalize("NFC", item["text"]).strip().lstrip("•●▪")
+    key = [pdf_sha256, item["page"], compact(text), item["uur"].translate(_GRADE_LETTERS), item["udd"]]
+    return sha256(json.dumps(key, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def attach_split_evidence(row, progress, pdf_sha256):
+    """Привязать проверку к дочернему фрагменту только в представлении отчёта."""
+    row.pop("split_evidence", None)
+    if row["kind"] != "split" or row.get("modified") or not pdf_sha256:
+        return
+    children = row["split"]["items"]
+    keys = [grade_target(item, pdf_sha256) for item in children]
+    matches = []
+    records = progress.get("split_evidence") or {}
+    entries = records.get(row["key"]) if isinstance(records, dict) else None
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("visual_grade"), dict):
+            continue
+        target = entry.get("target_sha256")
+        proof = entry["visual_grade"]
+        if (
+            keys.count(target) != 1
+            or entry.get("parent_id") != row["id"]
+            or not re.fullmatch(r"[a-f0-9]{64}", str(entry.get("evidence_sha256", "")))
+        ):
+            continue
+        index = keys.index(target)
+        item = children[index]
+        pages = proof.get("pages")
+        if (
+            entry.get("page") != item["page"]
+            or entry.get("udd") != item["udd"]
+            or entry.get("uur") != item["uur"]
+            or not isinstance(pages, list)
+            or not 1 <= len(pages) <= 2
+            or any(
+                not isinstance(p, dict)
+                or set(p) != {"page", "top", "bottom"}
+                or p["page"] != item["page"] + i
+                or not isinstance(p["top"], (float, int))
+                or not isinstance(p["bottom"], (float, int))
+                or not 0 <= p["top"] < p["bottom"] <= 1
+                for i, p in enumerate(pages)
+            )
+        ):
+            continue
+        quote = proof.get("quote") or ""
+        if not isinstance(quote, str) or len(quote) > 240:
+            continue
+        if proof.get("state") == "empty" and item["udd"] == "not_stated" and ")" in quote:
+            grade = _EMPTY_GRADE.fullmatch(quote)
+        elif proof.get("state") == "confirmed":
+            grade = _LEVELS.fullmatch(quote)
+            if not grade or grade["udd"] != str(item["udd"]):
+                continue
+        else:
+            continue
+        if grade and grade[1].upper().translate(_GRADE_LETTERS) == item["uur"].upper().translate(
+            _GRADE_LETTERS
+        ):
+            matches.append(
+                {"index": index, "visual_grade": {k: proof[k] for k in ("state", "pages", "quote")}}
+            )
+    if matches and len({m["index"] for m in matches}) == len(matches):
+        row["split_evidence"] = matches
 
 
 def _prompt(item):

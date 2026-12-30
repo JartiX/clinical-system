@@ -2,8 +2,16 @@
 
 from collections import Counter
 from copy import deepcopy
+from hashlib import sha256
 
-from .point_splitting import embedded_points, split_comment
+from .grade_review import attach_split_evidence
+from .manual_splits import annotate_splits
+from .point_splitting import (
+    _EMPTY_GRADE,
+    _GRADE_LETTERS,
+    embedded_points,
+    split_comment,
+)
 from .section_context import passage_boundaries
 
 
@@ -11,12 +19,12 @@ def remaining(check):
     return [n for n in range(1, check.pages + 1) if str(n) not in check.progress["results"]]
 
 
-def passage_metadata(check, items):
+def passage_metadata(check, items, *, rows=None):
     """Границы для конкретной версии текста, включая новые и выделенные пункты."""
     boundaries = passage_boundaries(items, getattr(check, "pdf", None))
     spans = dict(check.progress.get("continuations", {}))
     present = {row.get("item_id") or row["id"]: row for row in items}
-    for row in findings(check):
+    for row in (rows if rows is not None else findings(check, include_evidence=False)):
         decision = row["decision"]
         if not decision or decision["action"] != "apply":
             continue
@@ -111,11 +119,34 @@ def _rows(check):
                 }
 
 
-def findings(check):
+def _source_digest(check):
+    if not check.progress.get("split_evidence"):
+        return None
+    source = getattr(check, "pdf", None)
+    return sha256(source).hexdigest() if source else None
+
+
+def findings(check, *, include_evidence=True):
     """Сохраняем исходные сигналы для просмотра, не выдавая их за решения эксперта."""
     notes = check.progress.get("observations", {})
     decisions = check.progress["decisions"]
+    originals = {item["id"]: item for item in check.snapshot["items"]}
+    digest = _source_digest(check) if include_evidence else None
     for row in _rows(check):
+        if row["kind"] == "split":
+            attach_split_evidence(row, check.progress, digest)
+        grade = row.get("visual_grade") or {}
+        if row["kind"] == "page" and not row["decision"] and grade.get("state") == "empty":
+            # Это сверка исходного пустого поля, а не исправление и не решение от лица эксперта.
+            point = originals.get(row.get("id"))
+            signature = _EMPTY_GRADE.fullmatch(grade.get("quote") or "")
+            if (
+                point and point.get("udd") == "not_stated" and point["page"] == row["page"]
+                and signature and ")" in signature[0]
+                and signature[1].upper().translate(_GRADE_LETTERS) == (point.get("uur") or "").translate(_GRADE_LETTERS)
+                and not (row.get("discarded") or row.get("review_suggestions"))
+            ):
+                row["observation"] = {"reason": "source", "point": point["id"], "related": []}
         if row["kind"] == "page" and not row["decision"] and (note := notes.get(row["key"])):
             links = note.get("related", [])
             if not any(decisions.get(key, {}).get("action") == "reject" for key in links):
@@ -127,8 +158,31 @@ def awaiting_decision(row):
     return not row["decision"] and not row.get("observation")
 
 
-def summary(check, actor):
-    pending = [row for row in findings(check) if awaiting_decision(row)]
+def needs_working_copy(rows):
+    return any(row["kind"] == "split" and (row["decision"] or {}).get("action") != "apply" for row in rows)
+
+
+def draft_findings(check, working=None, *, rows=None, include_evidence=True):
+    """Сначала определяем текущие границы, затем сверяем отпечатки с подлинником."""
+    if rows is None:
+        rows = list(findings(check, include_evidence=False))
+    if working is not None and needs_working_copy(rows):
+        baseline = check.snapshot["items"]
+        if any((row["decision"] or {}).get("action") == "apply" for row in rows):
+            baseline = projected_document(check, rows=rows)["items"]
+        annotate_splits(check, rows, working, baseline)
+    if include_evidence and check.progress.get("split_evidence"):
+        digest = _source_digest(check)
+        for row in rows:
+            if row["kind"] == "split":
+                attach_split_evidence(row, check.progress, digest)
+    return rows
+
+
+def summary(check, actor, *, rows=None):
+    if rows is None:
+        rows = findings(check, include_evidence=False) if check.progress["results"] else ()
+    pending = [row for row in rows if awaiting_decision(row)]
     owned = check.owner_id == actor
     return {
         "id": check.id,
@@ -171,11 +225,13 @@ def insert_point(items, item, row):
     items.insert(position, item)
 
 
-def projected_document(check):
+def projected_document(check, *, rows=None):
     """Воспроизводим только принятые точечные правки по исходным позициям."""
     doc = deepcopy(check.snapshot)
     items = {item["id"]: item for item in doc["items"]}
-    edits = [row for row in findings(check) if row["decision"] and row["decision"]["action"] == "apply"]
+    if rows is None:
+        rows = findings(check, include_evidence=False)
+    edits = [row for row in rows if row["decision"] and row["decision"]["action"] == "apply"]
     for row in edits:
         if row["kind"] == "addition":
             insert_point(doc["items"], row["decision"]["item"], row)

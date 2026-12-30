@@ -51,13 +51,13 @@ def config():
 
 
 def consent_revision(route):
-    """Старое подтверждение не включало передачу изображений без текстового слоя."""
+    """Учесть согласие на сканы и возможное повторное чтение подписи."""
     from hashlib import sha256
 
     previous = route_revision(route)
     if not previous or route.local:
         return previous
-    return sha256(("guideline-images:" + previous).encode()).hexdigest()
+    return sha256(("guideline-images:grade-verification:" + previous).encode()).hexdigest()
 
 
 def outdated(db, check):
