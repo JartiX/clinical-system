@@ -4,8 +4,8 @@ from datetime import date
 
 import pytest
 
-from app.extraction.model_context import stale_subject_evidence
 from app.extraction.rules import extract
+from app.extraction.subject_context import stale_subject_evidence
 
 from .test_model_context import _read
 

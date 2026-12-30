@@ -8,7 +8,8 @@ from collections import defaultdict
 from sqlalchemy import select
 from sqlalchemy.orm import aliased
 
-from ..extraction.rules import _actions, _fold, _matches
+from ..extraction.medication_actions import _actions
+from ..extraction.term_matching import _fold, _matches
 from ..models import Fact, IngestionRun
 
 # Различия этих свойств важнее похожести фраз. Даты документов показываем рядом,

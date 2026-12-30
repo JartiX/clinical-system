@@ -2,8 +2,9 @@
 
 import pytest
 
-from app.extraction.rules import _fold, _matches, extract
+from app.extraction.rules import extract
 from app.extraction.series import split_series
+from app.extraction.term_matching import _fold, _matches
 
 
 @pytest.mark.parametrize(

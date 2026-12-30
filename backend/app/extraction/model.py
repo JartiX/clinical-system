@@ -19,15 +19,11 @@ from .language import language as _language
 from .meaning import review_window
 from .measurements import invalid_observation, study_lines, study_scopes
 from .model_attributes import validate_attributes
-from .model_context import (
-    adjacent_subject,
-    check_scope,
-    has_negation,
-    resolve_assertion,
-    subject_evidence,
-)
+from .model_context import check_scope, has_negation, resolve_assertion
 from .model_request import request_extractions
-from .rules import _fold, extract
+from .rules import extract
+from .subject_context import adjacent_subject, subject_evidence
+from .term_matching import _fold
 from .windows import SIZE, Window, subdivide, windows
 
 

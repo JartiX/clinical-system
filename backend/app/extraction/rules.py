@@ -2,825 +2,73 @@
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
 from datetime import date
-from functools import lru_cache
 
-from ..facts.medication import FREQUENCY as _FREQUENCY
 from ..morphology import analyzer
 from .catalog import Term
 from .catalog import terms as _terms
-from .dates import NUMBER, TimeMention, find_time_mentions, parse_number
+from .dates import find_time_mentions
+from .dosage import _DOSE_RE, _PREVIOUS_DOSE
+from .event_dates import _date_fields
+from .event_intent import _event_fields
 from .language import (
-    _END_INTAKE,
-    _PAST_INTAKE,
+    CLINICAL_TYPES as _CLINICAL_TYPES,
+)
+from .language import (
     boundaries,
     conditional_event,
     has_predicate,
-    intervening_adverbial,
     needs_antecedent,
     speaker,
     subject_of,
-    temporal_boundary,
     third_party_reference,
 )
-from .language import language as _language
-from .language import reported_author as _author
+from .language import (
+    language as _language,
+)
+from .language import (
+    reported_author as _author,
+)
+from .measurement_values import (
+    _continued_unit,
+    _measurement_fields,
+    derive_bmi,
+    derive_qtc,
+)
 from .measurements import (
-    bazett_results,
     dated_lab_row,
     lab_header,
     mask_decimal_intervals,
-    normalized_unit,
-    observation,
+    separate_study,
     study_context,
     study_lines,
     study_scopes,
 )
+from .medication_actions import (
+    Action,
+    _actions,
+    _list_continuation,
+    _list_heading,
+    _med_list,
+    _medication_fields,
+    _wrapped_regimen,
+)
+from .negation import _continued_denial, _negated, _negation
 from .series import split_series
-
-_TRANSLATION = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё",
-    "abcdefghijklmnopqrstuvwxyzабвгдеежзийклмнопрстуфхцчшщъыьэюяе",
+from .term_matching import (
+    Match,
+    _adjacent_code_title,
+    _administrative_heading,
+    _fold,
+    _matches,
+    _needs_review,
 )
 
+__all__ = ["extract"]
 
-def _fold(text: str) -> str:
-    # Замены символов не меняют смещения относительно исходного фрагмента.
-    return text.translate(_TRANSLATION)
-
-
-_ICD_CYRILLIC = str.maketrans(dict(zip("авсекмнортхуф", "abcekmhoptxyf", strict=True)))
-_ICD = re.compile(r"(?<![\w-])[a-zавсекмнортхуф]\d{2}(?:\.\d{1,2})?(?![\w./-])")
-_ATC = re.compile(r"[a-z]\d{2}[a-z]{2}\d{2}")
-_LOINC = re.compile(r"\d{4,5}-\d")
 _DATE_HEADING = re.compile(r"^\s*дата\s+(?:приема|визита|беседы|осмотра|консультации)\s*[:=]")
-_LIST = re.compile(r"[\s,]*(?:(?:и|или|либо|ни)\s+)?")
-_RANGE_START = re.compile(r"\b(?:с|от|начиная\s+с)\s*$")
-_RANGE_END = re.compile(r"\s*(?:по|до|[-–—])\s*")
-_VALUE = re.compile(
-    rf"[\s:=(—–-]*(?:(?:состав(?:ил\w*|ляет)|повышен\w*|понижен\w*)\s+(?:до\s+)?)?"
-    rf"(?P<cmp>[<>≤≥])?\s*(?P<value>{NUMBER})(?![\w])"
-)
-# Единый набор шаблонов для поиска единицы и её канонической записи.
-_DOSE_UNITS = {
-    "мкг": r"мкг|µg|mcg|микрограмм\w*",
-    "мг": r"мг|mg|миллиграмм\w*",
-    "г": r"г|g|грамм\w*",
-    "мл": r"мл|ml",
-    "МЕ": r"ме",
-    "ЕД": r"ед",
-    "таб.": r"таблет\w*|таб\.?",
-    "капс.": r"капсул\w*",
-    "кап.": r"капл\w*",
-    "доз": r"доз\w*",
-    "инг.": r"ингаляци\w*",
-    "вдох.": r"вдох\w*",
-}
-_DOSE_RE = re.compile(
-    rf"(?<![\w\d,./■])(?P<value>\d+(?:[.,]\d+)?/\d+(?:[.,]\d+)?|половин[ауеы]|{NUMBER})"
-    rf"(?P<range>\s*[-–—]\s*(?:{NUMBER}))?"
-    rf"\s*(?P<unit>{'|'.join(_DOSE_UNITS.values())})"
-    r"(?P<daily>\s*/\s*(?:сутки|сут|день|day)|\s+в\s+(?:сутки|день))?(?!\w|\s*/)"
-)
-_STRENGTH = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:мкг|мг|mg|mcg)\s*/\s*(?:доз\w*|вдох\w*|мл|ml)\b")
-_ORAL_FORM = re.compile("|".join(_DOSE_UNITS[key] for key in ("таб.", "капс.")))
-_MASS_UNIT = re.compile("|".join(_DOSE_UNITS[key] for key in ("мкг", "мг", "г")))
-_MASS = rf"\d+(?:[.,]\d+)?\s*(?:{_MASS_UNIT.pattern})\b"
-_ALIAS_END = re.compile(
-    rf"\s*(?:\)|(?:,\s*)?(?:(?:{_ORAL_FORM.pattern})\s+)?(?:по\s+)?{_MASS}\s*\)(?!\s*{_MASS}))"
-)
-_DOSE_LINK = re.compile(
-    r"[\s,():—–-]*(?:(?:начать|продолжить)\s+)?(?:(?:прием|принимать)\s+)?(?:по\s+)?"
-)
-_HALF_OF_PRESCRIPTION = re.compile(
-    r"\b(?:половин[ауеы]|пол|1/2)\s+(?:от\s+)?(?:назначенн\w*|прописанн\w*|рекомендованн\w*)\s+доз\w*"
-)
-_DURATION = re.compile(
-    rf"(?<![\w.,/])(?P<duration>{NUMBER})\s+(?P<unit>день|дн(?:я|ей)|сут(?:ки|ок)|недел(?:ю|и|ь))(?!\w|\s+назад)"
-)
-_SINGLE_DURATION = re.compile(r"\bна\s+(день|сутки|неделю)\b")
-_REASON = re.compile(r"\b(?:из[- ]за|по\s+причине|в\s+связи\s+с|так\s+как|потому\s+что)\s+(.+)")
-_MEASUREMENT_MISSING = re.compile(
-    r"\bне\s+(?:измер\w*|сдава\w*|определ\w*|провод\w*)|нет\s+(?:данных|результат\w*)\b"
-)
 _SEQUENCE = re.compile(r"^\s*(?:а\s+)?(?:потом|затем|теперь|через|спустя|впоследствии)\b")
 _FORWARD = re.compile(r"\b(?:через|спустя)\s+")
-_NEGATION_BARRIER = re.compile(r"[,:(]?\s*(?:есть|появил\w*|отмеча\w*|жалобы\s+на)\b")
-_NOT_REPORTED = re.compile(r"\bне\s+высказ\w*")
-_NEGATION_SUBJECT = re.compile(
-    r"[\s,:()—-]*(?:(?:у\s+(?:меня|него|нее|пациент\w*|больн\w*)|я|он[а]?|пациент\w*|"
-    r"больной|больная|также|тоже|сейчас|сегодня|больше|теперь|по-прежнему|уже|вообще|и\s+вовсе)\s+){0,4}"
-)
-_SPECIFIC_GRAVITY = re.compile(r"\b(?:уд\.?|удельн\w+)\s*$")
-_CONTINUE_PLAN = re.compile(r"\bпродолж(?:ить|ать)\b(?:\s+(?:прием|принимать)\b)?")
-_SELF_ACTION = re.compile(r"\b(?:самостоятельно|сам[аи]?)\b|^\s*(?:пациент(?:ка)?|больн(?:ой|ая))\b")
-_PREVIOUS_DOSE = re.compile(rf"\bс\s+(?P<old>{NUMBER})\s+до\s*$")
-_LIST_PREFIX = re.compile(r"[\s\-–—•*\d.)]+")
-_CLINICAL_TYPES = {
-    "psychiatric_exam",
-    "specialist_consultation",
-    "day_hospital",
-    "referral",
-    "emergency_visit",
-    "discharge_summary",
-    "progress_note",
-    "stage_epicrisis",
-    "instrumental_study",
-}
-
-
-@dataclass(frozen=True)
-class Match:
-    term: Term
-    start: int
-    end: int
-
-
-@dataclass(frozen=True)
-class Action:
-    action: str
-    intent: str
-    start: int
-    end: int
-
-
-def _icd_code(code: str) -> str:
-    return _fold(code).translate(_ICD_CYRILLIC).upper()
-
-
-def _code_term(fact_type: str, code: str) -> Term | None:
-    return next(
-        (term for term in _terms() if term.fact_type == fact_type and term.code == code),
-        None,
-    )
-
-
-def normalize_candidate(fact_type: str, label: str, code: str | None = None) -> tuple[str | None, str]:
-    """Вернуть код и каноническую подпись, когда запись есть в локальном словаре."""
-    clean_label = _fold(label).strip()
-    clean_code = _fold(code or "").strip()
-    if fact_type == "diagnosis" and _ICD.fullmatch(clean_code or clean_label):
-        explicit_code = _icd_code(clean_code or clean_label)
-        term = _code_term(fact_type, explicit_code) or _code_term(fact_type, explicit_code.split(".")[0])
-        return explicit_code, term.label if term else label.strip()
-    for term in _terms():
-        if term.fact_type != fact_type:
-            continue
-        if clean_code and clean_code == _fold(term.code or ""):
-            return term.code, term.label
-    for term in _terms():
-        if term.fact_type == fact_type and (
-            clean_label == _fold(term.label) or term.pattern.fullmatch(clean_label)
-        ):
-            return term.code, term.label
-    if fact_type == "medication" and _ATC.fullmatch(clean_code):
-        return clean_code.upper(), label.strip()
-    if fact_type == "measurement" and _LOINC.fullmatch(clean_code):
-        return clean_code, label.strip()
-    return None, label.strip()
-
-
-def _needs_review(hit: Match, clause: str) -> bool:
-    term = hit.term
-    if term.extension:
-        return True
-    if not term.original_pattern:
-        return False
-    matched = term.original_pattern.match(clause, hit.start)
-    return not matched or matched.end() != hit.end
-
-
-def _matches(clause: str) -> list[Match]:
-    matches = []
-    for term in _terms():
-        # Короткий синоним в объединённом шаблоне не должен укорачивать исходное
-        # название, например отделять название анализа от его числового значения.
-        spans = {(m.start(), m.end()) for m in term.pattern.finditer(clause)}
-        if term.original_pattern:
-            spans.update((m.start(), m.end()) for m in term.original_pattern.finditer(clause))
-        matches.extend(Match(term, start, end) for start, end in sorted(spans, key=lambda s: (s[0], -s[1])))
-    for match in _ICD.finditer(clause):
-        code = _icd_code(match[0])
-        term = _code_term("diagnosis", code) or _code_term("diagnosis", code.split(".")[0])
-        related = next(
-            (
-                hit
-                for hit in matches
-                if hit.term.fact_type == "diagnosis"
-                and (hit.term.code == code or hit.term.code == code.split(".")[0])
-                and max(hit.start - match.end(), match.start() - hit.end) <= 12
-            ),
-            None,
-        )
-        if related:
-            matches.remove(related)
-            matches.append(
-                Match(
-                    Term(
-                        "diagnosis",
-                        code,
-                        related.term.label,
-                        extension=_needs_review(related, clause),
-                    ),
-                    min(related.start, match.start()),
-                    max(related.end, match.end()),
-                )
-            )
-        elif term or _language()["diagnosis_heading"].search(clause[: match.start()]):
-            matches.append(
-                Match(
-                    Term(
-                        "diagnosis",
-                        code,
-                        term.label if term else code,
-                        extension=bool(term and term.extension),
-                    ),
-                    match.start(),
-                    match.end(),
-                )
-            )
-    # Даже уже опубликованное пополнение другого типа не вытесняет штатное
-    # упоминание с контекстом, например название препарата перед дозой.
-    original = [hit for hit in matches if not _needs_review(hit, clause)]
-    candidates = sorted(
-        (hit for hit in matches if not _needs_review(hit, clause) or not any(
-            base.term.fact_type != hit.term.fact_type and base.start < hit.end and hit.start < base.end
-            for base in original
-        )),
-        key=lambda hit: (-(hit.end - hit.start), hit.start),
-    )
-    selected = []
-    for hit in candidates:
-        if not any(other.start < hit.end and hit.start < other.end for other in selected):
-            selected.append(hit)
-    result: list[Match] = []
-    for hit in sorted(selected, key=lambda hit: hit.start):
-        if hit.term.code == "consultation":
-            before, after = clause[:hit.start], clause[hit.end:]
-            # Пустые реквизиты, рубрики и названия полей сами по себе не
-            # устанавливают событие. Учитываем содержательное продолжение.
-            if not re.search(r"[а-яa-z]", before + after) or re.search(r"\bдата\s+(?:\w+\s+){0,2}\(?$", before):
-                continue
-            if re.search(r"\bна\s+$", before) and any(
-                form.tag.case == "loct" for form in analyzer().parse(clause[hit.start:hit.end])
-            ):
-                continue
-            if any(f.term.code == hit.term.code and f.start > hit.start for f in selected) and not before.strip():
-                continue
-        if (
-            hit.term.calculation == "weight"
-            and _SPECIFIC_GRAVITY.search(clause[: hit.start])
-            and not re.search(r"\d\s*уд\.?\s*$", clause[: hit.start])
-        ):
-            continue
-        # Название в скобках поясняет то же вещество. Отдельные дозы не склеиваем.
-        if (
-            result
-            and hit.term.fact_type == "medication"
-            and hit.term.code
-            and hit.term == result[-1].term
-            and re.fullmatch(r"\s*\(\s*", clause[result[-1].end : hit.start])
-            and _ALIAS_END.match(clause, hit.end)
-        ):
-            if _needs_review(hit, clause):
-                result[-1] = hit
-            continue
-        result.append(hit)
-    return result
-
-
-_FORM_PREFIX = re.compile(r"[\s:_-]*(?:(?:т|табл?|капс?|р-р)\.?\s*)?")
-
-
-def _actions(clause: str, meds: list[Match] | None = None) -> list[Action]:
-    found = [
-        Action("prescribed", "prescription", match.start(), match.end())
-        for match in _CONTINUE_PLAN.finditer(clause)
-        if not re.search(r"\bне\s+$", clause[: match.start()])
-    ]
-    for match in _END_INTAKE.finditer(clause):
-        intent = "prescription" if match["form"] == "ить" else "actual"
-        found.append(Action("stop", intent, match.start(), match.end()))
-    for match in _PAST_INTAKE.finditer(clause):
-        # У «принял» должно быть дополнение: «принял решение» не доказывает приём лекарства.
-        if meds is None:
-            meds = [hit for hit in _matches(clause) if hit.term.fact_type == "medication"]
-        if not any(
-            hit.start >= match.end()
-            and re.fullmatch(r"\s*(?:(?:таблетку|капсулу)\s+)?", clause[match.end() : hit.start])
-            or hit.end <= match.start() and not clause[hit.end : match.start()].strip()
-            for hit in meds
-        ) and not _DOSE_RE.match(clause[match.end() :].lstrip()):
-            continue
-        name = "not_taking" if match["negative"] else "taking"
-        found.append(Action(name, "actual", match.start(), match.end()))
-    for action, intent, pattern in _language()["actions"]:
-        for match in pattern.finditer(clause):
-            # Маркер с требованием прямой связи допустим только при самом
-            # названии, с возможным обозначением формы или дозы между ними.
-            if match.lastgroup == "direct":
-                if re.search(r"\bне\s+$", clause[:match.start()]) and action in {"not_taking", "taking"}:
-                    continue
-                if meds is None:
-                    meds = [hit for hit in _matches(clause) if hit.term.fact_type == "medication"]
-                if not any(
-                    hit.start >= match.end() and _FORM_PREFIX.fullmatch(clause[match.end():hit.start])
-                    or hit.end <= match.start() and not _DOSE_RE.sub("", clause[hit.end:match.start()]).strip()
-                    for hit in meds
-                ):
-                    continue
-            # Изменение состояния или упоминание прошлого изменения дозы
-            # не является распоряжением изменить препарат.
-            if action == "change" and analyzer().parse(match[0].split()[0])[0].tag.POS == "NOUN":
-                continue
-            if action == "start" and intent == "context":
-                # Наречия не разрывают составное сказуемое «начала часто делать».
-                tail = clause[match.end():].split(",", 1)[0].split()
-                verb = next((w for w in tail if analyzer().parse(w)[0].tag.POS != "ADVB"), None)
-                if verb and analyzer().parse(verb)[0].tag.POS == "INFN":
-                    continue
-            if not any(other.start < match.end() and match.start() < other.end for other in found):
-                found.append(Action(action, intent, match.start(), match.end()))
-    return sorted(found, key=lambda match: match.start)
-
-
-def _denial_markers(pattern, text: str):
-    # «Отрицательная динамика» не содержит глагола «отрицать».
-    for marker in pattern.finditer(text):
-        if not marker[0].startswith("отрица") or has_predicate(marker[0]):
-            yield marker
-
-
-def _negation(clause: str, hits: list[Match], index: int) -> tuple[bool, bool]:
-    """Вернуть полярность и необходимость сверки области отрицания."""
-    rules = _language()
-    hit = hits[index]
-    left = index
-    right = index
-    while left > 0 and _LIST.fullmatch(clause[hits[left - 1].end : hits[left].start]):
-        left -= 1
-    while right + 1 < len(hits) and _LIST.fullmatch(clause[hits[right].end : hits[right + 1].start]):
-        if hit.term.calculation == "ecg" and "," in clause[hits[right].end : hits[right + 1].start]:
-            break
-        right += 1
-    before = clause[hits[left - 1].end if left else 0 : hits[left].start]
-    after = clause[hits[right].end : hits[right + 1].start if right + 1 < len(hits) else len(clause)]
-    # Общее сказуемое после перечисления («ни …, ни … у него больше нет»).
-    suffix = _NEGATION_SUBJECT.match(after).end()
-    if re.search(r"\bни\s+$", before) and (summary := re.match(r"ничего\s+", after[suffix:])):
-        suffix += summary.end()
-    rest = after[suffix:]
-    if re.match(r"нету\b", rest):
-        return True, False
-    symptom = hit.term.fact_type == "symptom"
-    if hit.term.fact_type in {"diagnosis", "symptom"} and re.match(r"отр(?:иц)?\b(?=\s|$|[,;])", rest):
-        return True, True
-    if hit.term.fact_type == "event" and re.search(r"\bне\s+$", before) and has_predicate(clause[hit.start:hit.end]):
-        return True, False
-    if marker := next(_denial_markers(rules["negation_after"], rest), None):
-        if not marker.start():
-            return True, False
-        if symptom and intervening_adverbial(rest[:marker.start()]):
-            return True, False
-    if (
-        hit.term.fact_type == "event" and (predicate := re.match(r"не\s+[а-я]+\b", rest))
-        and has_predicate(predicate[0])
-    ):
-        # Отрицаться может завершение уже начавшегося события. Для незнакомого
-        # сказуемого оставляем вопрос о смысле, а не утверждаем отсутствие.
-        return bool(re.match(r"не\s+(?:проводил|состоял|выполнял|произош)\w*", predicate[0])), True
-    if symptom and (report := _NOT_REPORTED.search(rest)):
-        if not report.start() or intervening_adverbial(rest[:report.start()]):
-            # Отсутствие высказывания не доказывает отсутствия самого переживания.
-            return True, True
-        if "," not in rest[:report.start()] and not has_predicate(rest[:report.start()]):
-            return False, True
-    if left < index and re.match(r"\s+(?:сохраня\w*|присутств\w*|беспокои\w*|есть|возник\w*)\b", after):
-        return False, False
-    prefixes = list(_denial_markers(rules["negation_before"], before))
-    if symptom:
-        prefixes.extend(_NOT_REPORTED.finditer(before))
-    if prefixes:
-        marker = max(prefixes, key=lambda match: match.start())
-        tail = before[marker.end() :]
-        if marker[0] == "без" and tail.strip():
-            # В «без эффекта» отрицается зависимое существительное перед фактом.
-            head = re.match(r"\s*([а-я]+)", tail)
-            if head and analyzer().parse(head[1])[0].tag.POS == "NOUN":
-                return False, True
-            if hit.term.fact_type == "event" and has_predicate(before[:marker.start()]):
-                return False, True
-        preceding = before[: marker.start()]
-        # «Не определяю сроки события» не отрицает само событие.
-        if (
-            hit.term.fact_type == "event" and tail.strip() and re.search(r"\bне\s+", marker[0])
-            and any(analyzer().parse(word)[0].tag.POS == "NOUN" for word in tail.split())
-        ):
-            return False, True
-        if symptom and re.search(r"\bне\s+$", preceding):
-            return False, True
-        gap = preceding[_NEGATION_SUBJECT.match(preceding).end():]
-        introduced_by_subject = left > 0 and "," in tail and (
-            not gap or (symptom and intervening_adverbial(gap))
-        )
-        applies = (
-            not introduced_by_subject
-            and len(tail.split()) <= 5
-            and not _NEGATION_BARRIER.search(tail)
-            and not (symptom and has_predicate(tail))
-            and not re.search(r"\bне\s+$", preceding)
-        )
-        return applies, applies and marker.re is _NOT_REPORTED
-    if symptom and (negative := re.search(r"\bне\s+[а-я]+\b", rest)):
-        gap = rest[:negative.start()]
-        if not gap or intervening_adverbial(gap):
-            return False, True
-    return bool(re.search(r"\sне\s+(?:усилил\w*|усилива\w*|повышен\w*)$", clause[hit.start : hit.end])), False
-
-
-def _negated(clause: str, hits: list[Match], index: int) -> bool:
-    return _negation(clause, hits, index)[0]
-
-
-def _continued_unit(clause: str, following: str) -> int:
-    """Единица из следующей строки относится к незавершённому численному результату."""
-    if not clause or not clause[-1].isdigit() or not following.strip():
-        return 0
-    hits = _matches(clause)
-    if not hits or not hits[-1].term.unit_pattern or hits[-1].term.calculation != "lab":
-        return 0
-    match = hits[-1].term.unit_pattern.match(following)
-    if not match or not re.match(r"[ \t]*(?:[.,;|)]|$)", following[match.end():].rstrip("\r\n")):
-        return 0
-    return match.end()
-
-
-def _continued_denial(clause: str, following: str) -> int:
-    """Вернуть конец перенесённого сказуемого, не захватывая следующую реплику."""
-    if not clause or clause.endswith((".", "!", "?", ":", ";")):
-        return 0
-    part = re.match(r"[ \t]*((?:[а-я]+[ \t]+){0,5}?(?:не\s+)?[а-я]+)(?=[ \t]*(?:[.,!;]|$))", following.rstrip("\r\n"))
-    if not part:
-        return 0
-    predicate = part[1]
-    marker = next(_denial_markers(_language()["negation_after"], predicate), None)
-    if marker and marker.start():
-        if not intervening_adverbial(clause.split()[-1] + " " + predicate[:marker.start()]):
-            return 0
-        predicate = predicate[marker.start():]
-    if re.search(r"\bне$", clause):
-        predicate = "не " + predicate
-    if not (
-        _NOT_REPORTED.fullmatch(predicate)
-        or next(_denial_markers(_language()["negation_after"], predicate), None)
-    ):
-        return 0
-    hits = _matches(clause)
-    if not hits or hits[-1].term.fact_type != "symptom":
-        return 0
-    tail = clause[hits[-1].end :].removesuffix(" не")
-    if has_predicate(tail) or re.search(r"[,;:!?]", tail):
-        return 0
-    return part.end()
-
-
-def _distance(start: int, end: int, left: int, right: int) -> int:
-    return max(0, left - end, start - right)
-
-
-def _date_fields(
-    clause: str,
-    times: list[TimeMention],
-    anchor: date | None,
-    hit: Match,
-    action: Action | None,
-    ambiguous_context: bool,
-) -> dict:
-    if boundary := temporal_boundary(clause, hit.start):
-        times = [mention for mention in times if mention.start >= boundary]
-        ambiguous_context = True
-    if hit.term.fact_type == "diagnosis":
-        times = [
-            t for t in times if not (t.start >= hit.end and (
-                has_predicate(clause[hit.end:t.start]) or ":" in clause[hit.end:t.start]
-            ))
-            and not (t.end <= hit.start and has_predicate(clause[t.end:hit.start]) and "," in clause[t.end:hit.start])
-        ]
-    # Две даты интервала относятся к одному утверждению.
-    ranges = {
-        i: times[i + 1]
-        for i, mention in enumerate(times[:-1])
-        if _RANGE_START.search(clause[: mention.start])
-        and _RANGE_END.fullmatch(clause[mention.end : times[i + 1].start])
-    }
-    range_ends = {end.start for end in ranges.values()}
-    candidates = [(i, mention) for i, mention in enumerate(times) if mention.start not in range_ends]
-    if candidates:
-        left = min(hit.start, action.start) if action else hit.start
-        right = max(hit.end, action.end) if action else hit.end
-        i, first = min(candidates, key=lambda pair: _distance(pair[1].start, pair[1].end, left, right))
-        end = ranges.get(i)
-        if end and (not first.value or not end.value or first.value > end.value):
-            return {"date": None, "precision": "unknown", "date_origin": "text"}
-        if (
-            hit.term.fact_type == "medication"
-            and action
-            and action.action in {"prescribed", "taking", "start", "change"}
-            and re.search(r"\b(?:до|по)\s*$", clause[: first.start])
-        ):
-            start = (
-                anchor if anchor and first.value and anchor <= first.value and not ambiguous_context else None
-            )
-            return {
-                "date": start.isoformat() if start else None,
-                "precision": "day" if start else "unknown",
-                "date_origin": "document" if start else "unknown",
-                "end_date": first.value.isoformat() if first.value else None,
-                "end_precision": first.precision,
-            }
-        fields = {
-            "date": first.value.isoformat() if first.value else None,
-            "precision": first.precision,
-            "date_origin": "text",
-        }
-        if first.approximate:
-            fields["date_approximate"] = True
-        if end and end.value and (not first.value or first.value <= end.value):
-            fields["end_date"] = end.value.isoformat()
-            fields["end_precision"] = end.precision
-        if _RANGE_START.search(clause[: first.start]):
-            fields["since"] = True
-        return fields
-    if not anchor or ambiguous_context:
-        return {"date": None, "precision": "unknown", "date_origin": "unknown"}
-    return {"date": anchor.isoformat(), "precision": "day", "date_origin": "document"}
-
-
-def _format_dose(match: re.Match) -> str | None:
-    unit = next(name for name, pattern in _DOSE_UNITS.items() if re.fullmatch(pattern, match["unit"]))
-    value = match["value"]
-    if "/" in value:
-        if unit in {"таб.", "капс.", "мл"}:
-            numerator, denominator = (float(part.replace(",", ".")) for part in value.split("/"))
-            if not denominator:
-                return None
-            amount = f"{numerator / denominator:g}".replace(".", ",")
-        else:
-            amount = value.replace(".", ",")
-    elif value.startswith("половин"):
-        amount = "0,5"
-    else:
-        amount = str(parse_number(value)).replace(".", ",")
-    if match["range"]:
-        other = match["range"].strip().lstrip("-–—").strip()
-        amount += "–" + str(parse_number(other)).replace(".", ",")
-    return f"{amount} {unit}" + ("/сут" if match["daily"] else "")
-
-
-def _dose(clause: str, start: int, end: int, times: list[TimeMention], *, name_start: int = 0) -> dict:
-    strength = re.match(r"\s*\[([^\]]+)\]\s*,?\s*", clause[start:end])
-    if strength:
-        # В назначении «название [форма], разовая доза» значения могут различаться.
-        fields = {}
-        if mass := _DOSE_RE.fullmatch(strength[1].strip()):
-            fields["strength"] = _format_dose(mass)
-        if (actual := _DOSE_RE.match(clause, start + strength.end(), end)) and (dose := _format_dose(actual)):
-            fields.update(dose=dose, dose_text=actual[0])
-        return fields
-    options = [
-        item
-        for item in _DOSE_RE.finditer(clause, start, end)
-        if not any(item.start() < time.end and time.start < item.end() for time in times)
-    ]
-    if not options:
-        return {}
-    match = next(
-        (item for item in reversed(options) if re.search(r"\bдо\s*$", clause[start : item.start()])),
-        options[0],
-    )
-    dose = _format_dose(match)
-    if dose is None:
-        return {}
-    fields = {"dose": dose, "dose_text": match[0]}
-    if old := _PREVIOUS_DOSE.search(clause[start : match.start()]):
-        amount = str(parse_number(old["old"])).replace(".", ",")
-        fields["prior_dose"] = amount + " " + dose.split(" ", 1)[1]
-    elif match != options[0] and re.search(r"\bс\s*$", clause[start : options[0].start()]):
-        fields["prior_dose"] = _format_dose(options[0])
-    elif len(options) == 2 and _DOSE_LINK.fullmatch(clause, options[0].end(), options[1].start()):
-        return _form_dose(*options) or _form_dose(*reversed(options)) or fields
-    elif len(options) == 1 and name_start and not clause[start : match.start()].strip():
-        # «Половину таблетки препарата 25 мг»: форма и масса по разным сторонам названия.
-        for count in _DOSE_RE.finditer(clause, 0, name_start):
-            if not clause[count.end() : name_start].strip():
-                return _form_dose(match, count) or fields
-    return fields
-
-
-def _form_dose(strength: re.Match, count: re.Match) -> dict:
-    """Масса в одной таблетке и количество таблеток. Общую массу не вычисляем."""
-    if (
-        _MASS_UNIT.fullmatch(strength["unit"])
-        and not strength["daily"]
-        and not strength["range"]
-        and _ORAL_FORM.fullmatch(count["unit"])
-        and (quantity := _format_dose(count))
-    ):
-        return {"dose": quantity, "dose_text": count[0], "strength": strength[0]}
-    return {}
-
-
-def _medication_fields(
-    clause: str,
-    hit: Match,
-    meds: list[Match],
-    actions: list[Action],
-    author: str,
-    negated: bool,
-    context: str | None,
-    times: list[TimeMention],
-) -> tuple[dict, Action | None]:
-    index = meds.index(hit)
-    previous_end = meds[index - 1].end if index else 0
-    following_start = meds[index + 1].start if index + 1 < len(meds) else len(clause)
-    # В списке может быть препарат, которого ещё нет в словаре. Не забираем
-    # дозу и глагол из соседней позиции только потому, что имя не распознано.
-    original_end = following_start
-    for mark in re.finditer(r"(?<!\d),|,(?!\d)|\b(?:и|либо|или)\b", clause[hit.end:following_start]):
-        prefix = clause[hit.start:hit.end + mark.start()]
-        if prefix.count("(") > prefix.count(")"):
-            continue
-        tail = clause[hit.end + mark.end():following_start].lstrip()
-        if original_end < len(clause) and _FREQUENCY.fullmatch(tail.strip()) and mark[0] == ",":
-            following_start = hit.end + mark.start()
-            break
-        if re.match(r"(?:котор\w*|предпочита\w*|вместо)\b", tail):
-            following_start = hit.end + mark.start()
-            break
-        # Уточнение дозы после запятой остаётся у текущего препарата.
-        if re.match(r"(?:(?:в|по)\s+)?(?:\w+\s+)?доз(?:а|е|ой|ировку|ировка|ировке)\s*[:=–—-]?\s*\d", tail):
-            continue
-        if re.match(r"(?:[а-яa-z-]+\.?\s+){1,3}(?:■|\d)", tail) and not re.match(
-            r"(?:по|до|затем|далее|через|с|утром|вечером|днем)\b", tail
-        ):
-            following_start = hit.end + mark.start()
-            break
-        if re.match(r"■|(?:т|табл?)\.?(?:\s|■)", tail) or re.search(r"\bт(?:абл?)?\.", tail) and _actions(tail, []):
-            following_start = hit.end + mark.start()
-            break
-
-    def crosses_entry(marker: Action) -> bool:
-        between = clause[min(hit.end, marker.end):max(hit.start, marker.start)]
-        if not re.search(r",(?!\d)|\bи\b", between):
-            return False
-        # Даже если в справочнике нашёлся единственный препарат, явная доза
-        # перед разделителем принадлежит предыдущей позиции назначения.
-        return len(meds) > 1 or bool(_DOSE_RE.search(between))
-
-    nearby = [
-        item
-        for item in actions
-        if previous_end <= item.start
-        and item.end <= following_start
-        and not crosses_entry(item)
-    ]
-    action = min(nearby, key=lambda item: _distance(item.start, item.end, hit.start, hit.end), default=None)
-    if (
-        action is None
-        and len(actions) == 1
-        and following_start == original_end
-        and not _DOSE_RE.search(clause, actions[0].end, meds[0].start)
-        and (actions[0].end <= meds[0].start or actions[0].start >= meds[-1].end)
-    ):
-        action = actions[0]
-    if action is None and index and re.search(r"(?:,|\bи)\s*(?:т(?:абл?)?\.?\s*)?$", clause[previous_end : hit.start]):
-        previous_action = next((item for item in reversed(actions) if item.end <= hit.start), None)
-        if (
-            previous_action and previous_action.end <= meds[index - 1].start
-            and not _DOSE_RE.search(clause, previous_action.end, meds[index - 1].start)
-        ):
-            action = previous_action
-    if action:
-        name, intent = action.action, action.intent
-        if name in {"prescribed", "change", "stop", "start"} and re.search(
-            r"\bне\s+(?:был[оаи]?\s+)?$", clause[: action.start]
-        ):
-            negated = True
-    elif context == "prescription":
-        name, intent = "prescribed", "prescription"
-    elif context == "actual":
-        name, intent = "taking", "actual"
-    else:
-        name, intent = "mention", "mention"
-    if intent == "context":
-        historical = name == "stop" and action and any(
-            form.tag.POS == "PRTS" for form in analyzer().parse(clause[action.start:action.end])
-        )
-        intent = "prescription" if author == "clinician" and not historical and not _SELF_ACTION.search(clause) else "actual"
-    if negated and name in {"start", "taking"} and intent == "actual":
-        name = "not_taking"
-    if name == "not_taking":
-        negated = True
-    fields = {"action": name, "intent": intent, "negated": negated}
-    dosage = _dose(clause, hit.end, following_start, times, name_start=hit.start if not index else 0)
-    if not dosage and index == 0:
-        for dose in _DOSE_RE.finditer(clause, 0, hit.start):
-            if not clause[dose.end():hit.start].strip():
-                dosage = _dose(clause, dose.start(), hit.start, times)
-    fields.update(dosage)
-    if strength := _STRENGTH.search(clause, hit.end, following_start):
-        fields["strength"] = strength[0]
-    if len(list(_DOSE_RE.finditer(clause, hit.end, following_start))) > 1 and not (
-        fields.get("strength") or fields.get("prior_dose") or fields.get("dose_fraction")
-    ):
-        fields.update(review_reason="meaning", quality_issue="dose")
-    if _HALF_OF_PRESCRIPTION.search(clause, hit.end, following_start):
-        fields["dose_fraction"] = 0.5
-    frequency = _FREQUENCY.search(clause, hit.end, following_start)
-    if not frequency:
-        # В записи «утром первый, вечером второй» время стоит перед названием.
-        left = clause.rfind(",", previous_end, hit.start) + 1 if index else 0
-        for marker in _FREQUENCY.finditer(clause, left, hit.start):
-            if index and (not left or clause[left:marker.start()].strip()):
-                continue
-            right = action.start if action and marker.end() <= action.start < hit.start else hit.start
-            if _FORM_PREFIX.fullmatch(clause[marker.end():right]):
-                frequency = marker
-    if frequency:
-        fields["frequency"] = frequency[0]
-    portion = clause[hit.end:following_start]
-    if schedule := re.search(
-        r"(?<![■\w.,])\d+(?:[.,]\d+)?\s+(?:утром|вечером|днем|на ночь)"
-        r"(?:\s*(?:,|и)\s*\d+(?:[.,]\d+)?\s+(?:утром|вечером|днем|на ночь))+", portion
-    ):
-        fields.update(frequency=schedule[0], review_reason="meaning", quality_issue="dose")
-    condition = re.search(r"\bпри\s+(?!приеме\b|лечении\b)([а-я]+(?:\s+[а-я]+){0,3})\s*$", portion)
-    if condition or re.search(r"\bпри\s+", portion) or re.match(r"\s*при\s+", clause[:hit.start]):
-        fields.update(review_reason="meaning", quality_issue="condition")
-        if condition and name != "stop" and not has_predicate(condition[1]):
-            fields["reason"] = condition[0].strip()
-    elif not action and re.search(r"\b(?:после|с)\s+\w+ени\w*\s+доз\w*\s*$", clause[:hit.start]):
-        fields.update(review_reason="meaning", quality_issue="action")
-    if name == "stop" and (reason := _REASON.search(clause, action.end if action else hit.end)):
-        fields["reason"] = reason[1].strip(" ,;.")
-    if (duration := _DURATION.search(clause, hit.end, following_start)) and not re.search(
-        r"(?:\b(?:через|спустя|за|до|около|примерно|в)|[-–—])\s*$", clause[: duration.start()]
-    ):
-        days = parse_number(duration["duration"]) * (7 if duration["unit"].startswith("недел") else 1)
-        if days >= 1 and int(days) == days:
-            fields["duration_days"] = int(days)
-    elif single := _SINGLE_DURATION.search(clause, hit.end, following_start):
-        fields["duration_days"] = 7 if single[1] == "неделю" else 1
-    return fields, action
-
-
-def _measurement_fields(
-    clause: str, hit: Match, negated: bool, times: list[TimeMention], right: int
-) -> dict | None:
-    term = hit.term
-    # В «анализ от 12.03.2025 — 6 мг/л» число дня не является результатом.
-    offset = hit.end
-    for when in times:
-        if when.start >= offset and re.fullmatch(r"[\s:]*((?:от|за|на)\s*)?", clause[offset : when.start]):
-            offset = when.end
-            break
-    text = clause[offset:right]
-    if term.calculation in {"lab", "qt", "qtc", "heart_rate", "pulse", "systolic", "diastolic", "ecg"}:
-        if term.calculation != "ecg" and (negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-"))):
-            return {"negated": True, "missing": True} if term.calculation == "lab" else None
-        if term.calculation == "heart_rate":
-            text = text.removeprefix(".")
-        return observation(hit, clause, text)
-    value = _VALUE.match(text)
-    if not value:
-        if negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-")):
-            return {"negated": True, "missing": True}
-        return None
-    position = offset + value.start("value")
-    if re.match(r"\s+\d|[.,]?■", text[value.end():]):
-        # Результат с разрывом посередине нельзя использовать и для расчёта ИМТ.
-        return None
-    if any(time.start <= position < time.end for time in times):
-        return None
-    amount = parse_number(value["value"])
-    unit_match = term.unit_pattern.match(text, value.end()) if term.unit_pattern else None
-    tail = text[unit_match.end() if unit_match else value.end() :]
-    if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d)", tail):
-        return None
-    # Не подставлять единицу по умолчанию вместо явно указанной неизвестной.
-    if not unit_match and re.match(
-        r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*|рост|вес|имт)\b)[а-яa-z%µμ]", tail
-    ):
-        return None
-    unit = None if term.unit_requires_match else term.unit
-    if unit_match:
-        unit = normalized_unit(unit_match[0])
-        if unit.startswith(("балл", "из")) or term.calculation == "bmi":
-            unit = term.unit
-    if term.calculation == "height" and unit_match is None and 1 <= amount <= 3:
-        unit = "м"
-    return {"amount": amount, "unit": unit, **({"comparator": value["cmp"]} if value["cmp"] else {})}
 
 
 def _read_clause(
@@ -902,7 +150,8 @@ def _read_clause(
         and not (
             context == "reply"
             or meds[0].start == 0
-            or _LIST_PREFIX.fullmatch(clause[: meds[0].start])
+            or _med_list(clause[: meds[0].start])
+            or _list_heading(clause[:meds[0].start])
             or rules["prescription_heading"].match(clause)
             or rules["taken_heading"].match(clause)
         )
@@ -947,42 +196,12 @@ def _read_clause(
             uncertain = True
             fields.update(review_reason="meaning", quality_issue="condition")
         elif term.fact_type == "event":
-            # Раздел плана, направление и список процедур не подтверждают проведения.
-            before, after = clause[:hit.start], clause[hit.end:]
-            outcome = re.search(r"\b(?:исход|итог|результат|заключение)\w*\s+$", before)
-            if outcome and len(re.findall(r"[-–—]\s*\d+\b", after)) > 1:
-                # Бланк с несколькими альтернативами не подтверждает выбор одной из них.
+            details = _event_fields(
+                clause, hit, context, actions, author, times, negated, check_denial, facts, quote_start, end
+            )
+            if details is None:
                 continue
-            if outcome:
-                # В одной строке формы бывает несколько полей с названием
-                # события. Цитата у них общая, второго утверждения нет.
-                if any(
-                    entry["code"] == term.code and entry["start"] == quote_start and entry["end"] == end
-                    and entry.get("intent") in {None, "mention"} and entry["negated"] == negated
-                    for entry in facts
-                ):
-                    continue
-                fields.update(review_reason="meaning", quality_issue="action", _outcome=True)
-                if term.code == "consultation":
-                    fields["intent"] = "mention"
-            elif re.search(r"\b(?:до|после)\s+(?:\w+\s+)?$", before):
-                fields.update(intent="mention", review_reason="meaning", quality_issue="action")
-            elif (
-                context == "prescription"
-                or re.search(r"\b(?:направлен[аоы]?|направление|направля\w*|показания)\s+на\s+$", before)
-                or any(item.intent == "prescription" for item in actions)
-            ):
-                fields.update(intent="prescription", review_reason="meaning", quality_issue="action")
-            elif (
-                clause.endswith(":")
-                or not actions and not negated and (
-                    re.search(r"\bна\s+$", clause[:hit.start]) and not has_predicate(clause[:hit.start].rsplit(",", 1)[-1])
-                    or author == "clinician" and not times and not has_predicate(clause)
-                )
-            ):
-                fields.update(intent="mention", review_reason="meaning", quality_issue="action")
-            elif actions:
-                fields["intent"] = "actual"
+            fields.update(details)
         literal = clause[hit.start : hit.end]
         if term.code == "consultation" or (
             term.fact_type == "event" and not fields.get("intent") and not negated
@@ -1073,117 +292,6 @@ def _append_fact(facts: list[dict], base: dict, fields: dict):
         facts.append({**facts[-1], "code": target.code, "label": target.label, "amount": second})
 
 
-def _bmi_values(entries: list[dict], calculations: dict[str, Term]) -> dict | None:
-    values = {}
-    for fact in entries:
-        kind = calculations[fact["code"]].calculation
-        if (kind == "height" and fact.get("unit") not in {"м", "см"}) or (
-            kind == "weight" and fact.get("unit") not in {"кг", "г"}
-        ):
-            return None
-        factor = {"см": 0.01, "г": 0.001}.get(fact.get("unit"), 1)
-        value = fact["amount"] * factor
-        if kind in values and values[kind] != value:
-            return None
-        values[kind] = value
-    height, weight = values.get("height", 0), values.get("weight", 0)
-    if not (0.5 <= height <= 3 and 10 <= weight <= 700):
-        return None
-    return {"amount": round(weight / height**2, 1)}
-
-
-def derive_bmi(facts: list[dict]) -> list[dict]:
-    """Рассчитать ИМТ из измерений одного документа и сохранить обе цитаты."""
-    calculations = {term.code: term for term in _terms() if term.calculation in {"height", "weight", "bmi"}}
-    bmi = next(term for term in calculations.values() if term.calculation == "bmi")
-    measurements = defaultdict(list)
-    existing = {
-        fact.get("date")
-        for fact in facts
-        if fact.get("code") == bmi.code and "amount" in fact and not fact.get("negated")
-    }
-    for fact in facts:
-        if (
-            fact.get("code") not in calculations
-            or fact.get("date") in existing
-            or fact.get("precision") not in {"day", "unknown"}
-            or fact.get("negated")
-            or fact.get("uncertain")
-            or fact.get("review_reason")
-            or fact.get("subject", "patient") != "patient"
-            or fact.get("comparator")
-            or "amount" not in fact
-        ):
-            continue
-        measurements[(fact.get("date"), fact.get("author"))].append(fact)
-    derived = []
-    for (measured_on, _), entries in measurements.items():
-        if not measured_on and len({fact.get("fragment_id") for fact in entries}) > 1:
-            continue
-        value = _bmi_values(entries, calculations)
-        if value is None:
-            continue
-        evidence = [
-            {key: item[key] for key in ("fragment_id", "start", "end") if key in item} for item in entries
-        ]
-        unique = [dict(items) for items in dict.fromkeys(tuple(item.items()) for item in evidence)]
-        first = entries[0]
-        last_end = (
-            max(item["end"] for item in unique)
-            if len({item.get("fragment_id") for item in unique}) == 1
-            else first["end"]
-        )
-        derived.append(
-            {
-                **{
-                    key: first[key]
-                    for key in ("fragment_id", "date", "precision", "date_origin", "author", "start")
-                    if key in first
-                },
-                "end": last_end,
-                "fact_type": "measurement",
-                "code": bmi.code,
-                "label": bmi.label,
-                "unit": bmi.unit,
-                "negated": False,
-                "uncertain": False,
-                "derived": True,
-                "evidence": unique,
-                **value,
-            }
-        )
-    return derived
-
-
-@lru_cache
-def observation_codes() -> frozenset[str]:
-    # У прежних лабораторных показателей с заданной единицей уже есть ключи и решения врача.
-    return frozenset(
-        t.code
-        for t in _terms()
-        if t.code
-        and (
-            t.calculation
-            in {
-                "heart_rate",
-                "pulse",
-                "systolic",
-                "diastolic",
-                "qt",
-                "qtc",
-                "ecg",
-                "bazett",
-            }
-            or (t.calculation == "lab" and not t.unit)
-        )
-    )
-
-
-def derive_qtc(facts: list[dict]) -> list[dict]:
-    """Рассчитать QTc по Базетту независимо от указанного в заключении QTc."""
-    return bazett_results(facts, {term.calculation: term for term in _terms() if term.calculation})
-
-
 def _mark_subject(facts: list[dict], header: tuple[int, int] | None):
     for fact in facts:
         fact.update(subject="unclear", review_reason="subject")
@@ -1194,19 +302,32 @@ def _mark_subject(facts: list[dict], header: tuple[int, int] | None):
                 quotes.insert(0, span)
 
 
-def _adjacent_code_title(text: str, prior: dict, first: dict) -> bool:
-    """Расшифровка сразу за более точным кодом, без смены контекста."""
-    code = prior.get("code") or ""
-    category = first.get("code") or ""
-    return (
-        prior["fact_type"] == first["fact_type"] == "diagnosis"
-        and "." in category and code != category and code.startswith(category)
-        and prior["label"] == code and prior["end"] <= first["start"]
-        and not text[prior["end"]:first["start"]].strip(". \t")
-        and text[prior["start"]:prior["end"]].rstrip().endswith(code)
-        and not prior.get("review_reason") and not first.get("review_reason")
-        and all(prior.get(k) == first.get(k) for k in ("author", "date", "negated", "uncertain", "precision"))
-    )
+def _dialogue_address(clause: str, items: list[dict]) -> bool:
+    """Не присваивать собеседнику вопросы и согласуемое с ним будущее действие."""
+    if not any(item["fact_type"] in {"medication", "event"} for item in items):
+        return False
+    for word in re.findall(r"\b[а-я]+\b", clause)[:5]:
+        form = analyzer().parse(word)[0].tag
+        if form.POS == "VERB" and (
+            form.mood == "impr" or form.person == "2per"
+            or form.person == "1per" and form.number == "plur" and form.tense == "futr"
+        ):
+            return True
+    return False
+
+
+def _previous_question(text: str, start: int) -> tuple[int, int] | None:
+    """Учитывать, о ком спрашивают, в коротком ответе без явного подлежащего."""
+    prefix = text[max(0, start - 500):start]
+    question = re.search(r"([^.!?;\n]+\?)[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*$", prefix)
+    if not question:
+        return None
+    for word in re.findall(r"\b[а-я]+\b", _fold(question[1])):
+        form = analyzer().parse(word)[0].tag
+        if form.POS == "NPRO" and form.person == "3per":
+            left = start - len(prefix)
+            return left + question.start(1), left + question.end(1)
+    return None
 
 
 def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
@@ -1222,13 +343,31 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     drug_question = False
     previous = []
     section = None
+    section_span = None
     header = study = None
     prior_person = None
     kinds = {t.code: t.calculation for t in _terms() if t.calculation}
     lines = study_lines(_fold(text))
     scopes = study_scopes(lines)
     for line_index, source_line in enumerate(lines):
+        if not source_line:
+            continue
         scope = scopes.get(line_index)
+        if not scope and (doc_type in _CLINICAL_TYPES or doc_type == "informant_record"):
+            for following_index in range(line_index + 1, len(lines)):
+                following = lines[following_index]
+                if (
+                    not source_line.endswith(("\n", "\r")) or following_index in scopes
+                    or not (
+                        _wrapped_regimen(source_line.rstrip(), following.strip())
+                        or (field := re.match(r"^\s*[а-я]+\b", following)) and
+                        _administrative_heading(source_line.rstrip(), following[field.end():])
+                    )
+                ):
+                    break
+                # Пробелы той же длины сохраняют смещения в исходном документе.
+                source_line = source_line.replace("\r", " ").replace("\n", " ") + following
+                lines[following_index] = ""
         skip = scope.skip if scope else 0
         usable = source_line[skip:]
         line = usable.strip()
@@ -1237,7 +376,11 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
         if not line or skip:
             prior_person = None
             previous = []
-            section = None
+            if not (
+                not line and section_span and not text[section_span[1]:line_offset].strip()
+                and line_index + 1 < len(lines) and re.match(r"\s*(?:[-–—•]|\d+[.)])", lines[line_index + 1])
+            ):
+                section = section_span = None
             header = study = None
             drug_question = False
             if not line:
@@ -1256,12 +399,14 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
             )
             previous = []
             section = None
+            section_span = None
             header = study = None
             continue
         role, body = speaker(line)
         author = role or default_author
         if role:
             prior_person = None
+            section = section_span = None
         line_offset += len(line) - len(body)
         line = body
         cursor = 0
@@ -1269,13 +414,13 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
         drug_question = (
             author == "clinician" and line.endswith("?") and bool(_language()["drug_question"].search(line))
         )
-        if _language()["prescription_heading"].match(line):
-            section = "prescription"
-        elif _language()["taken_heading"].match(line):
-            section = "actual"
+        if heading := _list_heading(line):
+            section, length = heading
+            section_span = (line_offset, line_offset + length)
         elif re.match(r"^\s*[а-я][а-я\s-]{1,34}:\s*", line):
-            section = None
+            section = section_span = None
         context = "reply" if replying else section
+        list_span = section_span
         # Разделитель табличных ячеек заменяем без изменения позиций цитат.
         if re.match(r"^[^;]{1,60};\s*[<>≤≥]?\d+(?:[.,]\d+)?\s*;[^;]+;\s*[\d<>≤≥]", line):
             line = line.replace(";", "|")
@@ -1341,19 +486,50 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 previous = []
                 study = None
             elif clause:
+                if cursor and (heading := _list_heading(clause)):
+                    context, length = heading
+                    list_span = (start, start + length)
+                # Новое самостоятельное сказуемое завершает предыдущий перечень.
+                # Своё действие у текущей позиции извлекается из её же текста.
+                if list_span and list_span[1] <= start and has_predicate(clause):
+                    context = list_span = section = section_span = None
                 previous = _read_clause(
                     clause, start, start + len(clause), doc_date, author, context, previous
                 )
+                if list_span and context and list_span[1] <= start:
+                    for item in previous:
+                        if (
+                            item["fact_type"] not in {"medication", "event"} or item.get("intent") != context
+                            or item.get("evidence") or item.get("action") in {"change", "stop", "not_taking"}
+                        ):
+                            continue
+                        item["evidence"] = [
+                            {"start": list_span[0], "end": list_span[1]},
+                            {"start": item["start"], "end": item["end"]},
+                        ]
                 study = study_context(study, clause, start, author, previous, kinds)
                 # Реплики без подписей не доказывают, что говорит сам пациент.
                 if (
-                    doc_type == "interview_transcript" and not role and not _language()["first_person"].search(clause)
+                    doc_type in {"interview_transcript", "informant_interview"}
+                    and not role and not _language()["first_person"].search(clause)
                     and (re.search(r"\b(?:вы|вас|вам|ваш\w*)\b", clause) or (
                         line_index + 1 < len(lines) and re.match(r"\s*нет\b", lines[line_index + 1])
-                    ))
+                    ) or _dialogue_address(clause, previous))
                 ):
                     for item in previous:
                         item.update(review_reason="meaning", quality_issue="author", author="unknown")
+                        if item["fact_type"] == "event" and not item.get("intent"):
+                            item["intent"] = "mention"
+                if (
+                    prior_person and doc_type in _CLINICAL_TYPES and not scope and not cursor
+                    and separate_study(_fold(text[slice(*prior_person)]), clause)
+                ):
+                    prior_person = None
+                if (
+                    previous and not prior_person and not role and not cursor and not has_predicate(clause)
+                    and doc_type in {"interview_transcript", "informant_interview"}
+                ):
+                    prior_person = _previous_question(text, start)
                 if needs_antecedent(clause, author, prior_person is not None):
                     _mark_subject(previous, prior_person)
                 elif subject == "unclear" or (scope and scope.review):
@@ -1362,6 +538,18 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                     # Оставляем точный код и обе части цитаты для проверки врачом.
                     facts[-1].update(end=previous.pop(0)["end"], review_reason="meaning", quality_issue="meaning")
                 facts.extend(previous)
+            if (
+                delimiter and delimiter[0] == ";" and subject == "patient"
+                and not any(item.get("review_reason") or item.get("negated") for item in previous)
+                and (shared := _list_continuation(clause))
+            ):
+                context, list_span = shared, (start, start + len(clause))
+            elif list_span != section_span and (
+                not delimiter or delimiter[0] != ";" or not previous
+                or not all(item.get("intent") == context and item.get("action") in {"taking", "prescribed"}
+                           and not item.get("review_reason") for item in previous)
+            ):
+                context, list_span = section, section_span
             if clause:
                 prior_person = (start, start + len(clause)) if third_party_reference(clause) else None
             # В «у отца диабет, принимает ...» после запятой субъект не меняется.

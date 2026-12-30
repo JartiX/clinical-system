@@ -4,7 +4,9 @@ from datetime import date
 
 import pytest
 
-from app.extraction.rules import derive_bmi, extract, normalize_candidate
+from app.extraction.measurement_values import derive_bmi
+from app.extraction.rules import extract
+from app.extraction.term_matching import normalize_candidate
 from app.facts.courses import summarize
 
 REFERENCE = date(2025, 6, 18)

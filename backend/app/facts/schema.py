@@ -84,7 +84,7 @@ def corrected_value(original: dict, changes: dict) -> dict:
     fields = {k: v for k, v in original.items() if k in Correction.model_fields}
     fixed = Correction.model_validate(fields | changes).model_dump(mode="json")
     if any(fixed[key] != original.get(key) for key in ("fact_type", "label", "code")):
-        from ..extraction.rules import normalize_candidate
+        from ..extraction.term_matching import normalize_candidate
 
         code, _ = normalize_candidate(fixed["fact_type"], fixed["label"])
         # Код из прежней версии не является выбором врача для нового названия.

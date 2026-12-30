@@ -29,7 +29,7 @@ _TIME = (
     r"(?:утром?|вечер(?:ом)?|дн[её]м|(?:в\s+)?обед|на\s+ночь|н/\s*н(?:очь)?|"
     r"каждое\s+утро|каждый\s+вечер|в\s+(?:[01]?\d|2[0-3]):[0-5]\d)"
 )
-_TIMES = rf"{_TIME}(?:(?:\s*,\s*|\s+(?:и\s+)?){_TIME}){{0,5}}"
+_TIMES = rf"{_TIME}(?:(?:\s*[,/]\s*|\s+(?:и\s+)?){_TIME}){{0,5}}"
 _WITH_TIME = rf"(?:\s*\(\s*(?:{_TIMES}|день)\s*\)|[ ,]+{_TIMES})?"
 _DAILY = re.compile(_DAILY_COUNT + _WITH_TIME, re.IGNORECASE)
 _AS_NEEDED = r"по\s+(?:потребности|необходимости|требованию)"
@@ -57,7 +57,11 @@ def daily_count(value: str | None, quotes=()) -> int | None:
 
 
 def frequency_key(value: str) -> int | str:
-    return daily_count(value) or value
+    # При сравнении курсов одинаковая кратность не отменяет разницу во времени.
+    count = daily_count(value)
+    if count and (time := re.search(_TIMES, value, re.IGNORECASE)):
+        return f"{count} {time[0].casefold()}"
+    return count or value
 
 
 def medication_state(item: dict) -> bool | None:

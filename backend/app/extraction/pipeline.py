@@ -25,14 +25,10 @@ from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import sources_match
 from ..models import Document, Fact, IngestionRun, Patient
 from .catalog import active_catalog, catalog_revision, relevant_revision, term_key
+from .measurement_values import derive_bmi, derive_qtc, observation_codes
 from .model import InterruptedExtraction, model_candidates
-from .rules import (
-    derive_bmi,
-    derive_qtc,
-    extract,
-    normalize_candidate,
-    observation_codes,
-)
+from .rules import extract
+from .term_matching import normalize_candidate
 
 
 def _same_mention(item, candidate):

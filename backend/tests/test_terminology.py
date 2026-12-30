@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.extraction.catalog import active_catalog, terms
-from app.extraction.rules import normalize_candidate
+from app.extraction.term_matching import normalize_candidate
 from app.models import AuditEvent
 
 from . import test_auth

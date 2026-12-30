@@ -4,8 +4,9 @@ from datetime import date
 
 import pytest
 
+from app.extraction.measurement_values import derive_qtc
 from app.extraction.measurements import reference_status
-from app.extraction.rules import derive_qtc, extract
+from app.extraction.rules import extract
 
 DAY = date(2025, 6, 12)
 

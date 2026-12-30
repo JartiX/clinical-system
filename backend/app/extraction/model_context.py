@@ -4,21 +4,16 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from ..facts.medication import FREQUENCY as _FREQUENCY
 from ..facts.schema import Fields
 from ..morphology import analyzer
 from .dates import find_time_mentions
-from .language import (
-    has_dependent_person_form,
-    needs_antecedent,
-    reported_author,
-    speaker,
-    subject_of,
-    third_party_reference,
-)
+from .dosage import _DOSE_RE
+from .language import ASSERTION_BREAK, reported_author, speaker, subject_of
 from .language import language as _language
-from .rules import _DOSE_RE, _FREQUENCY, _actions, _fold, _matches
+from .medication_actions import _actions
+from .term_matching import _fold, _matches
 
-_BREAK = re.compile(r"[!?;]+|(?<!\bтаб)\.(?!\d)|\n+")
 _NEGATIVE = re.compile(r"\b(?:нет|не|никогда|отрицаю|отсутству\w*)\b")
 _HESITATION = re.compile(r"\b(?:не (?:помню|знаю|уверен\w*)|может быть|вроде|кажется|бы)\b")
 _COLLOQUIAL = {
@@ -131,7 +126,7 @@ def resolve_assertion(
     if (
         assertion is None
         and "?" not in quote
-        and not (fields.fact_type == "medication" and _BREAK.search(_fold(quote).rstrip(".!; ")))
+        and not (fields.fact_type == "medication" and ASSERTION_BREAK.search(_fold(quote).rstrip(".!; ")))
     ):
         return None
     if assertion is not None and (not isinstance(assertion, str) or not assertion.strip()):
@@ -141,12 +136,12 @@ def resolve_assertion(
     if full.endswith("?") or not re.match(r"^[ \t]*(?:[.!;\n\r]|$)", doc.text[end:]):
         raise ValueError()
     # Отдельная строка после знака препинания всё ещё является одной границей.
-    split = _BREAK.search(full)
+    split = ASSERTION_BREAK.search(full)
     if not split or split.start() < start - left:
         raise ValueError()
     topic_author, topic = speaker(full[: split.start()].strip())
     second = full[split.end() :].lstrip()
-    if not second or _BREAK.search(second) or re.search(r"\n\s*\n", full):
+    if not second or ASSERTION_BREAK.search(second) or re.search(r"\n\s*\n", full):
         raise ValueError()
     author, reply = speaker(second)
     reply = reply.lstrip("—–- ")
@@ -221,57 +216,6 @@ def resolve_assertion(
     return Assertion(offset, reply, anchor)
 
 
-def adjacent_subject(text: str, start: int, quote: str, author: str) -> dict | None:
-    """Вернуть соседнюю фразу о другом лице, когда новая фраза не называет субъекта."""
-    if not needs_antecedent(speaker(_fold(quote))[1], author, previous_person=True):
-        return None
-    base = max(0, start - 500)
-    prefix = text[base:start]
-    delimiters = list(_BREAK.finditer(_fold(prefix)))
-    if not delimiters:
-        return None
-    last = delimiters[-1]
-    if speaker(_fold(prefix[last.end() :]))[1].strip():
-        return None
-    # Точка и перенос перед одной репликой служат общей границей.
-    while len(delimiters) > 1 and not prefix[delimiters[-2].end() : delimiters[-1].start()].strip():
-        delimiters.pop()
-    end = delimiters[-1].end()
-    left = delimiters[-2].end() if len(delimiters) > 1 else 0
-    if (base and not left) or re.search(r"\n\s*\n", prefix[end - 1 :]):
-        return None
-    raw = prefix[left:end]
-    if not third_party_reference(speaker(_fold(raw))[1]):
-        return None
-    return {
-        "start": base + left + len(raw) - len(raw.lstrip()),
-        "end": base + left + len(raw.rstrip()),
-    }
-
-
-def stale_subject_evidence(text: str, start: int, end: int, item: dict) -> bool:
-    """Распознать устаревшую ссылку на мнимого участника в соседней фразе."""
-    prior = item.get("_subject_evidence")
-    if (
-        not prior or item.get("subject") != "unclear" or item.get("author") != "patient"
-        or item.get("fact_type") != "symptom"
-        or not 0 <= prior["start"] < prior["end"] <= start < end <= len(text)
-        or text[prior["end"] : start].strip(" .!?;\r\n\t")
-    ):
-        return False
-    quote = _fold(text[start:end])
-    preceding = _fold(text[prior["start"] : prior["end"]])
-    return bool(
-        re.match(r"^(?:также\s+)?жалобы\s+на\b", quote)
-        and subject_of(quote, "patient") == "patient"
-        and not third_party_reference(quote)
-        and has_dependent_person_form(preceding)
-        and not third_party_reference(preceding)
-        and subject_of(preceding, "patient") == "patient"
-        and not needs_antecedent(preceding, "patient")
-    )
-
-
 def supported_action(action: str, evidence: str, quote: str) -> bool:
     """Глагол сам по себе не доказывает приём. Сверяем действие и его отрицание."""
     evidence = _fold(evidence)
@@ -289,28 +233,6 @@ def has_negation(text: str) -> bool:
     """Проверить наличие маркера отрицания независимо от его области действия."""
     folded = _fold(text)
     return any(pattern.search(folded) for pattern in (_NEGATIVE, _language()["negation_before"]))
-
-
-def subject_evidence(text: str, start: int, context: str) -> dict:
-    """Соседняя фраза может потребовать проверки, но не создаёт самостоятельного факта."""
-    if not isinstance(context, str) or not context.strip() or len(context) > 400:
-        raise ValueError()
-    left = text.rfind(context, 0, start)
-    if (
-        left < 0
-        or text.find(context) != text.rfind(context)
-        or (left and text[left - 1].isalnum() and context[0].isalnum())
-    ):
-        raise ValueError()
-    if not any(ch.isalpha() for ch in context) or re.search(r"[.!?;]\s+\S|\n", context.strip()):
-        raise ValueError()
-    end = left + len(context)
-    gap = text[end:start]
-    if re.search(r"\n\s*\n", text[left:start]) or not re.fullmatch(r"[\s.!?;:—–-]*", gap):
-        raise ValueError()
-    if not gap and context[-1].isalnum() and text[start].isalnum():
-        raise ValueError()
-    return {"start": left, "end": end}
 
 
 def quoted_frequency(

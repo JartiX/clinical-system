@@ -3,26 +3,18 @@
 import re
 from itertools import pairwise
 
+from ..facts.medication import FREQUENCY as _FREQUENCY
 from ..facts.schema import Fields
 from ..morphology import analyzer
 from .catalog import Term, terms
 from .dates import find_time_mentions
+from .dosage import _DOSE_RE, _dose
 from .language import language as _language
 from .language import speaker, temporal_boundary
+from .medication_actions import _actions, _medication_fields
 from .model_context import Assertion, has_negation, quoted_frequency, supported_action
-from .rules import (
-    _DOSE_RE,
-    _FREQUENCY,
-    _LIST,
-    Match,
-    _actions,
-    _dose,
-    _fold,
-    _matches,
-    _medication_fields,
-    _negated,
-    normalize_candidate,
-)
+from .negation import _LIST, _negated
+from .term_matching import Match, _fold, _matches, normalize_candidate
 from .term_text import term_name, valid_unit
 
 
@@ -130,7 +122,7 @@ def _literal_term(
 def _literal_medication(fields, text, literal, matches, dates):
     """Проверить связь действия и дозы именно с найденным названием препарата."""
     meds = [hit for hit in matches if hit.term.fact_type == "medication"]
-    actions = _actions(text)
+    actions = _actions(text, meds)
     if _language()["allergy_context"].search(text):
         raise ValueError()
     local, action = _medication_fields(
@@ -357,7 +349,7 @@ def validate_attributes(
         )
     if fields.dose is not None:
         dosage = literal_medication if literal_medication is not None else _dose(text, 0, len(text), dates)
-        if _fold(fields.dose) != dosage.get("dose_text"):
+        if not dosage.get("dose") or _fold(fields.dose) != dosage.get("dose_text"):
             raise ValueError()
         if assertion and len(list(_DOSE_RE.finditer(text))) != 1:
             raise ValueError()

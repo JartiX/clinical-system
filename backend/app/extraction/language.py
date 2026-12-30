@@ -9,6 +9,19 @@ from ..content import get_content
 from ..morphology import analyzer
 from .catalog import base_terms
 
+CLINICAL_TYPES = frozenset({
+    "psychiatric_exam",
+    "specialist_consultation",
+    "day_hospital",
+    "referral",
+    "emergency_visit",
+    "discharge_summary",
+    "progress_note",
+    "stage_epicrisis",
+    "instrumental_study",
+})
+ASSERTION_BREAK = re.compile(r"[!?;]+|(?<!\bтаб)\.(?!\d)|\n+")
+
 
 @lru_cache
 def language() -> dict:
@@ -49,7 +62,11 @@ def _specialties() -> set[str]:
 @lru_cache(maxsize=1024)
 def _staff(word: str) -> bool:
     normal = analyzer().parse(word)[0].normal_form
-    return normal in _specialties() or bool(language()["staff"].fullmatch(normal))
+    # У сложных специальностей сохраняется вторая основа («нейрохирург»).
+    return any(
+        role in _specialties() or language()["staff"].fullmatch(role)
+        for role in (normal, *(normal[i:] for i in range(2, len(normal) - 5)))
+    )
 
 
 @lru_cache(maxsize=8192)
@@ -98,22 +115,102 @@ def reported_author(text: str, fallback: str | None = None) -> str | None:
     return fallback
 
 
+def _owner(prefix: str) -> bool:
+    """Между «у» и владельцем допустимы определения, но не другое подлежащее."""
+    match = _OWNER.search(prefix)
+    if not match:
+        return False
+    return not any(
+        _PATIENT.fullmatch(word) or _main_form(word).POS in {"NOUN", "VERB"}
+        for word in match[0].split()[1:]
+    )
+
+
+def _patient_actor(text: str) -> bool:
+    """«Затем пациент сообщил» меняет тему, а «со слов мужа пациентки» — нет."""
+    for word in re.finditer(r"\bпациент[а-я]*\b", text):
+        form = _main_form(word[0])
+        if form.case == "nomn" and form.number == "sing":
+            return True
+    return False
+
+
 def _dependent_noun(text: str, word: re.Match) -> bool:
     """Отличать объект переживаний и зависимое существительное от действующего лица."""
     before = text[: word.start()]
     forms = analyzer().parse(word[0])
+    after = text[word.end():].lstrip()
+    if _owner(before) or language()["personal_action"].match(after):
+        return False
+    # В составной должности второе слово уточняет специальность того же врача.
+    if (head := re.search(r"\b([а-я]+)-$", before)) and _staff(head[1]):
+        base = _main_form(head[1])
+        if any((p.tag.case, p.tag.number) == (base.case, base.number) for p in forms):
+            return True
+    # Между двумя однородными инфинитивами дополнение не является
+    # самостоятельным действующим лицом («стал опасаться коллег, избегать встреч»).
+    if forms[0].tag.number == "plur" and not person_cases(word[0]).intersection({"nomn", "datv"}):
+        previous = re.search(r"\b([а-я]+)\s+$", before)
+        following = re.match(r",\s*([а-я]+)\b", after)
+        if (
+            previous and following and _main_form(previous[1]).POS == _main_form(following[1]).POS == "INFN"
+            and _main_form(previous[1]).transitivity == "intr"
+            and not language()["other_treatment"].search(text)
+        ):
+            return True
+    # В «сестре объясняет, что...» адресат в дательном падеже не
+    # является подлежащим. У получателя назначения иная роль.
+    if any(p.tag.case == "datv" for p in forms) and not language()["other_treatment"].search(text):
+        if (
+            forms[0].tag.number == "plur" and re.search(r"\b(?:о|об)\s+(?:[а-я]+\s+){1,2}$", before)
+            and (predicate := re.match(r"не\s+([а-я]+)\b", after))
+        ):
+            form = _main_form(predicate[1])
+            if form.POS == "VERB" and form.number == "sing" and form.transitivity == "tran":
+                return True
+        speech = re.match(r"([а-я]+)\s*,\s*что\b", after)
+        if not speech and re.match(r",\s*что\b", after):
+            speech = re.search(r"\b([а-я]+)\s+$", before)
+        if speech:
+            verb = _main_form(speech[1])
+            if verb.POS == "VERB" and verb.number == "sing" and (
+                verb.transitivity == "tran" or _patient_actor(before)
+            ):
+                return True
+        # У «по цветам» несколько одинаково вероятных словарных разборов.
+        # Дательный после предлога сам по себе не задаёт нового субъекта.
+        if re.search(r"\bпо\s+$", before) and any(
+            p.tag.case == "datv" and p.tag.animacy == "inan" for p in forms
+        ):
+            return True
+    # Родительный падеж после предлога здесь указывает на сопровождающего.
+    if any(p.tag.case == "gent" for p in forms):
+        escort = re.search(r"\bв\s+сопровождении\s+((?:[а-я]+\s+){0,2})$", before)
+        if escort and all(_main_form(w).POS == "ADJF" for w in escort[1].split()):
+            return True
     # В «переживает за брата» форма винительного совпадает с родительным.
     if re.search(r"(?<!-)\bза\s+$", before) and any(p.tag.case == "accs" for p in forms):
         return True
     if re.search(r"\b(?:страх|боязнь)\s+$", before) and any(p.tag.case == "gent" for p in forms):
         return True
+    # В отрицательной именной конструкции словарь иногда предлагает
+    # только одушевлённую форму, несовместимую с согласованным определением.
+    if re.match(r"нет\b", after) and (modifier := re.search(r"\b([а-я]+)\s+$", before)):
+        singular = any(
+            p.tag.POS == "ADJF" and p.tag.case == "gent" and p.tag.number == "sing"
+            for p in analyzer().parse(modifier[1])
+        )
+        if singular and all(
+            p.tag.number == "plur" and p.tag.case == "nomn" for p in forms
+        ):
+            return True
     # «Отёки лица», «отёки рук и лица»: у второго существительного
     # есть неодушевлённый разбор в родительном падеже. «У третьего лица»
     # и «доверенные лица» сохраняют исходную проверку человека.
     if not any(p.tag.animacy == "inan" and p.tag.case == "gent" for p in forms):
         return False
     head = re.search(r"\b([а-я]+)\s+(?:и\s+)?$", before)
-    if not head or _OWNER.search(before):
+    if not head:
         return False
     return any(
         p.tag.POS == "NOUN" and p.tag.animacy == "inan"
@@ -142,7 +239,7 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
         )
         if _modifies_noun(word[0], after) or _dependent_noun(text, word):
             continue
-        owner = "gent" in cases and (study or _OWNER.search(before))
+        owner = "gent" in cases and (study or _owner(before))
         recipient = "datv" in cases and treatment
         actor = "nomn" in cases and (
             rules["personal_action"].match(after) or _PAST_INTAKE.match(after) or _END_INTAKE.match(after)
@@ -151,7 +248,7 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
         is_staff = _staff(word[0])
         if is_staff and re.search(
             r"\b(?:(?:консультаци\w*|наблюдени\w*|осмотр\w*|прием\w*|обследовани\w*|экг)\s+(?:у\s+)?"
-            r"|(?:был[аи]?|обратил(?:ся|ась))\s+[ку]\s+)$", before
+            r"|(?:был[аи]?|наблюда\w*ся|обратил(?:ся|ась))\s+[ку]\s+)$", before
         ):
             continue
         if owner or recipient or (actor and not is_staff):
@@ -235,6 +332,7 @@ def needs_antecedent(text: str, author: str, previous_person: bool = False) -> b
         author not in {"patient", "clinician", "informant"}
         or language()["first_person"].search(text)
         or language()["new_subject"].match(text)
+        or _patient_actor(text)
     ):
         return False
     return previous_person or bool(

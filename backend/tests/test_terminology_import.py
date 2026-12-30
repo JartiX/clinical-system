@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.extraction.catalog import Term, active_catalog, base_terms
-from app.extraction.rules import normalize_candidate
+from app.extraction.term_matching import normalize_candidate
 from app.models import AuditEvent
 from app.terminology.exchange import LIMIT, MAX_ROWS, Planner, export_parts, parse
 

@@ -9,7 +9,7 @@ from .dates import find_time_mentions
 from .measurements import invalid_observation, reading_pattern
 
 if TYPE_CHECKING:
-    from .rules import Match
+    from .term_matching import Match
 
 
 _REPEAT = r"повторно(?:\s*[:=]\s*|\s+)"

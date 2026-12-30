@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING
 
 from ..morphology import analyzer
 from .dates import find_time_mentions, parse_number
-from .language import boundaries, reported_author, speaker, subject_of
+from .language import boundaries, person_cases, reported_author, speaker, subject_of
 
 if TYPE_CHECKING:
     from .catalog import Term
-    from .rules import Match
+    from .term_matching import Match
 
 
 _NUMBER = r"\d{1,7}(?:[.,]\d{1,7})?"
@@ -343,6 +343,28 @@ def _unclear_heading(lead: str, heading: re.Match) -> bool:
         return True
     suffix = title[heading.end() :].strip()
     return bool(re.fullmatch(r"[а-я]{3,48}", suffix) and not analyzer().word_is_known(suffix))
+
+
+def separate_study(previous: str, current: str) -> bool:
+    """Новый бланк после нумерованного заключения не наследует его объекты исследования."""
+    title, separator, _ = current.partition(":")
+    heading = _STUDY.match(title)
+    if not separator or not heading or _unclear_heading(title, heading):
+        return False
+    if not re.search(r"№\s*[\d■]+", previous) or subject_of(title, "clinician", study=True) != "patient":
+        return False
+    # Одушевлённая форма множественного числа в результате исследования
+    # сама по себе не называет владельца. Явную принадлежность не снимаем.
+    found = False
+    for word in re.findall(r"\b[а-я]{3,48}\b", previous):
+        form = analyzer().parse(word)[0].tag
+        if form.POS == "VERB":
+            return False
+        if person_cases(word):
+            if form.number != "plur" or form.case != "nomn":
+                return False
+            found = True
+    return found
 
 
 def study_lines(text: str) -> list[str]:

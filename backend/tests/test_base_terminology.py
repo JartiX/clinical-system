@@ -5,7 +5,8 @@ import uuid
 from sqlalchemy import select
 
 from app.extraction.catalog import active_catalog, base_terms, terms
-from app.extraction.rules import extract, normalize_candidate
+from app.extraction.rules import extract
+from app.extraction.term_matching import normalize_candidate
 from app.models import TerminologyBaseEdit
 from app.terminology.exchange import Planner, parse
 

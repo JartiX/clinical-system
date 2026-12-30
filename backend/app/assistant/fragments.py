@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session, selectinload
 
 from ..extraction.catalog import relevant_revision
-from ..extraction.rules import _fold, _matches
+from ..extraction.term_matching import _fold, _matches
 from ..extraction.windows import SIZE, Window
 from ..facts.repository import text_documents
 from ..model_privacy import require_safe_text, sources_match
