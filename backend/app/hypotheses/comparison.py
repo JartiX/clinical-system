@@ -5,16 +5,18 @@ from difflib import SequenceMatcher
 
 from ..deidentification.masking import scan
 from ..model_gateway import GatewayError
+from .grade_review import grade_findings
 from .missing_points import (
     _field,
     _page_bodies,
     section_context,
     validate_additions,
 )
-from .passage_sources import continuations
+from .passage_sources import continuations, long_comments
 from .point_splitting import _key, embedded_points
 from .printed_pages import read_layers, render_page
 from .proofreading import Passage, build_prompt, validate_reply
+from .recognition import independent_edits
 from .section_context import passage_boundaries, point_comment
 from .structure import _key as _source_key
 
@@ -141,7 +143,7 @@ def _next_page(pdf, page, snapshot, images_allowed, verified_public):
     return image, layer
 
 
-def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=False, evidence=None):
+def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=False, evidence=None, permitted=None):
     image, layer = render_page(pdf, page)
     images_allowed = gateway.route.local or scans
     if (not verified_public and _risk(layer)) or _page_risk(snapshot, page):
@@ -155,11 +157,6 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
         {**item, "comment": point_comment(item, boundaries)}
         for item in snapshot["items"] if abs(item["page"] - page) <= 1
     ]
-    passages = [
-        Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
-        for item in nearby
-        if item["page"] == page
-    ]
     next_image, next_layer = _next_page(pdf, page, snapshot, images_allowed, verified_public)
     context = _context({"items": nearby}, page, bool(next_image))
     hint = {}
@@ -170,6 +167,22 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
         else:
             hint = {}
     spans = continuations(snapshot["items"], page, layer, next_layer)
+    if (
+        next_layer and page + 1 < snapshot["pages"] and pdf.startswith(b"%PDF-")
+        and any(i["page"] == page and i["comment"] and i["id"] not in spans for i in nearby)
+    ):
+        extra = read_layers(pdf, page + 2, min(snapshot["pages"], page + 3))
+        distant = long_comments(nearby, page, [layer, next_layer, *extra])
+        for item in nearby:
+            if span := distant.get(item["id"]):
+                item["comment"] = item["comment"][:span.visible_chars].rstrip()
+                spans[item["id"]] = span.end_page
+                context.append({"id": item["id"], "comment_continues_to": span.end_page})
+    passages = [
+        Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
+        for item in nearby
+        if item["page"] == page
+    ]
     if evidence is not None:
         evidence.update(visual=not layer.strip(), continuations=spans)
         if next_layer:
@@ -178,7 +191,11 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
     if len(prompt) > 40000:
         raise GatewayError("too_large")
     reply = gateway.complete(prompt, page_image=image, next_image=next_image)
-    return page_findings(reply, snapshot, page, layer, next_layer, hint, bool(next_image), passages=passages)
+    return page_findings(
+        reply, snapshot, page, layer, next_layer, hint, bool(next_image), passages=passages,
+        grade_options={"pdf":pdf, "images":[image]+([next_image] if next_image else []),
+                       "gateway":gateway, "permitted":permitted},
+    )
 
 
 def split_pages(items, page, layer, next_layer):
@@ -238,7 +255,7 @@ def addition_order(rows, snapshot, page, layer, next_layer=""):
     return output
 
 
-def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next, *, passages=None):
+def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next, *, passages=None, grade_options=None):
     """Проверяем как свежий ответ, так и повторную вычитку той же редакции."""
     passages = passages if passages is not None else [
         Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
@@ -248,7 +265,12 @@ def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next, *, p
     spans = continuations(snapshot["items"], page, layer, next_layer)
     result = validate_reply(reply, passages)
     issues = []
+    grades = []
+    originals = {item["id"]: item for item in snapshot["items"]}
     for item in result["suggestions"]:
+        if item["field"] in ("uur","udd"):
+            grades.append(item)
+            continue
         # У второго изображения может быть своя опечатка в продолжении того же пункта.
         # В отчёте оставляем обе страницы и исходную привязку к началу пункта.
         following = has_next and (
@@ -260,10 +282,33 @@ def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next, *, p
         if _risk(item["after"]):
             result["discarded"] += 1
             continue
-        if item["field"] in ("uur", "udd", "section_no", "section"):
+        if item["field"] in ("text", "comment"):
+            source = originals[item["id"]][item["field"]]
+            if source.rfind(item["before"]) != item["start"]:
+                # После ограничения видимого контекста совпадение может
+                # оказаться неоднозначным в полном поле.
+                result["discarded"] += 1
+                continue
+            edits = independent_edits(item, source)
+        else:
+            edits = [item]
+        if item["field"] in ("section_no", "section"):
             item["visual"] = True
-        issues.append({"kind": "edit", **item, **({"end_page": page + 1} if following else {})})
+        for edit in edits:
+            issues.append({"kind": "edit", **edit, **({"end_page": page + 1} if following else {})})
+    issues.extend(grade_findings(grades, passages, page, **(grade_options or {})))
     details = _reason(result, layer, next_layer)
+    rejected = details.pop("review_suggestions", [])
+    for edit in rejected:
+        point = next((p for p in passages if p.id == edit["id"]), None)
+        if point and edit["field"] == "udd" and point.udd == "not_stated":
+            # Не предъявлять цифру соседнего пункта как исправление даже в подсказке.
+            if len(rejected) == 1 and not details.get("quote"):
+                details.update(id=point.id, reason="metadata", quote=point.text[:160])
+            continue
+        details.setdefault("review_suggestions", []).append(edit)
+        if point and not details.get("reason") and len(rejected) == 1:
+            details.update(id=point.id, reason="mismatch")
     issues.extend({"kind": "unmatched", "id": key, **details} for key in result["unmatched"])
     if result.get("additions"):
         known = list(snapshot["items"])

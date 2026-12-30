@@ -155,6 +155,12 @@ id — внутренний код, он может отсутствовать �
 раздела без номера), section_no (номер), uur и udd. Для трёх последних
 полей указывай полное значение before и after строками, например "2" и "3".
 Меняй их только при отчётливо видимых реквизитах именно этого пункта.
+Значение not_stated означает отсутствие цифры в разметке. Если на снимке
+явно напечатан уровень у этого пункта, предложи проверку с before="not_stated".
+Не подставляй число соседнего пункта. Если сомневаешься — укажи metadata без замены.
+Если комментарий продолжается за пределами снимков, сверяй видимую часть.
+Для comment_continues_to передан только префикс до границы снимков. Не восстанавливай его окончание.
+Продолжение, уже находящееся в поле, не отмечай как пропущенный пункт.
 Не добавляй выводы или сведения, которых нет в оригинале. Проверяй
 смешение кириллицы и латиницы, цифры, пробелы, знаки. Не нормализуй автоматически.
 Предложи эксперту лишь небольшие точечные исправления ошибок распознавания.
@@ -224,6 +230,7 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
         if not visible.get(edit.id):
             continue
         source = getattr(index[edit.id], edit.field)
+        visual = False
         if edit.field in {"uur", "udd", "section_no"}:
             if source is None or str(source) != edit.before or edit.before == edit.after:
                 continue
@@ -248,16 +255,17 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
         elif not _local_change(edit.before, edit.after):
             if not eligible or not visual_change(edit.before, edit.after):
                 continue
+            visual = True
         start = source.find(edit.before)
         # Учитываем и перекрывающиеся вхождения одной цитаты.
         if start < 0 or source.find(edit.before, start + 1) >= 0:
             continue
         candidate = {**edit.model_dump(), "start": start, "end": start + len(edit.before)}
-        if edit.field in {"text", "comment"} and SUSPECT_WORD.search(edit.before):
+        if visual or (edit.field in {"text", "comment"} and SUSPECT_WORD.search(edit.before)):
             candidate["visual"] = True
         candidates.append(candidate)
 
-    original_by_position = {(s["id"], s["field"], s["start"]): s.copy() for s in candidates}
+    original_by_row = {id(s): s.copy() for s in candidates}
     for item_id, field in {(row["id"], row["field"]) for row in candidates if row["field"] in {"text", "comment"}}:
         source = getattr(index[item_id], field)
         if SUSPECT_WORD.search(source):
@@ -276,7 +284,7 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
             for b in candidates
         )
     ]
-    accepted = [original_by_position[s["id"], s["field"], s["start"]] for s in suggestions]
+    accepted = [original_by_row[id(s)] for s in suggestions]
     unresolved = [
         edit
         for edit in unresolved

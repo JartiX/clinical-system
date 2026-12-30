@@ -2,6 +2,7 @@
 
 from . import paragraphs
 from .comparison import addition_order, split_pages
+from .passage_sources import long_comments
 from .point_splitting import embedded_points
 from .recognition import corrected_issue
 from .section_context import section_boundaries
@@ -139,7 +140,31 @@ def check_structure(snapshot, layers, progress, *, reviewed=(), pdf=None):
         updated["section_boundaries"] = boundaries
     notes = dict(progress.get("observations", {}))
     for page, group in results.items():
+        number = int(page)
+        distant = long_comments(points.values(), number, layers[number - 1 : number + 3]) if group else {}
         for index, row in enumerate(group):
+            quote = (row.get("quote") or "").strip()
+            if (
+                row["kind"] == "page"
+                and len(quote) >= 32
+                and distant
+                and not (row.get("discarded") or row.get("review_suggestions") or row.get("parser"))
+                and row.get("reason") in {"missing", "boundary", "mismatch", "unreadable"}
+            ):
+                matches = [
+                    key
+                    for key in distant
+                    if points[key]["comment"].count(quote) == 1
+                    and row.get("id") in {None, key}
+                    and not embedded_points(points[key]["comment"])
+                ]
+                if len(matches) == 1:
+                    point = matches[0]
+                    group[index] = {**row, "id": point, "end_page": distant[point].end_page}
+                    if row["reason"] != "unreadable":
+                        notes.setdefault(
+                            f"{page}-{index}", {"reason": "covered", "point": point, "related": []}
+                        )
             if row["kind"] != "page" or not row.get("structure") or row.get("reason") != "boundary":
                 continue
             key = row.get("id")

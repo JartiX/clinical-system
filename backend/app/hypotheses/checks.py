@@ -151,6 +151,19 @@ def run_next(factory=SessionLocal) -> bool:
     gateway = Gateway(route, "guideline")
     error = None
     evidence = {}
+
+    def may_verify_grade():
+        # Между платными вызовами эксперт мог остановить сверку, а права
+        # или маршрут могли измениться. Проверка не держит транзакцию при запросе.
+        with factory.begin() as session:
+            current = session.get(GuidelineCheck, key)
+            return bool(
+                current and current.status == "running" and not current.published_id
+                and current.progress.get("attempt") == attempt
+                and current.updated_at > datetime.now(UTC) - LEASE
+                and not _permitted(session, current, route_for("guideline"))
+            )
+
     try:
         result = compare_page(
             pdf,
@@ -160,6 +173,7 @@ def run_next(factory=SessionLocal) -> bool:
             scans=scans,
             evidence=evidence,
             verified_public=scans and verified_original(pdf, edition_id),
+            permitted=may_verify_grade,
         )
     except GatewayError as exc:
         error = str(exc)

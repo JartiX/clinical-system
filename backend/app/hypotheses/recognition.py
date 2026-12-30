@@ -106,9 +106,40 @@ def corrected_issue(quote, rows, originals):
     return (key, sorted(covered)) if covered else None
 
 
+def _damaged_notation(before, after):
+    """Короткое латинское обозначение может не иметь ни одной общей буквы с OCR."""
+    groups = r"\(([^()]*)\)"
+    old, new = re.split(groups, before), re.split(groups, after)
+    if not (len(old) == len(new) and len(old) in (3, 5) and old[::2] == new[::2]):
+        return False
+    if len(re.findall(r"\w", "".join(old[::2]))) < 8:
+        return False
+    damaged = False
+    for raw, replacement in zip(old[1::2], new[1::2], strict=True):
+        if raw == replacement:
+            continue
+        if not re.fullmatch(r"[a-zA-Zа-яёА-ЯЁ0-9 ,.-]{2,64}", raw):
+            return False
+        if not re.fullmatch(r"[A-Za-z][A-Za-z ,.-]*(?: \d+)?(?:, [А-ЯЁ]{2,6})?", replacement):
+            return False
+        if re.findall(r"\b\d+\b", raw) != re.findall(r"\d+", replacement):
+            return False
+        if re.findall(r"\b[А-ЯЁ]{2,6}\b", replacement) != re.findall(r"(?<=, )[А-ЯЁ]{2,6}\b", raw):
+            return False
+        if _MIXED.search(raw):
+            damaged = True
+        elif not re.fullmatch(r"[А-ЯЁ]{2,6}(?:, [А-ЯЁ]{2,6})?", raw):
+            return False
+    return damaged
+
+
 def visual_change(before, after):
     """Сильно повреждённое обозначение можно только предложить эксперту по снимку."""
-    if not (48 <= len(before) <= 240 and 0 < len(after) <= 240 and len(after) <= len(before) + 32):
+    if not (0 < len(before) <= 240 and 0 < len(after) <= 240 and len(after) <= len(before) + 32):
+        return False
+    if not SUSPECT_WORD.search(before) and _damaged_notation(before, after):
+        return True
+    if len(before) < 48:
         return False
     if not SUSPECT_WORD.search(before) or SUSPECT_WORD.search(after):
         return False
@@ -145,11 +176,49 @@ def separate_context(candidates, source):
             continue
         if not (first["before"][:-shared].strip() and first["after"][:-shared].strip()):
             continue
-        shortened = first["before"][:-shared]
-        if source.find(shortened) != source.rfind(shortened):
+        left, right = first["before"][:-shared], second["before"][shared:]
+        # Общий край иногда содержит единственное различие между двумя
+        # однотипными обозначениями. Обе цитаты обязаны остаться уникальными.
+        if source.find(left) == source.rfind(left):
+            first.update(before=left, after=first["after"][:-shared], end=first["end"] - shared)
+        elif right.strip() and second["after"][shared:].strip() and source.find(right) == source.rfind(right):
+            second.update(before=right, after=second["after"][shared:], start=second["start"] + shared)
+        else:
             continue
-        first["before"] = first["before"][:-shared]
-        first["after"] = first["after"][:-shared]
-        first["end"] -= shared
         first["visual"] = True
         second["visual"] = True
+
+
+def independent_edits(edit, source):
+    """Позволить принять исправление OCR отдельно от дальнейшей правки обычных слов."""
+    before, after = edit["before"], edit["after"]
+    if not _MIXED.search(before) or len(before) < 80:
+        return [edit]
+    tokens = r"\w+|[^\w\s]+|\s+"
+    old, new = re.findall(tokens, before), re.findall(tokens, after)
+    for i, j, length in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
+        if not i or i + length == len(old):
+            continue
+        shared = "".join(old[i : i + length])
+        if len(shared) < 18 or " " not in shared:
+            continue
+        cut = shared.find(" ", len(shared) // 3)
+        if cut < 0:
+            continue
+        a = len("".join(old[:i])) + cut
+        b = len("".join(new[:j])) + cut
+        if not _MIXED.search(before[:a]) or _MIXED.search(before[a:]):
+            continue
+        # Не выделяем отдельной правкой только пробел или изменение пунктуации.
+        if re.findall(r"\w+", before[a:]) == re.findall(r"\w+", after[b:]):
+            continue
+        if any(
+            len(part.strip()) < 16 or source.find(part) != source.rfind(part)
+            for part in (before[:a], before[a:])
+        ):
+            continue
+        return [
+            {**edit, "before": before[:a], "after": after[:b], "end": edit["start"] + a, "visual": True},
+            {**edit, "before": before[a:], "after": after[b:], "start": edit["start"] + a, "visual": True},
+        ]
+    return [edit]
