@@ -473,7 +473,7 @@ def test_symptom_frequency_from_full_sentence():
 
 
 def test_unlisted_action_with_explicit_evidence_is_an_edit_not_a_second_course():
-    from app.extraction.pipeline import merge_proposals
+    from app.extraction.proposals import merge_proposals
 
     quote = "Сертралин я глотаю перед завтраком"
     attrs = {
@@ -621,3 +621,33 @@ def test_shorter_failed_window_keeps_adjacent_context_and_moves_forward():
     assert first.cursor < first.end < second.end == original.end
     assert second.end - second.start < original.end - original.start
     assert subdivide(text, Window(0, 0, 500)) is None
+
+
+def test_invalid_last_call_resumes_only_after_progress(monkeypatch):
+    from app.extraction.model import InterruptedExtraction
+    from app.extraction.windows import windows
+
+    text = "Заголовок. " * 750
+    doc = SimpleNamespace(text=text, doc_type="progress_note", doc_date=None, data_class="synthetic")
+    calls = []
+
+    def respond(*args, **kwargs):
+        calls.append({})
+        if len(calls) == 1:
+            return []
+        raise GatewayError("invalid_response")
+
+    monkeypatch.setattr("app.extraction.model.request_extractions", respond)
+    monkeypatch.setattr(settings, "model_max_calls", 2)
+    monkeypatch.setattr(settings, "model_review", False)
+    gateway = SimpleNamespace(calls=calls, data_class="synthetic")
+    with pytest.raises(InterruptedExtraction, match="limit") as error:
+        model_candidates(doc, gateway, [])
+    assert error.value.cursor == next(windows(text)).end
+    doc.model_cursor = error.value.cursor
+    calls.clear()
+    monkeypatch.setattr("app.extraction.model.request_extractions", lambda *a, **k: respond())
+    calls.append({})
+    with pytest.raises(InterruptedExtraction, match="invalid_response") as error:
+        model_candidates(doc, gateway, [])
+    assert error.value.cursor == doc.model_cursor

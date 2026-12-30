@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.extraction.model import model_candidates
-from app.extraction.pipeline import merge_proposals
+from app.extraction.proposals import merge_proposals
 from app.facts.repository import fact_key
 
 

@@ -163,7 +163,7 @@ def test_unrelated_previous_sentence_cannot_override_first_person():
 
 
 def test_suggested_author_does_not_duplicate_a_measurement():
-    from app.extraction.pipeline import merge_proposals
+    from app.extraction.proposals import merge_proposals
 
     text = "Пульс 75 уд/мин"
     items = extract(text, None, "progress_note")

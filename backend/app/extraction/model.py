@@ -128,13 +128,15 @@ def model_candidates(
                 gateway.calls[-1]["masked"] = True
         except GatewayError as exc:
             # Не зацикливаемся на границе партии, если ещё нет успешного ответа.
-            if (
-                not focus and str(exc) == "invalid_response"
-                and len(getattr(gateway, "calls", ())) < settings.model_max_calls
-                and (parts := subdivide(outbound, window))
-            ):
+            if not focus and str(exc) == "invalid_response" and (parts := subdivide(outbound, window)):
                 if getattr(gateway, "calls", None):
                     gateway.calls[-1]["subdivided"] = True
+                if len(getattr(gateway, "calls", ())) >= settings.model_max_calls:
+                    # При исчерпании партии после сохранённых фрагментов продолжаем
+                    # автоматически. Повтор без продвижения привёл бы к вечному циклу.
+                    if window.cursor > cursor:
+                        raise InterruptedExtraction("limit", window.cursor, items, discarded) from None
+                    raise InterruptedExtraction(str(exc), window.cursor, items, discarded) from None
                 queue.extend(reversed(parts))
                 continue
             raise InterruptedExtraction(str(exc), window.cursor, items, discarded) from None
