@@ -57,7 +57,8 @@ def test_preserves_answers_sources_and_records_reassessment(client, session, con
     assert client.post(path, json=decision | {"version": 3}).status_code == 422
     client.post(path, json=decision | {"version": 3, "note": "Строка сверена повторно"}).raise_for_status()
 
-    versions = list(session.scalars(select(Fact).order_by(Fact.version)))
+    # Запросы API фиксируют решения в другой сессии. Перечитываем и загруженную при импорте версию.
+    versions = list(session.scalars(select(Fact).order_by(Fact.version).execution_options(populate_existing=True)))
     assert [f.is_current for f in versions] == [False, False, False, True]
     assert [f.supersedes_id for f in versions[1:]] == [f.id for f in versions[:-1]]
     assert [f.confirmation_status for f in versions] == ["unconfirmed", "confirmed", "rejected", "confirmed"]

@@ -201,6 +201,7 @@ def _legacy_confirmations(session, patient_id):
         "reviewer",
         "review_note",
         "model_suggestion",
+        "review_advice",
         "model_subject",
         "negation_scope",
         "alias_candidate",
