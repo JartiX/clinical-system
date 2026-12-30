@@ -237,9 +237,20 @@ def _separate_events(doc, candidates, previous):
     for key, group in groups.items():
         prior = previous.get(key)
         by_phrase = {}
+        previous_end = None
+        last_position = None
         for item in sorted(group, key=lambda it: it["start"]):
             phrase = term_key(doc.text[item["start"]:item["end"]]).rstrip(" .!?")
-            position = by_phrase.setdefault(phrase, item["start"])
+            # В соседних полях формы результат и исход дополняют тот же эпизод.
+            adjoining = (
+                previous_end is not None and item["start"] >= previous_end
+                and not doc.text[previous_end:item["start"]].strip(" \r\n\t.,;")
+            )
+            if item.pop("_outcome", False) and adjoining:
+                position = last_position
+            else:
+                position = by_phrase.setdefault(phrase, item["start"])
+            previous_end, last_position = item["end"], position
             separate = fact_key({**item, "event_position": position}, doc.logical_key)
             if separate in previous or (
                 position != next(iter(by_phrase.values()))
@@ -372,7 +383,7 @@ def _collect(doc, candidates, values, evidence_map, report):
         value = {
             k: v
             for k, v in item.items()
-            if k not in {"start", "end", "evidence", "fragment_id", "ecg_block", "ambiguous_pair"}
+            if k not in {"start", "end", "evidence", "fragment_id", "ecg_block", "ambiguous_pair", "_outcome"}
         }
         value.setdefault("source_method", "rules")
         value.setdefault("negated", False)

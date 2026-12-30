@@ -58,6 +58,8 @@ def eligible(view: dict) -> set[str]:
         for item in view["facts"]
         if item["status"] == "unconfirmed"
         and item["source_method"] == "rules"
+        and item.get("intent") != "mention"
+        and not (item["fact_type"] == "event" and item.get("intent") != "actual")
         and item.get("subject", "patient") == "patient"
         and item["id"] not in conflicts
         and not item.get("comparisons")

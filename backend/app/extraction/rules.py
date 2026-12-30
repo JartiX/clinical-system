@@ -935,14 +935,20 @@ def _read_clause(
             fields.update(review_reason="meaning", quality_issue="condition")
         elif term.fact_type == "event":
             # Раздел плана, направление и список процедур не подтверждают проведения.
-            if term.code == "consultation" and (
-                re.search(r"\b(?:итог|результат|заключение)\w*\s+$", clause[:hit.start])
-                or not clause[hit.end:].strip(" :") and not clause[:hit.start].strip(" :")
-            ):
+            before, after = clause[:hit.start], clause[hit.end:]
+            outcome = re.search(r"\b(?:исход|итог|результат|заключение)\w*\s+$", before)
+            if outcome and len(re.findall(r"[-–—]\s*\d+\b", after)) > 1:
+                # Бланк с несколькими альтернативами не подтверждает выбор одной из них.
+                continue
+            if outcome:
+                fields.update(review_reason="meaning", quality_issue="action", _outcome=True)
+                if term.code == "consultation":
+                    fields["intent"] = "mention"
+            elif re.search(r"\b(?:до|после)\s+(?:\w+\s+)?$", before):
                 fields.update(intent="mention", review_reason="meaning", quality_issue="action")
             elif (
                 context == "prescription"
-                or re.search(r"\b(?:направлен[аоы]?|направление|направля\w*|показания)\s+на\s+$", clause[: hit.start])
+                or re.search(r"\b(?:направлен[аоы]?|направление|направля\w*|показания)\s+на\s+$", before)
                 or any(item.intent == "prescription" for item in actions)
             ):
                 fields.update(intent="prescription", review_reason="meaning", quality_issue="action")
@@ -957,7 +963,10 @@ def _read_clause(
             elif actions:
                 fields["intent"] = "actual"
         literal = clause[hit.start : hit.end]
-        if term.code == "consultation":
+        if term.code == "consultation" or (
+            term.fact_type == "event" and not fields.get("intent") and not negated
+            and (author != "clinician" or uncertain or re.search(r"\bна\s+$", clause[:hit.start]))
+        ):
             fields.setdefault("review_reason", "meaning")
             fields.setdefault("quality_issue", "action")
         if check_denial and term.fact_type not in {"symptom", "medication"}:

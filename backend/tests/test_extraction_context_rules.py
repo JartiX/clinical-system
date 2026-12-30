@@ -87,6 +87,8 @@ def test_negation_can_refer_to_an_event_ending_or_to_its_occurrence():
     assert not _facts("непр билирубин 3,2")
     assert not _facts("прям. билирубин 3,2")
     assert not _facts("Гемоглобин 1■■■ г/л")
+    assert not _facts("Исход госпитализации: выписан - 1, переведён - 2.")
+    assert _facts("После госпитализации появилась тревога.")[0]["intent"] == "mention"
     assert not _facts("12:45 : Консультация\nДата консультации: ■■■■")
     (referral,) = _facts("Консультации специалистов. Направляется на консультацию невролога.")[-1:]
     assert referral["intent"] == "prescription"

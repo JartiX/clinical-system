@@ -174,6 +174,16 @@ def test_distinct_consultations_keep_separate_evidence(session, content):
     assert {f.id for f in load_facts(session, patient.id)} == {f.id for f in initial}
 
 
+def test_adjacent_result_fields_do_not_count_as_two_visits(session, content):
+    source = "Исход госпитализации: выписан. Результат госпитализации: улучшение."
+    run = ingest_files(
+        session, "TEST-RESULT", [IncomingFile("запись.txt", source.encode())], data_class="synthetic", content=content
+    )
+    (event,) = load_facts(session, run.patient_id)
+    assert len(event.sources) == 2 and event.value["review_reason"] == "meaning"
+    assert "_outcome" not in event.value
+
+
 def test_reclassified_mention_leaves_its_old_group_only_once(session, content, monkeypatch):
     phrases = ("Приём препарата.", "Приём препарата в плане.")
     source = " ".join(phrases)
