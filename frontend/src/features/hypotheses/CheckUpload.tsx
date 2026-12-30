@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { checksKey, runCheck, scanConsent, useGuidelineChecks } from "./guidelineChecks";
-import { draftsKey, getDraft, getEdition, previewFile, type GuidelineDocument } from "./guidelineDocuments";
+import { draftsKey, getDraft, getEdition, previewFile, type GuidelineDocument, type PdfIssue } from "./guidelineDocuments";
 import { FileName } from "./GuidelineFields";
 import { OriginalPages } from "./OriginalPages";
 import type { GuidelineWorkspaceRequest } from "./ImportGuidelines";
@@ -31,14 +31,15 @@ export function ExistingProof({ request, openCheck, close, original }: Actions &
     gcTime: 0,
     retry: false,
     queryFn: async () => {
-      if (request.type === "proof") return (await getEdition(request.id)).document;
+      if (request.type === "proof") return getEdition(request.id);
       const draft = await getDraft(request.id);
       if (draft.version !== request.version) throw new Error("Черновик изменился. Откройте его заново из списка черновиков.");
-      return draft.document;
+      return draft;
     },
   });
   if (!existing && target.data) {
-    return <CheckUpload document={target.data} request={request} original={original} close={close} openCheck={openCheck} />;
+    return <CheckUpload document={target.data.document} issues={target.data.pdf_issues}
+      request={request} original={original} close={close} openCheck={openCheck} />;
   }
   const error = target.error ?? checks.error;
   return (
@@ -50,18 +51,54 @@ export function ExistingProof({ request, openCheck, close, original }: Actions &
   );
 }
 
-type UploadProps = Actions & { document: GuidelineDocument } & (
+const reasons = {
+  missing: "Возможно, пропущен пункт",
+  source: "Не удалось определить раздел",
+  boundary: "Нужно уточнить границы пункта или комментария",
+  metadata: "Не удалось прочитать УУР или УДД",
+  unreadable: "Нет читаемого текстового слоя",
+};
+
+export function PdfWarnings({ issues, openPage }: { issues: PdfIssue[]; openPage?: (page: number) => void }) {
+  const [shown, setShown] = useState(5);
+  if (!issues.length) return null;
+  return <Alert color="orange" title={"При разборе PDF осталось " + plural(issues.length, "замечание", "замечания", "замечаний")}>
+    <Text size="sm">В черновик могли попасть не все сведения. Сверьте эти места с оригиналом.</Text>
+    <Stack gap={6} mt={6}>
+      {issues.slice(0, shown).map(({ page, reason, quote }, index) => (
+        <div key={index}>
+          <Group gap={6}>
+            {openPage ? <Button size="compact-xs" color="orange" variant="light" onClick={() => openPage(page)}>
+              Страница {page}
+            </Button> : <Text size="sm" fw={600}>С. {page}</Text>}
+            <Text size="sm">{reasons[reason]}</Text>
+          </Group>
+          {quote && <details>
+            <summary style={{ cursor: "pointer" }}>Фрагмент из PDF</summary>
+            <Text size="sm" mt={4}>{quote}</Text>
+          </details>}
+        </div>
+      ))}
+      {shown < issues.length && <Button variant="subtle" size="xs" onClick={() => setShown(n => n + 10)}>
+        Ещё замечания ({issues.length - shown})
+      </Button>}
+    </Stack>
+  </Alert>;
+}
+
+type UploadProps = Actions & { document: GuidelineDocument; issues?: PdfIssue[] } & (
   | { request: Target; form?: never; skip?: never; openDraft?: never }
   | { request?: never; form: FormData; skip: (pdf: File | null) => void; openDraft: (id: string) => void }
 );
 
-export function CheckUpload({ document: doc, original, form, request, skip, openDraft, openCheck, close }: UploadProps) {
+export function CheckUpload({ document: doc, issues = [], original, form, request, skip, openDraft, openCheck, close }: UploadProps) {
   const mobile = useIsMobile();
   const client = useQueryClient();
   const checks = useGuidelineChecks(true);
   const config = checks.data;
   const [pdf, setPdf] = useState(original ?? null);
-  const [preview, setPreview] = useState(false);
+  const [preview, setPreview] = useState<number | null>(null);
+  const missingLevels = doc.items.filter(item => item.udd === "not_stated");
   const stored = !!request && !!config?.originals?.includes(request.id);
   const available = stored || !!pdf;
   const [confirmed, setConfirmed] = useState<string | null>(null);
@@ -105,14 +142,19 @@ export function CheckUpload({ document: doc, original, form, request, skip, open
           <Text fw={650}>{doc.title}</Text>
           <Text size="sm" c="dimmed">{doc.id} · {doc.version} · {plural(doc.pages, "страница", "страницы", "страниц")} · {plural(doc.items.length, "пункт", "пункта", "пунктов")}</Text>
         </div>
+        <PdfWarnings issues={issues} openPage={stored ? setPreview : undefined} />
+        {missingLevels.length > 0 && <Alert color="orange" title="В тексте не найден УДД">
+          <Text size="sm">{missingLevels.map(item => item.id + " (с. " + item.page + ")").join(", ")}.</Text>
+          <Text size="sm">Проверьте подписи в оригинале. Перед публикацией подтвердите отсутствие уровня или укажите его по подлиннику.</Text>
+        </Alert>}
         {stored && request ? <>
           <Group gap="xs" justify="space-between">
             <Text size="sm" fw={600}>Оригинал сохранён · {doc.source_file}</Text>
-            <Button size="compact-xs" variant="subtle" onClick={() => setPreview(!preview)}>
+            <Button size="compact-xs" variant="subtle" onClick={() => setPreview(preview ? null : 1)}>
               {preview ? "Скрыть оригинал" : "Посмотреть оригинал"}
             </Button>
           </Group>
-          {preview && <OriginalPages stored report={{ id: request.id, pages: doc.pages }} start={1} end={1} />}
+          {preview && <OriginalPages key={preview} stored report={{ id: request.id, pages: doc.pages }} start={preview} end={preview} />}
         </>
           : form && original ? <Text size="sm">Оригинал · {original.name}</Text> : (<>
           {request && <Text size="sm">Сохранена только разметка. Для сравнения с печатным текстом один раз приложите PDF этой редакции.</Text>}

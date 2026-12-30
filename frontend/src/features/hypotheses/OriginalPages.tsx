@@ -59,9 +59,12 @@ export function OriginalPages({ report, start, end, sectionPage, stored = false,
         {zoom ? <IconZoomOut size={18} /> : <IconZoomIn size={18} />}
       </ActionIcon>
     </Group>
-    {pair && <Text size="xs" c="dimmed">Страница {end} ниже. Прокрутите оригинал или перейдите стрелкой.</Text>}
+    {pair && <Text size="xs" c="dimmed">
+      {end === start + 1 ? "Страница " + end + " ниже." : "Ниже — страницы " + (start + 1) + "–" + end + "."}
+      {" "}Прокрутите оригинал или перейдите стрелкой.
+    </Text>}
     <div className={styles.viewport} ref={viewport} tabIndex={0} aria-label="Оригинал PDF">
-      {(pair ? [page, end] : [page]).map(n =>
+      {(pair ? Array.from({ length: end - start + 1 }, (_, i) => start + i) : [page]).map(n =>
         <ImagePage key={urlBase + "/" + n} urlBase={urlBase} page={n} zoom={zoom} toggle={toggle} loaded={loaded} />)}
     </div>
   </Stack>;

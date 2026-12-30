@@ -14,6 +14,11 @@
 .image[data-zoom="true"] { width: max(175%, 58rem); cursor: zoom-out; }
 .image img { display: block; width: 100%; }
 .review { min-width: 0; }
+.splitList { display: grid; gap: .6rem; max-height: clamp(14rem, 38dvh, 36rem); overflow: auto; scrollbar-gutter: stable; }
+.review button { white-space: normal; max-width: 100%; }
+.review button:has(> span) { height: auto; min-height: 34px; padding-block: 6px; }
+.review button span { white-space: normal; line-height: 1.35; }
+.review [role="combobox"] { min-width: 0; }
 .section { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 0.6rem; }
 .summary { cursor: pointer; font-size: var(--mantine-font-size-sm); }
 .quote {

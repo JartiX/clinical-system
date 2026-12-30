@@ -22,7 +22,8 @@ from ..hypotheses.checks import (
     summary,
 )
 from ..hypotheses.editions import basis, document
-from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, Item
+from ..hypotheses.import_guidelines import MAX_BYTES, EvidenceLevel, Guideline, Item
+from ..hypotheses.missing_points import embedded_points, split_comment
 from ..hypotheses.printed_pages import check_pdf, render_page
 from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 from .guidelines import Draft, _draft, _edition, _expert, _lock_check_links, save_draft
@@ -51,12 +52,12 @@ class Details(BaseModel):
     section: str = Field(min_length=1, max_length=1024)
     section_no: str = Field(min_length=1, max_length=48)
     uur: Literal["A", "B", "C", "А", "В", "С"]
-    udd: int = Field(ge=1, le=5)
+    udd: EvidenceLevel
 
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    key: str = Field(pattern=r"^[0-9]{1,4}-[0-9]{1,5}$")
+    key: str = Field(pattern=r"^[0-9]{1,4}-[0-9]{1,5}(?:-K[0-9]{1,10})?$")
     action: Literal["apply", "reject", "reviewed", "undo"]
     draft_version: int | None = Field(default=None, strict=True, ge=1)
     updated_at: datetime
@@ -187,7 +188,10 @@ def queue(db, body: Start, pdf: bytes | None):
             route=route,
             status="queued",
             pages=doc.pages,
-            progress={"results": {}, "decisions": {}, "failures": {}, "scans": True},
+            progress={
+                "results": {}, "decisions": {}, "failures": {}, "scans": True,
+                "pdf_issues": [] if body.edition_id else draft.payload.get("pdf_issues", []),
+            },
         )
         db.add(row)
         db.flush()
@@ -205,17 +209,34 @@ def report(check_id: UUID, db: Database):
     sections = dict.fromkeys((item["section_no"], item["section"]) for item in check.snapshot["items"])
     continuations = check.progress.get("continuations", {})
     may_read = info["owned"] or bool(check.published_id)
+    working = draft.payload["document"]["items"] if draft and info["owned"] else None
     if may_read:
         for finding in findings(check):
             candidate = finding.get("candidate")
             if candidate and candidate.get("section_no") and candidate.get("section"):
                 sections[(candidate["section_no"], candidate["section"])] = None
+    issues = list(findings(check)) if may_read else []
+    if working is not None:
+        by_id = {x["id"]: x for x in working}
+        for issue in issues:
+            if issue["kind"] == "split" and not issue["decision"]:
+                current = by_id.get(issue["id"])
+                pages = check.progress.get("split_pages", {}).get(issue["id"])
+                if current and (plan := split_comment(current, pages)):
+                    issue["split"] = plan
+                else:
+                    issue["modified"] = True
     return {
         **info,
         "title": check.snapshot["title"],
         "version": check.snapshot["version"],
         "sections": [{"section_no": number, "section": title} for number, title in sections],
-        "findings": list(findings(check)) if may_read else [],
+        "findings": issues,
+        "draft_passages": working,
+        "embedded": {
+            item["id"]: parts for item in (working if working is not None else check.snapshot["items"])
+            if (parts := embedded_points(item.get("comment") or ""))
+        } if may_read else {},
         "passages": [
             {**item, **({"end_page": continuations[item["id"]]} if item["id"] in continuations else {})}
             for item in check.snapshot["items"]
@@ -258,6 +279,8 @@ def control(check_id: UUID, body: Control, db: Database):
             "scans": True,
             "visual_pages": check.progress.get("visual_pages", []),
             "continuations": check.progress.get("continuations", {}),
+            "split_pages": check.progress.get("split_pages", {}),
+            "pdf_issues": check.progress.get("pdf_issues", []),
             "last_decision": check.progress.get("last_decision", check.updated_at.isoformat()),
         }
         check.status = "queued"
@@ -296,10 +319,15 @@ def decide(check_id: UUID, body: Decision, db: Database):
     )
     if body.updated_at != revision:
         raise HTTPException(409, "Очередь обновилась. Проверьте текущее замечание.")
+    if body.action == "reviewed":
+        if bool(body.draft_version) != bool(check.draft_id):
+            raise HTTPException(409, "Черновик изменился. Откройте актуальную разметку.")
+        if check.draft_id:
+            _draft(db, check.draft_id, body.draft_version)
     row = next((f for f in findings(check) if f["key"] == body.key), None)
     if not row or bool(row["decision"]) != (body.action == "undo"):
         raise HTTPException(409, "Замечание уже разобрано или недоступно.")
-    if body.action != "undo" and (row["kind"] in {"edit", "addition"}) != (
+    if body.action != "undo" and (row["kind"] in {"edit", "addition", "split"}) != (
         body.action in {"apply", "reject"}
     ):
         raise HTTPException(422, "Проверьте действие.")
@@ -324,17 +352,22 @@ def decide(check_id: UUID, body: Decision, db: Database):
         if row["kind"] == "addition":
             key = _change_points(values.document, row, body, decisions, check.snapshot)
             check.progress = {**check.progress, "decisions": decisions}
+            touched = {key}
         else:
-            key, field = row["id"], row["field"]
-            item = next((i for i in values.document.items if i.id == key), None)
-            old = next(i for i in before["items"] if i["id"] == key)
-            if not item or item.page != row["page"] or getattr(item, field) != old[field]:
-                raise HTTPException(409, "Текст или страница уже изменены вручную. Сверьте их в редакторе.")
-            updated = next(i for i in projected_document(check)["items"] if i["id"] == key)
-            setattr(item, field, updated[field])
-            if field == "section":
-                item.source_section = updated["source_section"]
-        values.reviewed_ids = [i for i in values.reviewed_ids if i != key]
+            if row["kind"] == "split" and body.action == "apply":
+                used = [int(i.id[1:]) for i in values.document.items]
+                used.extend(int(i["id"][1:]) for i in check.snapshot["items"])
+                count = len(row["split"]["items"])
+                if max(used) + count > 9999999999 or len(values.document.items) + count > 10000:
+                    raise HTTPException(422, "Нет свободных номеров для новых пунктов.")
+                decisions[body.key]["ids"] = [f"K{max(used) + i + 1:03}" for i in range(count)]
+                check.progress = {**check.progress, "decisions": decisions}
+            try:
+                after = projected_document(check)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            touched = _apply_projection(values.document, before, after, row)
+        values.reviewed_ids = [i for i in values.reviewed_ids if i not in touched]
         saved = save_draft(values, db)
         check.draft_id = saved["id"]
     # Решения не продлевают срок обработки страницы и не конфликтуют с фоновым прогрессом.
@@ -347,6 +380,52 @@ def decide(check_id: UUID, body: Decision, db: Database):
     return report(check_id, db)
 
 
+def _apply_projection(doc, before, after, row):
+    """Переносим только изменившиеся поля. Не затираем правки эксперта и не теряем продолжения."""
+    old = {item["id"]: item for item in before["items"]}
+    new = {item["id"]: item for item in after["items"]}
+    current = {item.id: item for item in doc.items}
+    conflict = "Текст или страница уже изменены вручную. Сверьте их в редакторе."
+    touched = set()
+    if row["id"] not in current or current[row["id"]].page != old[row["id"]]["page"]:
+        raise HTTPException(409, conflict)
+    if row["kind"] == "split" and any(
+        getattr(current[row["id"]], field) != old[row["id"]][field]
+        for field in ("section", "section_no", "comment")
+    ):
+        raise HTTPException(409, conflict)
+    for key in old.keys() - new.keys():
+        if key not in current or current[key].model_dump(mode="json") != old[key] or any(
+            i.continues == key for i in doc.items
+        ):
+            raise HTTPException(409, "Выделенный пункт уже исправлен или связан с продолжением. Сверьте черновик.")
+        doc.items.remove(current[key])
+        touched.add(key)
+    for key in old.keys() & new.keys():
+        for name, value in new[key].items():
+            if value == old[key].get(name):
+                continue
+            if key not in current or getattr(current[key], name) != old[key].get(name):
+                raise HTTPException(409, conflict)
+            setattr(current[key], name, value)
+            touched.add(key)
+    position = doc.items.index(current[row["id"]]) + 1
+    for key, item in new.items():
+        if key in old:
+            continue
+        if key in current or any(
+            i.section_no == item["section_no"] and " ".join(i.text.split()) == " ".join(item["text"].split())
+            for i in doc.items
+        ):
+            raise HTTPException(409, "Этот пункт уже есть в разделе. Проверьте черновик.")
+        doc.items.insert(position, Item.model_validate(item))
+        touched.add(key)
+        position += 1
+    if not touched and row["kind"] == "edit" and row["field"] != "comment":
+        raise HTTPException(409, conflict)
+    return touched
+
+
 def _change_points(doc, row, body, decisions, snapshot):
     points = doc.model_dump(mode="json")["items"]
     if body.action == "undo":
@@ -357,7 +436,10 @@ def _change_points(doc, row, body, decisions, snapshot):
         key = saved["id"]
     else:
         candidate = row["candidate"]
-        if any(" ".join(i["text"].split()) == " ".join(candidate["text"].split()) for i in points):
+        if any(
+            i["section_no"] == body.details.section_no
+            and " ".join(i["text"].split()) == " ".join(candidate["text"].split()) for i in points
+        ):
             raise HTTPException(409, "Этот текст уже есть в черновике.")
         # Удалённый вручную номер ещё может использоваться в замечаниях к оригиналу.
         number = max(int(i["id"][1:]) for i in points + snapshot["items"]) + 1

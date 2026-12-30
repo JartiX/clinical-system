@@ -17,9 +17,11 @@ from ..models import (
     GuidelineDraft,
     GuidelineEdition,
 )
-from .comparison import compare_page
+from .comparison import compare_page, split_pages
 from .editions import basis
-from .printed_pages import verified_original
+from .missing_points import embedded_points, split_comment
+from .printed_pages import read_layers, verified_original
+from .structure import structure_findings
 
 logger = logging.getLogger(__name__)
 ACTIVE = {"queued", "running"}
@@ -49,10 +51,48 @@ def remaining(check):
 
 
 def findings(check):
+    by_page = {}
+    for item in check.snapshot["items"]:
+        by_page.setdefault(item["page"], []).append(item)
+    pages = check.progress.get("split_pages", {})
     for page, result in sorted(check.progress["results"].items(), key=lambda entry: int(entry[0])):
+        covered = set()
+        points = by_page.get(int(page), [])
         for index, finding in enumerate(result):
             key = page + "-" + str(index)
-            yield {**finding, "key": key, "page": int(page), "decision": check.progress["decisions"].get(key)}
+            row = {**finding, "key": key, "page": int(page), "decision": check.progress["decisions"].get(key)}
+            # В ранних отчётах страница могла содержать цитату без номера пункта.
+            if row["kind"] == "page" and not row.get("id") and row.get("quote"):
+                matches = [
+                    item["id"] for item in points
+                    if row["quote"] in item.get("comment", "")
+                    and embedded_points(item["comment"])
+                ]
+                if len(matches) == 1:
+                    row["id"] = matches[0]
+            if row["kind"] == "page" and row.get("id") and row.get("reason") in {"boundary", "mismatch"}:
+                point = next((p for p in points if p["id"] == row["id"]), None)
+                if point and (plan := split_comment(point, pages.get(point["id"]))) and row["id"] not in covered:
+                    covered.add(row["id"])
+                    if not row["decision"] or row["decision"]["action"] != "reviewed":
+                        row.update(kind="split", split=plan)
+                        if plan["items"][-1]["page"] > int(page):
+                            row["end_page"] = plan["items"][-1]["page"]
+            yield row
+        # Номера исходных замечаний не меняем. Обнаруживаем пропущенные
+        # склейки и в старых сверках, где от модели не было сигнала.
+        for item in points:
+            if item["id"] in covered:
+                continue
+            key = f"{page}-{len(result)}-{item['id']}"
+            if check.published_id and key not in check.progress["decisions"]:
+                continue
+            if plan := split_comment(item, pages.get(item["id"])):
+                yield {
+                    "key": key, "kind": "split", "id": item["id"], "page": int(page), "split": plan,
+                    "end_page": plan["items"][-1]["page"],
+                    "decision": check.progress["decisions"].get(key),
+                }
 
 
 def summary(check, actor):
@@ -160,6 +200,55 @@ def _claim(factory):
         )
 
 
+def check_structure(snapshot, layers, progress, *, reviewed=()):
+    """Дополнить разбор PDF с сохранением ключей и всех решений эксперта."""
+    extra, spans = structure_findings(snapshot, layers)
+    results = {page: list(rows) for page, rows in progress["results"].items()}
+    continuations = dict(progress.get("continuations", {}))
+    locations = dict(progress.get("split_pages", {}))
+    for key, end in spans.items():
+        continuations[key] = max(continuations.get(key, 0), end)
+    points = {p["id"]: p for p in snapshot["items"]}
+    for original in snapshot["items"]:
+        page = original["page"]
+        if page < len(layers) and embedded_points(original.get("comment", "")):
+            locations.update(split_pages([original], page, layers[page - 1], layers[page]))
+    additions = []
+    for fix in reviewed:
+        item = points[fix["id"]]
+        field, value = fix["field"], fix["after"]
+        if field == "end_page":
+            continuations[item["id"]] = max(continuations.get(item["id"], 0), int(value))
+            continue
+        if field not in {"page", "comment", "continues", "section", "section_no"} or item.get(field) != fix["before"]:
+            raise ValueError("Разметка изменилась после сверки")
+        before = str(item.get(field) or "")
+        after = str(value or "")
+        if field == "comment" and not after.startswith(before):
+            raise ValueError("Дополнение комментария не должно удалять исходный текст")
+        additions.append((str(item["page"]), {
+            "id": item["id"], "kind": "edit", "field": field, "before": before, "after": after,
+            "start": 0, "end": len(before), "end_page": max(fix["source_pages"] + [item["page"]]),
+            "source_page": min(fix["source_pages"] + [item["page"]]),
+        }))
+    additions.extend((page, row) for page, group in extra.items() for row in group)
+    for page, row in additions:
+        if page not in results:
+            continue
+        existing = results[page]
+        if any(
+            old.get("id") == row.get("id") and (
+                old.get("field") == row.get("field")
+                or row["kind"] == "page" and old.get("field") == "comment"
+            )
+            or row["kind"] == old["kind"] == "page" and old.get("reason") == row.get("reason")
+            for old in existing
+        ):
+            continue
+        existing.append({**row, "structure": True})
+    return {**progress, "results": results, "split_pages": locations, "continuations": continuations}
+
+
 def run_next(factory=SessionLocal) -> bool:
     job = _claim(factory)
     if job is None:
@@ -210,12 +299,31 @@ def run_next(factory=SessionLocal) -> bool:
                 check.status = "paused"
                 progress["problem"] = error
         else:
+            for issue in progress.get("pdf_issues", []):
+                if issue["page"] != page or issue["reason"] == "unreadable" and evidence.get("visual"):
+                    continue
+                quote = issue.get("quote", "")
+                if any(
+                    r["kind"] == "page" and (not quote or r.get("quote") == quote)
+                    or (quote and r["kind"] == "addition" and r["candidate"]["text"] in quote)
+                    for r in result
+                ):
+                    continue
+                result.append({"kind": "page", "reason": issue["reason"], "quote": quote, "parser": True})
             progress["results"] = {**progress["results"], str(page): result}
             if evidence.get("visual"):
                 progress["visual_pages"] = sorted({*progress.get("visual_pages", []), page})
             if evidence.get("continuations"):
                 progress["continuations"] = {**progress.get("continuations", {}), **evidence["continuations"]}
+            if evidence.get("split_pages"):
+                progress["split_pages"] = {**progress.get("split_pages", {}), **evidence["split_pages"]}
         if len(progress["results"]) == check.pages:
+            try:
+                layers = read_layers(pdf, 1, check.pages)
+                progress = check_structure(snapshot, layers, progress)
+            except (ValueError, RuntimeError, IndexError, KeyError):
+                # Проблема дополнительной сверки не должна терять уже обработанную страницу.
+                progress["structure_incomplete"] = True
             check.status = "completed"
         elif (
             check.status == "running" and len(progress["results"]) + len(progress["failures"]) == check.pages
@@ -263,10 +371,24 @@ def projected_document(check):
         item = items[row["id"]]
         field = row["field"]
         value = item[field]
-        if field in {"section_no", "uur", "udd"}:
-            item[field] = int(row["after"]) if field == "udd" else row["after"]
+        if field in {"section_no", "uur", "udd", "page", "continues"}:
+            item[field] = int(row["after"]) if field in {"udd", "page"} else row["after"] or None
             continue
         if field == "section" and not item.get("source_section") and check.edition_id:
             item["source_section"] = value
         item[field] = value[: row["start"]] + row["after"] + value[row["end"] :]
+    for row in (r for r in edits if r["kind"] == "split"):
+        item = items[row["id"]]
+        plan = split_comment(item, check.progress.get("split_pages", {}).get(row["id"]))
+        if not plan or len(plan["items"]) != len(row["decision"]["ids"]):
+            raise ValueError("После правки границы пунктов изменились. Сначала отмените разделение.")
+        if [(i["uur"], i["udd"]) for i in plan["items"]] != [
+            (i["uur"], i["udd"]) for i in row["split"]["items"]
+        ]:
+            raise ValueError("Правка меняет уровни. Сначала отмените разделение и сверьте их.")
+        item["comment"] = plan["remaining"]
+        pos = doc["items"].index(item) + 1
+        doc["items"][pos:pos] = [
+            {**point, "id": key} for key, point in zip(row["decision"]["ids"], plan["items"], strict=True)
+        ]
     return doc

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
-import type { GuidelineItem } from "./guidelineDocuments";
+import type { EvidenceLevel, GuidelineItem } from "./guidelineDocuments";
 
 export type CheckConfig = {
   route: "openrouter" | "local" | null;
@@ -28,24 +28,30 @@ export type Finding = {
   page: number;
   end_page?: number;
   section_page?: number;
-  kind: "edit" | "unmatched" | "page" | "addition";
+  source_page?: number;
+  structure?: boolean;
+  kind: "edit" | "unmatched" | "page" | "addition" | "split";
+  split?: { remaining: string; items: Omit<GuidelineItem, "id">[] };
+  modified?: boolean;
   candidate?: {
     text: string; comment: string; incomplete_comment?: boolean; unusual_grade?: boolean;
     section: string | null; section_no: string | null; section_page?: number;
-    uur: string | null; udd: number | null;
+    uur: string | null; udd: EvidenceLevel | null;
   };
   review_suggestions?: { id?: string; field: string; before: string; after: string }[];
   reason?: "boundary" | "unreadable" | "missing" | "source" | "metadata" | "mismatch";
   quote?: string;
   visual?: boolean;
   id?: string;
-  field?: "text" | "comment" | "section" | "section_no" | "uur" | "udd";
+  field?: "text" | "comment" | "section" | "section_no" | "uur" | "udd" | "page" | "continues";
   before?: string;
   after?: string;
   discarded?: number;
-  decision?: { action: "apply" | "reject" | "reviewed"; actor: string; item?: {id: string} } | null;
+  decision?: { action: "apply" | "reject" | "reviewed"; actor: string; item?: {id: string}; ids?: string[] } | null;
 };
 export type Report = CheckSummary & {
+  draft_passages?: GuidelineItem[] | null;
+  embedded?: Record<string, SplitRange[]>;
   passages?: (GuidelineItem & { end_page?: number })[];
   visual_pages?: number[];
   findings: Finding[];
@@ -55,6 +61,7 @@ export type Report = CheckSummary & {
   readonly: boolean;
   sections: { section_no: string; section: string }[];
 };
+export type SplitRange = { start: number; end: number; text: string; uur: string; udd: EvidenceLevel };
 export const checksKey = ["guideline-checks"];
 export const scanConsent = "Модель получит и сканы без текстового слоя. На них нельзя автоматически проверить текст перед отправкой и подтвердить точность цитат.";
 export const checksUrl = "/api/guidelines/checks";

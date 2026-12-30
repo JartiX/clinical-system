@@ -5,7 +5,13 @@ from difflib import SequenceMatcher
 
 from ..deidentification.masking import scan
 from ..model_gateway import GatewayError
-from .missing_points import _field, _key, section_context, validate_additions
+from .missing_points import (
+    _field,
+    _key,
+    embedded_points,
+    section_context,
+    validate_additions,
+)
 from .printed_pages import read_layers, render_page
 from .proofreading import Passage, build_prompt, validate_reply
 
@@ -173,11 +179,33 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
     spans = continuations(snapshot["items"], page, layer, next_layer)
     if evidence is not None:
         evidence.update(visual=not layer.strip(), continuations=spans)
+        if next_layer:
+            evidence["split_pages"] = split_pages(snapshot["items"], page, layer, next_layer)
     prompt = build_prompt(passages, page=page, has_next=bool(next_image), context=context)
     if len(prompt) > 40000:
         raise GatewayError("too_large")
     reply = gateway.complete(prompt, page_image=image, next_image=next_image)
     return page_findings(reply, snapshot, page, layer, next_layer, hint, bool(next_image))
+
+
+def split_pages(items, page, layer, next_layer):
+    """Страница каждого вложенного пункта по его тексту, даже если исходный комментарий перенесён."""
+    first, following = _key(layer), _key(next_layer)
+    pages = {}
+    for item in items:
+        if item["page"] != page:
+            continue
+        parts = embedded_points(item["comment"])
+        if not parts:
+            continue
+        locations = []
+        for part in parts:
+            prefix = _key(part["body"])[:60]
+            moved = len(prefix) >= 24 and prefix in following and prefix not in first
+            locations.append(page + int(moved))
+        if max(locations) > page and locations == sorted(locations):
+            pages[item["id"]] = locations
+    return pages
 
 
 def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next):

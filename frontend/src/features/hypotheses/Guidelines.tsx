@@ -24,6 +24,7 @@ import { plural } from "../../lib/format";
 import { useIsCompact } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
 import { term, useGuidelines, type Guideline } from "./board";
+import { evidenceLabel } from "./guidelineDocuments";
 import { ImportGuidelines, type GuidelineWorkspaceRequest } from "./ImportGuidelines";
 import { ExportEdition, GuidelineHistoryDialog } from "./GuidelineHistory";
 import { checkStatus, useGuidelineChecks, type CheckSummary } from "./guidelineChecks";
@@ -46,8 +47,8 @@ export function Passage({ item }: { item: Guideline }) {
         <Badge variant="light" tt="none">
           УУР {item.uur}
         </Badge>
-        <Badge variant="light" tt="none" color="teal">
-          УДД {item.udd}
+        <Badge variant="light" tt="none" color={item.udd === "not_stated" ? "orange" : "teal"}>
+          {evidenceLabel(item.udd)}
         </Badge>
       </Group>
       <Text fw={640} size="lg">{item.title}</Text>

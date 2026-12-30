@@ -7,7 +7,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.hypotheses.import_guidelines import Guideline
-from app.hypotheses.pdf import parse_pdf
+from app.hypotheses.pdf import inspect_pdf, parse_pdf
 
 
 def _pdf(*pages: str) -> bytes:
@@ -95,3 +95,94 @@ def test_corrupt_or_scan():
     for data in (b"", b"%PDF-1.6\ninvalid", _pdf("1. Раздел\n• Пункт. УУР С (УДД 3)", "")):
         with pytest.raises(ValueError, match="PDF"):
             _parse(data)
+
+
+def test_embedded_point_and_cross_page_labels():
+    doc = _parse(_pdf(
+        "2.3. Общие правила,\nвключая проверку источника\n"
+        "1. Рекомендуется определить начало. УУР: А; УДД: 2.\n"
+        "Комментарии: Сохранить первое пояснение. Для повторного визита рекомендуется\n"
+        "сверить сведения. Уровень убедительности рекомендаций (УУР) — В",
+        "2\n(уровень достоверности рекомендации — 3).\n"
+        "Комментарий: Ещё одно пояснение.\n• Проверить результат. УДД 1, УУР C.",
+    ))
+    a, b, c = doc["items"]
+    assert a["section"] == "Общие правила, включая проверку источника"
+    assert a["text"] == "1. Рекомендуется определить начало."
+    assert a["comment"] == "Сохранить первое пояснение."
+    assert b["text"] == "Для повторного визита рекомендуется сверить сведения."
+    assert (b["uur"], b["udd"], b["page"]) == ("B", 3, 1)
+    assert b["comment"] == "Ещё одно пояснение."
+    assert (c["uur"], c["udd"], c["page"], c["section_no"]) == ("C", 1, 2, "2.3")
+
+
+def test_embedded_reference_is_not_a_new_point_and_separate_grades_continue_the_list():
+    doc = _parse(_pdf(
+        "2. Раздел\n• Рекомендуются два варианта:\n− первый [1]; УУР В, УДД 3.\n"
+        "Комментарий: В описании упомянута публикация (УУР-С; УДД-5): пример.\n"
+        "− или второй [2]. УУР А, УДД 2.\n"
+        "3. Новый раздел\n• Самостоятельный пункт. УУР B, УДД 4.",
+    ))
+    first, second, third = doc["items"]
+    assert first["text"] == "• Рекомендуются два варианта: − первый [1];"
+    assert first["comment"].endswith("(УУР-С; УДД-5): пример.")
+    assert second["continues"] == first["id"] and second["text"] == "− или второй [2]."
+    assert "continues" not in third and third["section_no"] == "3"
+
+
+def test_unreadable_sheet_does_not_join_sources_or_shift_page_numbers():
+    data = _pdf(
+        "1. Начало\n• Рекомендуется сверить источник. УУР A, УДД 1.\n• Пункт оборван",
+        "",
+        "продолжение после скана. УУР B, УДД 2.\n2. После пропуска\n• Ещё один пункт. УУР С (УДД 5).",
+    )
+    count, items, issues = inspect_pdf(data)
+    assert count == 3 and [i["page"] for i in items] == [1, 3]
+    assert any(i["page"] == 2 and i["reason"] == "unreadable" for i in issues)
+    assert all("после скана" not in i["text"] for i in items)
+    with pytest.raises(ValueError):
+        _parse(data)
+
+
+def test_missing_grade_never_uses_next_heading_or_loses_next_point():
+    data = _pdf(
+        "3. Раздел\n• Первый пункт. УУР С (УДД 4).\nКомментарий: Уточнение.",
+        "• Следующий пункт без оценки.\nУровень убедительности рекомендации — B "
+        "(уровень достоверности доказательств\n3.1.1 Следующая тема\n• Новый пункт. УУР С, УДД 3.",
+    )
+    _, (first, missing, last), issues = inspect_pdf(data)
+    assert first["comment"] == "Уточнение." and last["section_no"] == "3.1.1"
+    assert last["text"] == "• Новый пункт."
+    assert not issues and missing["page"] == 2 and "пункт без оценки" in missing["text"]
+    assert (missing["uur"], missing["udd"]) == ("B", "not_stated")
+
+
+def test_list_inside_comment_does_not_replace_following_recommendation():
+    doc = _parse(_pdf(
+        "2. Раздел\n• Один пункт. УУР В (УДД 1).\nКомментарий: Примеры:\n"
+        "• первый;\n• второй.\nДля следующей записи\nрекомендуется проверить дату [1]. УУР С (УДД 3)."
+    ))
+    a, b = doc["items"]
+    assert a["comment"] == "Примеры: • первый; • второй."
+    assert b["text"] == "Для следующей записи рекомендуется проверить дату [1]."
+
+
+def test_hyphenated_labels_and_incomplete_next_point_inside_comment():
+    data = _pdf(
+        "1. Раздел\nРекомен-\nдуется сравнить запись.\nУровень убеди-\nтельности рекомендаций А "
+        "(уровень досто-\nверности доказательств 4).\nКомментарий: Пояснение.\n"
+        "• Следующий пункт без подписи."
+    )
+    _, (first,), (warning,) = inspect_pdf(data)
+    assert first["text"] == "Рекомендуется сравнить запись." and first["comment"] == "Пояснение."
+    assert warning["reason"] == "missing" and warning["quote"].startswith("• Следующий")
+    with pytest.raises(ValueError):
+        _parse(data)
+
+
+@pytest.mark.parametrize("heading", ["2. Следующая тема", "2.1 Следующая тема"])
+def test_heading_number_is_not_a_grade(heading):
+    data = _pdf(f"1. Тема\n• Пропуск. УУР A, УДД\n{heading}\n• Новый пункт. УУР В, УДД 2.")
+    _, (item,), problems = inspect_pdf(data)
+    assert item["text"] == "• Новый пункт." and item["section"] == "Следующая тема"
+    assert problems[0]["reason"] == "metadata"

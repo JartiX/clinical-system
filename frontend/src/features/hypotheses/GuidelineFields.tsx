@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
 import {
-  changedItemFields, type documentDifferences, documentFieldKeys, documentFields, itemFields, joinedHeading,
+  changedItemFields, type documentDifferences, documentFieldKeys, documentFields, evidenceLabel, evidenceOptions, evidenceValue, itemFields, joinedHeading,
   type GuidelineDocument, type GuidelineItem,
 } from "./guidelineDocuments";
 import styles from "./GuidelineEditor.module.css";
@@ -17,6 +17,7 @@ type ItemFieldsProps = {
   change: (fields: Partial<GuidelineItem>) => void;
   errors?: Partial<Record<keyof GuidelineItem, string>>;
   disabled: boolean;
+  splitComment?: (range: [number, number]) => void;
   children?: ReactNode;
 };
 
@@ -47,14 +48,15 @@ function DetailSection({ label, preview, children, invalid = false }: {
   );
 }
 
-export function ItemFields({ item, document, change, errors, disabled, children }: ItemFieldsProps) {
+export function ItemFields({ item, document, change, errors, disabled, splitComment, children }: ItemFieldsProps) {
+  const comment = useRef<HTMLTextAreaElement>(null);
   const index = document.items.indexOf(item);
   const joined = joinedHeading(item.section);
   const uurOptions = ["A", "B", "C", ...(/[АВС]/.test(item.uur) ? [item.uur] : [])];
   const heading = [item.section_no, item.section].filter(Boolean).join(" ");
   const levels = [
     item.uur && "УУР " + item.uur,
-    item.udd ? "УДД " + item.udd : "",
+    item.udd ? evidenceLabel(item.udd) : "",
     item.continues && "Продолжает " + item.continues,
   ].filter(Boolean).join(" · ");
   return (
@@ -62,10 +64,19 @@ export function ItemFields({ item, document, change, errors, disabled, children 
       <Textarea label="Текст пункта" value={item.text} disabled={disabled} autosize minRows={5} maxRows={16}
         classNames={{ input: styles.pointText }} error={errors?.text}
         onChange={(event) => change({ text: event.currentTarget.value })} />
+      {splitComment && item.comment.trim() && (
+        <Group gap="xs">
+          <Button size="xs" variant="light" disabled={disabled} onClick={() => {
+            const field = comment.current;
+            splitComment(field ? [field.selectionStart, field.selectionEnd] : [0, 0]);
+          }}>Выделить в новый пункт</Button>
+          <Text size="xs" c="dimmed">Если в комментарий попала другая рекомендация</Text>
+        </Group>
+      )}
       <div className={styles.details}>
         <DetailSection label={item.comment ? "Комментарий к пункту" : "Добавить комментарий"}
           preview={item.comment ? "Открыть текст" : "Если он есть в оригинале"}>
-          <Textarea label="Комментарий из оригинала" value={item.comment} disabled={disabled}
+          <Textarea ref={comment} label="Комментарий из оригинала" value={item.comment} disabled={disabled}
             autosize minRows={2} maxRows={12} onChange={(event) => change({ comment: event.currentTarget.value })} />
         </DetailSection>
         <DetailSection label="Раздел и страница" preview={heading + " · с. " + item.page}
@@ -98,10 +109,13 @@ export function ItemFields({ item, document, change, errors, disabled, children 
           <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
             <Select label="УУР" description="Убедительность рекомендации" data={uurOptions} value={item.uur || null}
               disabled={disabled} error={errors?.uur} allowDeselect={false} onChange={(value) => value && change({ uur: value })} />
-            <Select label="УДД" description="Достоверность доказательств" data={["1", "2", "3", "4", "5"]}
+            <Select label="УДД" description="Достоверность доказательств" data={evidenceOptions}
               value={item.udd ? String(item.udd) : null} disabled={disabled} error={errors?.udd}
-              allowDeselect={false} onChange={(value) => value && change({ udd: Number(value) })} />
+              allowDeselect={false} onChange={(value) => value && change({ udd: evidenceValue(value) })} />
           </SimpleGrid>
+          {item.udd === "not_stated" && <Text c="orange" size="sm">
+            УДД не указан в оригинале. Сверьте страницу PDF. Если строка неразборчива, отложите публикацию до уточнения.
+          </Text>}
           {(index > 0 || item.continues) && <Select
             label="Продолжение пункта"
             description="Укажите предыдущий пункт, если этот фрагмент его продолжает."
@@ -195,8 +209,10 @@ export function ItemDifferences({ item, original, restore }: { item: GuidelineIt
       {fields.map((key) => (
         <Difference
           key={key} label={itemFields[key]}
-          before={key === "source_section" ? original?.source_section ?? original?.section : original?.[key]}
-          after={key === "source_section" ? item.source_section ?? item.section : item[key]}
+          before={key === "udd" && original?.udd === "not_stated" ? "Не указан в оригинале"
+            : key === "source_section" ? original?.source_section ?? original?.section : original?.[key]}
+          after={key === "udd" && item.udd === "not_stated" ? "Не указан в оригинале"
+            : key === "source_section" ? item.source_section ?? item.section : item[key]}
           previousLabel={restore ? "Действующая редакция" : undefined}
           nextLabel={restore ? "Восстанавливаемая редакция" : undefined}
         />
@@ -222,7 +238,7 @@ export function ItemReading({ item, label }: { item: GuidelineItem; label?: stri
       <Group gap="xs">
         <Text size="sm" c="dimmed">{item.id} · с. {item.page}</Text>
         <Badge variant="light" tt="none">УУР {item.uur}</Badge>
-        <Badge color="teal" variant="light" tt="none">УДД {item.udd}</Badge>
+        <Badge color={item.udd === "not_stated" ? "orange" : "teal"} variant="light" tt="none">{evidenceLabel(item.udd)}</Badge>
       </Group>
       <Text fw={650} className={styles.preserved}>{item.section_no} · {item.section}</Text>
       {item.source_section && item.source_section !== item.section && (

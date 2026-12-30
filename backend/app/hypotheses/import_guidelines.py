@@ -20,6 +20,8 @@ from ..models import GuidelineEdition, GuidelinePublication
 
 MAX_BYTES = 16 * 1024 * 1024
 NonEmpty = Annotated[str, Field(pattern=r"\S")]
+# Явная отметка эксперта отличается и от пропущенного поля, и от ошибки чтения.
+EvidenceLevel = Annotated[int, Field(strict=True, ge=1, le=5)] | Literal["not_stated"]
 
 
 class Item(BaseModel):
@@ -31,7 +33,7 @@ class Item(BaseModel):
     source_section: NonEmpty | None = None
     page: int = Field(gt=0)
     uur: Literal["A", "B", "C", "А", "В", "С"]
-    udd: int = Field(ge=1, le=5)
+    udd: EvidenceLevel
     text: NonEmpty
     comment: str
 

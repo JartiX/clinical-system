@@ -6,7 +6,7 @@ import re
 
 from pydantic import ValidationError
 
-from .import_guidelines import MAX_BYTES, Guideline, Item, parse_document
+from .import_guidelines import MAX_BYTES, EvidenceLevel, Guideline, Item, parse_document
 
 HEADER = ("guideline_id", "title", "version", "source_file", "pages")
 COLUMNS = (
@@ -70,6 +70,14 @@ def _number(raw: str, column: str, line: int) -> int:
     return int(raw)
 
 
+def _evidence_level(raw: str, line: int) -> EvidenceLevel:
+    if raw.strip() == "not_stated":
+        return "not_stated"
+    if not re.fullmatch(r"[0-9]{1,9}", raw.strip()) or not 1 <= int(raw) <= 5:
+        raise ValueError(f"Строка {line}. Для УДД укажите число от 1 до 5 или not_stated при отсутствии в оригинале.")
+    return int(raw)
+
+
 def parse_csv(raw: bytes) -> Guideline:
     if not raw or len(raw) > MAX_BYTES or b"\0" in raw:
         raise ValueError("Нужен непустой текстовый CSV размером до 16 МиБ.")
@@ -110,7 +118,7 @@ def parse_csv(raw: bytes) -> Guideline:
                 item = Item.model_validate(
                     {
                         **row,
-                        "udd": _number(row["udd"], "УДД", line),
+                        "udd": _evidence_level(row["udd"], line),
                         "page": _number(row["page"], "страница", line),
                     }
                 )

@@ -93,12 +93,24 @@ def preview(
     if len(data) > MAX_BYTES:
         raise HTTPException(422, "Файл больше 16 МиБ")
     name = file.filename or ""
+    issues = []
     try:
         if name.lower().endswith(".pdf"):
-            from ..hypotheses.pdf import parse_pdf
+            from ..hypotheses.pdf import inspect_pdf
 
-            parsed = parse_pdf(data, guideline_code.strip(), title.strip(), version.strip())
-            doc = parse_document(Guideline.model_validate(parsed).model_dump_json().encode(), "source.json")
+            pages, items, issues = inspect_pdf(data)
+            if not items:
+                page = issues[0]["page"]
+                raise ValueError(
+                    f"Страница {page}: не удалось выделить ни одного пункта. "
+                    "Проверьте текстовый слой PDF, номера разделов и подписи УУР/УДД."
+                )
+            if len(issues) > 10_000:
+                raise ValueError("Слишком много неоднозначных фрагментов. Проверьте текстовый слой PDF.")
+            doc = _check_document(Guideline(
+                id=guideline_code.strip(), title=title.strip(), version=version.strip(),
+                source_file=guideline_code.strip() + ".pdf", pages=pages, items=items,
+            ))
         elif name.lower().endswith(".csv"):
             doc = parse_csv(data)
         elif name.lower().endswith(".json"):
@@ -110,6 +122,8 @@ def preview(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     preview = {"document": doc, **basis(db, doc.id)}
+    if issues:
+        preview["pdf_issues"] = issues
     if check_revision or keep_original:
         from .guideline_checks import Start, queue
 
@@ -141,6 +155,13 @@ def preview(
     return preview
 
 
+class PdfIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page: int = Field(strict=True, gt=0, le=1000)
+    reason: Literal["missing", "source", "boundary", "metadata", "unreadable"]
+    quote: str | None = Field(default=None, max_length=550, pattern=r"^[^\x00]*$")
+
+
 class Basis(BaseModel):
     model_config = ConfigDict(extra="forbid")
     previous: str | None = Field(max_length=32)
@@ -148,6 +169,7 @@ class Basis(BaseModel):
     document: Guideline
     source_edition: str | None = Field(default=None, max_length=32)
     reason: str = Field(default="", max_length=500)
+    pdf_issues: list[PdfIssue] = Field(default_factory=list, max_length=10000)
 
 
 class Draft(Basis):
@@ -161,6 +183,8 @@ class Draft(Basis):
 class Import(Basis):
     verified: StrictBool
     confirm_incomplete_check: StrictBool = False
+    confirm_not_stated: StrictBool = False
+    confirm_pdf_issues: StrictBool = False
     kind: Literal["edit", "import", "restore"] = "import"
     draft_id: UUID | None = None
     draft_version: int | None = Field(default=None, strict=True, ge=1)
@@ -306,8 +330,17 @@ def save_draft(body: Draft, db: Database):
     db.execute(text("LOCK TABLE guideline_edition IN SHARE MODE"))
     _check_basis(db, body)
     payload = body.model_dump(mode="json", exclude={"id", "version"})
+    if not payload["pdf_issues"]:
+        payload.pop("pdf_issues")
+    elif any(issue.page > body.original.pages for issue in body.pdf_issues):
+        raise HTTPException(422, "Проверьте страницы замечаний к оригиналу PDF.")
+    else:
+        payload["pdf_issues"] = [issue.model_dump(exclude_none=True) for issue in body.pdf_issues]
     if body.id:
         row = _draft(db, body.id, body.version)
+        # Диагностика относится к исходному PDF. Правка разметки её не отменяет.
+        if row.payload.get("pdf_issues"):
+            payload["pdf_issues"] = row.payload["pdf_issues"]
         if any(
             row.payload.get(k) != payload.get(k)
             for k in ("kind", "original", "previous", "revision", "source_edition")
@@ -371,6 +404,8 @@ def publish(body: Import, db: Database):
     _expert(db)
     if body.verified is not True:
         raise HTTPException(422, "Сначала сверьте пункты с исходным документом.")
+    if not body.confirm_not_stated and any(p.udd == "not_stated" for p in body.document.items):
+        raise HTTPException(422, "Сверьте с оригиналом и подтвердите пункты, для которых УДД не указан.")
     if (body.draft_id is None) != (body.draft_version is None):
         raise HTTPException(422, "Проверьте версию черновика.")
     _check_document(body.document)
@@ -405,6 +440,12 @@ def publish(body: Import, db: Database):
             raise HTTPException(
                 409, "Правки отличаются от сохранённой копии. Сохраните черновик перед публикацией."
             )
+    # Решения по полному отчёту уже учитывают замечания начального разбора.
+    if (
+        (body.pdf_issues or (draft and draft.payload.get("pdf_issues")))
+        and not body.confirm_pdf_issues and (not check or remaining(check))
+    ):
+        raise HTTPException(422, "Сверьте с оригиналом и подтвердите замечания начального разбора PDF.")
     if body.kind == "restore":
         doc = document(_edition(db, body.source_edition), raw=True)
     elif body.previous and doc == document(_edition(db, body.previous)):

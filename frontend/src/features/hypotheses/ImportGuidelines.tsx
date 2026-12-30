@@ -27,7 +27,7 @@ import styles from "./GuidelineEditor.module.css";
 export type GuidelineWorkspaceRequest =
   | { type: "upload" }
   | { type: "drafts" }
-  | { type: "draft"; id: string; point?: string; page?: number }
+  | { type: "draft"; id: string; point?: string; page?: number; split?: { start: number; end: number; text: string } }
   | { type: "proof"; id: string; point?: string }
   | { type: "draftProof"; id: string; version: number; point?: string }
   | { type: "check"; id: string; point?: string }
@@ -105,7 +105,7 @@ function Upload(editor: EditorActions) {
   }
   if (preview.data && file) {
     if (manualPdf === undefined && preview.variables) {
-      return <CheckUpload document={preview.data.document} original={pdf ? file : null}
+      return <CheckUpload document={preview.data.document} issues={preview.data.pdf_issues} original={pdf ? file : null}
         form={preview.variables} skip={setManualPdf} openDraft={editor.openDraft} close={close} openCheck={openCheck} />;
     }
     const seed: EditSession = {
@@ -282,7 +282,8 @@ function OpenEditor({ request, ...editor }: EditorActions & { request: EditorReq
   });
   if (session.data) {
     return <GuidelineEditor seed={session.data} initialPoint={request.type === "restore" ? undefined : request.point}
-      initialPage={request.type === "draft" ? request.page : undefined} {...editor} />;
+      initialPage={request.type === "draft" ? request.page : undefined}
+      initialSplit={request.type === "draft" ? request.split : undefined} {...editor} />;
   }
   return (
     <Modal opened size="lg" fullScreen={mobile} title="Редактор рекомендаций" onClose={editor.close}

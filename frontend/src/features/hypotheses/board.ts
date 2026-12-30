@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
+import type { EvidenceLevel } from "./guidelineDocuments";
 
 export const statusLabels = {
   proposed: "На рассмотрении",
@@ -44,7 +45,7 @@ export type Guideline = {
   page: number;
   pages: number;
   uur: string;
-  udd: number;
+  udd: EvidenceLevel;
   text: string;
   comment: string;
   is_current: boolean;

@@ -19,12 +19,15 @@ import {
 import styles from "./GuidelineEditor.module.css";
 import { checksKey, checkStatus, isChecking, useGuidelineChecks } from "./guidelineChecks";
 import { OriginalPages } from "./OriginalPages";
+import { PdfWarnings } from "./CheckUpload";
+import { reportRange, SplitGuidelinePoint, type SplitSelection } from "./SplitGuidelinePoint";
 
 type Props = {
   seed: EditSession;
   originalPdf?: File | null;
   initialPoint?: string;
   initialPage?: number;
+  initialSplit?: SplitSelection;
   close: () => void;
   restart: (editionId: string, point?: string) => void;
   openCheck: (id: string, point?: string) => void;
@@ -41,7 +44,7 @@ type Tab = "fields" | "compare" | "source" | "document";
 type Stage = "workspace" | "save" | "publish" | "leave" | "restart";
 type ItemAction = "add" | "remove" | "heading";
 
-export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoint, initialPage, close, restart, openCheck, openProof }: Props) {
+export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoint, initialPage, initialSplit, close, restart, openCheck, openProof }: Props) {
   // В фоне обновляем историю, но открытая сверка всегда относится к исходному снимку.
   const [seed] = useState(initial);
   const [doc, setDoc] = useState(seed.document);
@@ -52,6 +55,8 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const originalId = [draft?.id, seed.source_edition].find(id => id && checks.data?.originals?.includes(id));
   const check = draft && checks.data?.checks.find(row => row.draft_id === draft.id);
   const incomplete = !!check && check.done < check.pages;
+  const pdfIssues = !check || incomplete ? seed.pdf_issues ?? [] : [];
+  const [confirmedPdfIssues, setConfirmedPdfIssues] = useState(false);
   const [unverified, setUnverified] = useState(false);
   const [copy, setCopy] = useState(false);
   const [savedCopy, setSavedCopy] = useState({ doc, reason, reviewed });
@@ -75,9 +80,17 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
   const [panel, setPanel] = useState<"points" | "item">(initialPoint || initialPage || editing ? "item" : "points");
   const [stage, setStage] = useState<Stage>("workspace");
   const [action, setAction] = useState<ItemAction | null>(null);
+  const [splitRange, setSplitRange] = useState<[number, number] | null>(() => {
+    const source = seed.document.items.find(row => row.id === initialPoint);
+    return initialSplit && source && seed.kind !== "restore" ? reportRange(source.comment, initialSplit) : null;
+  });
+  const [outdatedRange, setOutdatedRange] = useState(!!initialSplit && !splitRange);
+  const [lastSplit, setLastSplit] = useState<{ source: string; created: string }>();
   const [newId, setNewId] = useState("");
   const [consent, setConsent] = useState(false);
   const [verified, setVerified] = useState(false);
+  const [confirmedNotStated, setConfirmedNotStated] = useState(false);
+  const withoutLevel = useMemo(() => doc.items.filter(item => item.udd === "not_stated"), [doc.items]);
   const [file, setFile] = useState(originalPdf);
   const activeHeader = useRef<HTMLHeadingElement>(null);
   const pdf = useOriginalPdf(file);
@@ -149,6 +162,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       kind: seed.kind,
       reason: reason.trim(),
       reviewed_ids: Array.from(reviewed),
+      pdf_issues: seed.pdf_issues,
     });
   };
   const save = useMutation({
@@ -186,6 +200,9 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         revision: seed.revision,
         verified: true,
         confirm_incomplete_check: incomplete && unverified,
+        confirm_not_stated: withoutLevel.length && confirmedNotStated ? true : undefined,
+        pdf_issues: seed.pdf_issues,
+        confirm_pdf_issues: pdfIssues.length && confirmedPdfIssues ? true : undefined,
         reason: reason.trim(),
         kind: seed.kind,
         source_edition: seed.source_edition ?? undefined,
@@ -216,22 +233,33 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     },
   });
   const pending = save.isPending || publish.isPending;
-  const blocker = useBlocker(dirty || pending);
+  const blocker = useBlocker(dirty || pending || !!splitRange);
   const navigationBlocked = blocker.state === "blocked";
   const visibleStage = navigationBlocked ? "leave" : stage;
+  const cancelSplit = () => {
+    setSplitRange(null);
+    requestAnimationFrame(() => activeHeader.current?.focus());
+  };
   const closeEditor = () => {
     if (pending) return;
+    if (splitRange) {
+      if (window.confirm("Отменить разделение? Исходный комментарий останется без изменений.")) cancelSplit();
+      return;
+    }
     if (navigationBlocked) blocker.reset();
     else if (stage !== "workspace") setStage("workspace");
     else if (dirty) setStage("leave");
     else close();
   };
   useEffect(() => {
-    if (!dirty && !pending) return;
+    if (!dirty && !pending && !splitRange) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty, pending]);
+  }, [dirty, pending, splitRange]);
+  useEffect(() => {
+    if (splitRange && blocker.state === "blocked") blocker.reset();
+  }, [splitRange, blocker]);
 
   function showPoint(id: string) {
     setSourcePage(undefined);
@@ -242,9 +270,21 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
     if (compact) requestAnimationFrame(() => activeHeader.current?.focus());
   }
 
+  function showIssue(page: number) {
+    const nearest = doc.items.find(item => item.page === page)
+      ?? [...doc.items].reverse().find(item => item.page < page) ?? doc.items[0];
+    if (!nearest) return;
+    showPoint(nearest.id);
+    setSourcePage(page);
+    setTab("source");
+    requestAnimationFrame(() => activeHeader.current?.scrollIntoView({ block: "nearest" }));
+  }
+
   function changeDocument(fields: Partial<GuidelineDocument>, affected: string[] = []) {
     setDoc((current) => ({ ...current, ...fields }));
     setVerified(false);
+    setConfirmedNotStated(false);
+    setConfirmedPdfIssues(false);
     if (affected.length) {
       setReviewed((current) => {
         const remaining = new Set(current);
@@ -301,6 +341,20 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
         item.continues === active.id ? { ...item, continues: null } : item),
     }, [active.id, ...affected]);
     showPoint((doc.items[index + 1] ?? doc.items[index - 1]).id);
+  }
+
+  function splitPoint(comment: string, point: GuidelineItem, after: string) {
+    const items = doc.items.map(item => item === active ? { ...item, comment } : item);
+    const at = items.findIndex(item => item.id === after);
+    if (at < index || items.some(item => item.id === point.id)) return;
+    items.splice(at + 1, 0, point);
+    changeDocument({ items }, [active.id, point.id]);
+    setLastSplit({ source: active.id, created: point.id });
+    setSplitRange(null);
+    showPoint(point.id);
+    setTab("fields");
+    notifications.show({ color: "teal", message: `Пункт ${point.id} добавлен после ${after}. Сохраните черновик.` });
+    requestAnimationFrame(() => activeHeader.current?.focus());
   }
 
   const originalItem = active && differences.originalById.get(active.id);
@@ -380,14 +434,17 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
       opened
       size={visibleStage === "workspace" ? "min(1250px, 96vw)" : "xl"}
       fullScreen={mobile}
-      title={visibleStage === "publish" ? (restoring ? "Восстановить редакцию" : "Проверить изменения")
+      title={splitRange ? "Выделить в новый пункт" : visibleStage === "publish" ? (restoring ? "Восстановить редакцию" : "Проверить изменения")
         : visibleStage === "save" ? "Сохранить личный черновик" : editorTitles[seed.kind]}
       onClose={closeEditor}
       closeOnClickOutside={false}
       classNames={{ title: styles.dialogTitle, body: styles.wrap }}
-      closeButtonProps={{ "aria-label": "Закрыть редактор", disabled: pending }}
+      closeButtonProps={{ "aria-label": splitRange ? "Отменить разделение" : "Закрыть редактор", disabled: pending }}
     >
-      {visibleStage === "leave" || visibleStage === "restart" ? (
+      {splitRange && active ? (
+        <SplitGuidelinePoint doc={doc} original={original} item={active} range={splitRange}
+          cancel={cancelSplit} apply={splitPoint} />
+      ) : visibleStage === "leave" || visibleStage === "restart" ? (
         <Stack>
           <Alert color="orange" title={visibleStage === "restart" ? "Начать сверку действующей редакции?" : "Закрыть редактор без сохранения?"}>
             {draft ? "Правки после последнего сохранения будут потеряны. Сохранённый черновик останется в списке."
@@ -468,6 +525,22 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 ? "Я сверил правки с оригиналом. Клинический смысл сохранён."
                 : "Я сверил все пункты с подлинником и подтвердил сохранение клинического смысла."} />
           )}
+          {visibleStage === "publish" && pdfIssues.length > 0 && <>
+            <PdfWarnings issues={pdfIssues} />
+            <Checkbox disabled={pending} checked={confirmedPdfIssues}
+              onChange={event => setConfirmedPdfIssues(event.currentTarget.checked)}
+              label="Я проверил перечисленные места по оригиналу и внёс необходимые исправления." />
+          </>}
+          {visibleStage === "publish" && withoutLevel.length > 0 && (
+            <Alert color="orange" title="УДД не указан в оригинале">
+              <Stack gap="xs">
+                <Text size="sm" className={styles.lost}>{withoutLevel.map(item => item.id + " (с. " + item.page + ")").join(", ")}</Text>
+                <Checkbox disabled={pending} checked={confirmedNotStated}
+                  onChange={event => setConfirmedNotStated(event.currentTarget.checked)}
+                  label="Я сверил перечисленные пункты с подлинником и подтверждаю, что УДД в нём отсутствует." />
+              </Stack>
+            </Alert>
+          )}
           {visibleStage === "publish" && incomplete && check && <Alert color="orange">
             <Checkbox disabled={pending} checked={unverified}
               onChange={event => setUnverified(event.currentTarget.checked)}
@@ -486,7 +559,9 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 Сохранить черновик
               </Button>
             ) : (
-              <Button loading={publish.isPending} disabled={!verified || incomplete && !unverified || reason.trim().length < 3 || cannotPublish} onClick={() => publish.mutate()}>
+              <Button loading={publish.isPending} disabled={!verified || incomplete && !unverified ||
+                pdfIssues.length > 0 && !confirmedPdfIssues || withoutLevel.length > 0 && !confirmedNotStated ||
+                reason.trim().length < 3 || cannotPublish} onClick={() => publish.mutate()}>
                 {restoring ? "Восстановить редакцию" : "Опубликовать редакцию"}
               </Button>
             )}
@@ -573,15 +648,27 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
               }}>Повторить проверку публикации</Button>
             </Alert>
           )}
+          {outdatedRange && <Alert color="orange" withCloseButton onClose={() => setOutdatedRange(false)}>
+            Комментарий изменился с момента сверки. Выберите границы вручную в актуальном тексте.
+          </Alert>}
           {draft && !stale && !draftConflict && <Group gap="xs">
             <Text size="xs" c={blockedByCheck || incomplete ? "orange" : "dimmed"}>{checkStatus(check)}</Text>
             <Button size="compact-xs" variant="subtle" disabled={dirty || pending || !checks.data}
-              onClick={() => check ? openCheck(check.id, active?.id) : openProof(draft.id, draft.version)}>
-              {check ? "Открыть отчёт" : "Сверить с PDF"}
+              onClick={() => check ? openCheck(check.id, seed.draft ? initialPoint : undefined) : openProof(draft.id, draft.version)}>
+              {check ? initialPoint || initialPage ? "Вернуться к отчёту" : "Открыть отчёт" : "Сверить с PDF"}
             </Button>
             {dirty && <Text size="xs" c="dimmed">Перед переходом сохраните правки.</Text>}
             {blockedByCheck && <Text size="xs">Перед публикацией завершите сверку и разберите замечания.</Text>}
           </Group>}
+          <PdfWarnings issues={pdfIssues} openPage={check || originalId ? showIssue : undefined} />
+          {withoutLevel.length > 0 && <Alert color="orange" title="Проверьте отсутствие УДД в оригинале">
+            <Group gap={6}>
+              {withoutLevel.map(item => <Button key={item.id} variant="light" size="compact-xs"
+                color="orange" onClick={() => { showPoint(item.id); setTab("fields"); }}>
+                {item.id} · с. {item.page}
+              </Button>)}
+            </Group>
+          </Alert>}
           <div className={styles.editorLayout} data-panel={panel}>
             <aside className={styles.sidebar}>
               <GuidelinePointList items={doc.items} activeId={active?.id ?? ""} open={showPoint}
@@ -623,6 +710,16 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                           onClick={() => showPoint(doc.items[index + 1].id)}><IconChevronRight size={19} /></Button>
                       </Group>
                     </Group>
+                    {lastSplit?.created === active.id && doc.items.some(row => row.id === lastSplit.source) && (
+                      <Group gap="xs">
+                        <Button size="xs" variant="light" leftSection={<IconArrowLeft size={14} />}
+                          onClick={() => { showPoint(lastSplit.source); setTab("fields"); }}>
+                          К исходному пункту {lastSplit.source}
+                        </Button>
+                        {doc.items.some(row => row.id === lastSplit.source && row.comment.trim()) &&
+                          <Text size="xs" c="dimmed">Можно отделить ещё одну рекомендацию из комментария.</Text>}
+                      </Group>
+                    )}
                     {action === "remove" && (
                       <Alert color="orange" title={`Убрать пункт ${active.id} из редакции?`}>
                         <Text size="sm">
@@ -645,6 +742,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                       <Tabs.Panel value="fields" pt="sm">
                         {restoring ? <ItemReading item={active} /> : (
                           <ItemFields key={active.id} item={active} document={doc} change={changeItem}
+                            splitComment={range => { setAction(null); setOutdatedRange(false); setSplitRange(range); }}
                             errors={errors.items.get(active.id)} disabled={pending}>
                             {headingTargets.length > 0 && (
                               <Paper withBorder p="sm">
@@ -785,7 +883,7 @@ export function GuidelineEditor({ seed: initial, originalPdf = null, initialPoin
                 <Button size="sm" variant="default" leftSection={<IconDeviceFloppy size={16} />} disabled={errors.any || draftConflict || changedSource || !dirty}
                   onClick={() => { setConsent(false); setStage("save"); }}>Сохранить черновик</Button>
               )}
-              <Button size="sm" disabled={cannotPublish} onClick={() => { setVerified(false); setUnverified(false); setStage("publish"); }}>
+              <Button size="sm" disabled={cannotPublish} onClick={() => { setVerified(false); setUnverified(false); setConfirmedNotStated(false); setStage("publish"); }}>
                 {restoring ? "К восстановлению" : editing ? "Проверить изменения" : "К публикации"}
               </Button>
             </Group>

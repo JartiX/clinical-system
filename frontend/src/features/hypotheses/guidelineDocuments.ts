@@ -2,6 +2,15 @@ import { downloadBlob } from "../../lib/download";
 import { enc, http } from "../../api/client";
 import type { CheckSummary } from "./guidelineChecks";
 
+export type EvidenceLevel = number | "not_stated";
+export const evidenceLabel = (value: EvidenceLevel) =>
+  value === "not_stated" ? "УДД не указан в оригинале" : value ? "УДД " + value : "УДД не выбран";
+export const evidenceOptions = [
+  ...["1", "2", "3", "4", "5"].map(value => ({ value, label: value })),
+  { value: "not_stated", label: "Не указан в оригинале" },
+];
+export const evidenceValue = (value: string): EvidenceLevel => value === "not_stated" ? value : Number(value);
+
 export type GuidelineItem = {
   id: string;
   section_no: string;
@@ -11,7 +20,7 @@ export type GuidelineItem = {
   comment: string;
   page: number;
   uur: string;
-  udd: number;
+  udd: EvidenceLevel;
   continues?: string | null;
 };
 
@@ -25,7 +34,12 @@ export type GuidelineDocument = {
 };
 
 export type EditionBasis = { previous: string | null; revision: string };
-export type PreviewDocument = EditionBasis & { document: GuidelineDocument };
+export type PdfIssue = {
+  page: number;
+  reason: "missing" | "source" | "boundary" | "metadata" | "unreadable";
+  quote?: string;
+};
+export type PreviewDocument = EditionBasis & { document: GuidelineDocument; pdf_issues?: PdfIssue[] };
 export type GuidelineEdition = PreviewDocument & { edition_id: string };
 export type GuidelinePublication = {
   id: string;
@@ -84,6 +98,8 @@ export const previewFile = (form: FormData) =>
 export const publishEdition = (body: PreviewDocument & {
   verified: true;
   confirm_incomplete_check?: boolean;
+  confirm_not_stated?: boolean;
+  confirm_pdf_issues?: boolean;
   reason: string;
   kind: EditSession["kind"];
   source_edition?: string;
@@ -177,7 +193,8 @@ export function documentErrors(doc: GuidelineDocument) {
     if (!item.text.trim()) errors.text = "Введите текст из подлинника.";
     if (!Number.isInteger(item.page) || item.page < 1 || item.page > doc.pages) errors.page = "Укажите страницу от 1 до " + doc.pages + ".";
     if (!/^[ABCАВС]$/.test(item.uur)) errors.uur = "Выберите A, B или C.";
-    if (!Number.isInteger(item.udd) || item.udd < 1 || item.udd > 5) errors.udd = "Выберите значение от 1 до 5.";
+    if (item.udd !== "not_stated" && (!Number.isInteger(item.udd) || item.udd < 1 || item.udd > 5))
+      errors.udd = "Выберите уровень от 1 до 5 или отметьте его отсутствие в оригинале.";
     if (item.continues && !preceding.has(item.continues)) errors.continues = "Выберите один из предыдущих пунктов.";
     if (Object.keys(errors).length) items.set(item.id, errors);
     preceding.add(item.id);
