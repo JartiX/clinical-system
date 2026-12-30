@@ -15,10 +15,12 @@ PROMPT = """Сверь предложенные записи по полному
 Обычная жалоба на осмотре относится к пациенту, но не переноси на него слова о родственниках.
 Учитывай реплику, отрицание, время, условие, назначение или реальный приём, направление или состоявшийся визит.
 Ответ строго JSON {"findings":[{"i":0,"issue":"action","intent":"prescription"}]}.
-Возвращай только спорные номера i, по одному разу, либо пустой список. У каждого issue:
+Возвращай только спорные номера i, по одному разу, либо пустой список. Номера независимы, кандидаты из
+двух способов поиска могут совпасть до объединения. Совпадение не является ошибкой. У каждого issue:
 meaning, subject, condition, denial, incomplete, action, author, dose или date.
 Не считай разные события дублем по общим словам. Не делай из заголовка утверждения.
 При уверенности предложи ТОЛЬКО изменяемые поля. Для события intent=actual|mention|prescription.
+Направление, назначение и явная рекомендация — prescription, даже если консультация ещё не состоялась.
 Для лекарства action=prescribed|taking|not_taking|mention. При отрицании самого факта negated=true,
 если отрицается другое — false. При неясности опусти поле. Для subject укажи person=other|patient|unclear.
 Если название симптома или события само по себе бессмысленно, literal — короткая дословная подстрока
@@ -49,7 +51,10 @@ def annotate(item, note, quote):
     if kind == "diagnosis" or item.get("subject", "patient") != "patient" or item.get("derived"):
         return
     changes = {}
-    if kind == "event" and note.issue == "action" and note.intent and note.intent != item.get("intent"):
+    if (
+        kind == "event" and note.issue == "action" and note.intent and note.intent != item.get("intent")
+        and not (item.get("intent") == "prescription" and note.intent == "mention")
+    ):
         changes["intent"] = note.intent
     if kind == "medication" and note.issue in {"action", "denial"} and note.action and note.action != item.get("action"):
         changes["action"] = note.action
@@ -81,6 +86,7 @@ def review_window(gateway, doc, window, text, found, local):
     patient = getattr(doc, "patient", None)
     targets = []
     records = []
+    identical = {}
     for item in [*found, *local]:
         if item.get("derived") or not window.contains(item["start"], item["end"]):
             continue
@@ -104,8 +110,14 @@ def review_window(gateway, doc, window, text, found, local):
             )
         except GatewayError:
             continue
+        # Пересечение двух способов поиска не требует двух оценок одной записи.
+        identity = (start, end, json.dumps(record, sort_keys=True))
+        if identity in identical:
+            targets[identical[identity]][0].append(item)
+            continue
+        identical[identity] = len(targets)
         records.append(dict(record, i=len(targets), quote=quote, start=start))
-        targets.append((item, quote))
+        targets.append(([item], quote))
     if not records:
         return
     calls = len(gateway.calls)
@@ -130,16 +142,18 @@ def review_window(gateway, doc, window, text, found, local):
         for note in notes.values():
             if note.i in rejected:
                 continue
-            item, quote = targets[note.i]
-            annotate(item, note, quote)
+            group, quote = targets[note.i]
+            for item in group:
+                annotate(item, note, quote)
         if incomplete:
             raise ValueError()
     except (GatewayError, ValueError, KeyError, TypeError):
         # Не теряем успешно извлечённую часть из-за ошибки дополнительной проверки.
         if gateway.calls:
             gateway.calls[-1]["review_incomplete"] = True
-        for item, _ in targets:
-            item.setdefault("review_reason", "meaning")
+        for group, _ in targets:
+            for item in group:
+                item.setdefault("review_reason", "meaning")
     finally:
         if len(gateway.calls) > calls:
             gateway.calls[-1]["meaning_review"] = True

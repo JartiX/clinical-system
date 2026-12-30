@@ -193,6 +193,7 @@ def _same_assertion(doc, old, new):
 
 def _bind_repeats(doc, candidates, previous):
     """Переиспользуем цепочку версий только при однозначном совпадении в обе стороны."""
+    _separate_events(doc, candidates, previous)
     keys = [_subject_key(doc, item, previous) for item in candidates]
     reserved = set(keys)
     by_fragment = defaultdict(list)
@@ -225,6 +226,28 @@ def _bind_repeats(doc, candidates, previous):
                 # Сохраняем именно проверенные границы цитаты.
                 src = prior.sources[0]
                 item["evidence"] = [{"start": src.quote_start, "end": src.quote_end}]
+
+
+def _separate_events(doc, candidates, previous):
+    """Разные реплики об одном виде события не доказывают, что оно одно."""
+    groups = defaultdict(list)
+    for item in candidates:
+        if item["fact_type"] == "event" and item.get("code") and "term_position" not in item:
+            groups[fact_key(item, doc.logical_key)].append(item)
+    for key, group in groups.items():
+        prior = previous.get(key)
+        by_phrase = {}
+        for item in sorted(group, key=lambda it: it["start"]):
+            phrase = term_key(doc.text[item["start"]:item["end"]]).rstrip(" .!?")
+            position = by_phrase.setdefault(phrase, item["start"])
+            separate = fact_key({**item, "event_position": position}, doc.logical_key)
+            if separate in previous or (
+                position != next(iter(by_phrase.values()))
+                and (not prior or prior.confirmation_status == "unconfirmed")
+            ):
+                item["event_position"] = position
+                item.setdefault("review_reason", "meaning")
+                item.setdefault("quality_issue", "action")
 
 
 def _keep_reviewed_proposals(session, patient, values, evidence_map, previous):
@@ -452,6 +475,7 @@ def _subject_key(doc, candidate, previous):
     key = fact_key(candidate, doc.logical_key)
     if (
         "term_position" in candidate
+        or "event_position" in candidate
         or "measurement_position" in candidate
         or (not previous and candidate.get("review_reason") != "subject")
     ):

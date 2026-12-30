@@ -71,7 +71,7 @@ def fact_key(value: dict, document_key: str) -> str:
             parts[field] = value[field]
     if not parts["date"] or parts["precision"] != "day":
         parts["document"] = document_key
-    for field in ("measurement_position", "subject_position", "term_position"):
+    for field in ("measurement_position", "subject_position", "term_position", "event_position"):
         if field in value:
             parts["document"] = document_key
             parts[field] = value[field]
@@ -400,9 +400,10 @@ def reconcile(
             for src in evidence_map[key].values():
                 identity = value["fact_type"], value["code"], value["author"], source_key(src)
                 reclassified.setdefault(identity, []).append(value)
-        if "subject_position" in value:
+        if "subject_position" in value or "event_position" in value:
             base = dict(value)
-            base.pop("subject_position")
+            base.pop("subject_position", None)
+            base.pop("event_position", None)
             for src in evidence_map[key].values():
                 separated.add((fact_key(base, active[src.fragment_id]), source_key(src)))
 

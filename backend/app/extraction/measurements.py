@@ -193,6 +193,9 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
         if value["cmp"]:
             fields["comparator"] = value["cmp"]
     tail = text[value.end() :]
+    if re.match(r"[.,]?■", tail):
+        # Цифры рядом с закрытым фрагментом могут быть только частью числа.
+        return None
     if kind == "lab" and re.match(r"\s*\+", tail):
         # Градация вида «2+» не равна количественному результату 2.
         return None

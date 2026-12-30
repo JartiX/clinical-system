@@ -161,15 +161,28 @@ def test_missing_shared_model_fact_keeps_only_active_sources(session, shared_fac
     assert len(restored.sources) == 2 and restored.value["quality_issue"] == "not_repeated"
 
 
+def test_distinct_consultations_keep_separate_evidence(session, content):
+    text = "Консультация кардиолога. Консультация офтальмолога. Консультация кардиолога."
+    run = ingest_files(
+        session, "TEST-CONS", [IncomingFile("запись.txt", text.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    initial = load_facts(session, patient.id)
+    assert sorted(len(f.sources) for f in initial) == [1, 2]
+    assert all(len({s.quote for s in f.sources}) == 1 for f in initial)
+    assert extract_patient(session, patient)["unchanged"] == 2
+    assert {f.id for f in load_facts(session, patient.id)} == {f.id for f in initial}
+
+
 def test_reclassified_mention_leaves_its_old_group_only_once(session, content, monkeypatch):
-    phrases = ("Событие.", "Событие в плане.")
+    phrases = ("Приём препарата.", "Приём препарата в плане.")
     source = " ".join(phrases)
     split = False
 
     def proposals(*_):
         return [
             {
-                "fact_type": "event", "code": "visit", "label": "Событие", "author": "clinician",
+                "fact_type": "medication", "code": "drug", "label": "Препарат", "author": "clinician",
                 "precision": "unknown", "negated": False, "uncertain": False, "review_reason": "meaning",
                 "start": source.index(phrase), "end": source.index(phrase) + len(phrase),
                 **({"intent": "prescription"} if split and i else {"quality_issue": "action"} if not split else {}),

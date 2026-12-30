@@ -85,6 +85,11 @@ def test_negation_can_refer_to_an_event_ending_or_to_its_occurrence():
     (known,) = _facts("Отменить т. Метформин 25 мг.")
     assert known["action"] == "stop"
     assert not _facts("непр билирубин 3,2")
+    assert not _facts("прям. билирубин 3,2")
+    assert not _facts("Гемоглобин 1■■■ г/л")
+    assert not _facts("12:45 : Консультация\nДата консультации: ■■■■")
+    (referral,) = _facts("Консультации специалистов. Направляется на консультацию невролога.")[-1:]
+    assert referral["intent"] == "prescription"
 
 
 def test_lab_grade_is_not_a_number():

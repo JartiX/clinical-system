@@ -186,7 +186,7 @@ def boundaries(text: str):
                 continue
         elif mark[0] == ".":
             prefix = text[max(0, mark.start() - 12) : mark.start()]
-            if _SHORT.search(prefix):
+            if _SHORT.search(prefix) or re.search(r"\b(?:общ|(?:не)?прям|непр)$", prefix):
                 continue
             if re.search(r"(?<![а-яa-z])т$", prefix) and re.match(r"\s*[а-яa-z]", text[mark.end():]):
                 continue

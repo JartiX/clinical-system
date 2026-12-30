@@ -256,11 +256,18 @@ def _matches(clause: str) -> list[Match]:
             selected.append(hit)
     result: list[Match] = []
     for hit in sorted(selected, key=lambda hit: hit.start):
-        if hit.term.code == "consultation" and re.search(r"\bна\s+$", clause[:hit.start]) and any(
-            tag.tag.case == "loct" for tag in analyzer().parse(clause[hit.start:hit.end])
-        ):
-            # «На консультации» — обстоятельство другого факта, не второй визит.
-            continue
+        if hit.term.code == "consultation":
+            before, after = clause[:hit.start], clause[hit.end:]
+            # Пустые реквизиты, рубрики и названия полей сами по себе не
+            # устанавливают событие. Учитываем содержательное продолжение.
+            if not re.search(r"[а-яa-z]", before + after) or re.search(r"\bдата\s+(?:\w+\s+){0,2}\(?$", before):
+                continue
+            if re.search(r"\bна\s+$", before) and any(
+                form.tag.case == "loct" for form in analyzer().parse(clause[hit.start:hit.end])
+            ):
+                continue
+            if any(f.term.code == hit.term.code and f.start > hit.start for f in selected) and not before.strip():
+                continue
         if (
             hit.term.calculation == "weight"
             and _SPECIFIC_GRAVITY.search(clause[: hit.start])
@@ -649,6 +656,7 @@ def _medication_fields(
         if re.match(r"■|(?:т|табл?)\.?(?:\s|■)", tail) or re.search(r"\bт(?:абл?)?\.", tail) and _actions(tail, []):
             following_start = hit.end + mark.start()
             break
+
     def crosses_entry(marker: Action) -> bool:
         between = clause[min(hit.end, marker.end):max(hit.start, marker.start)]
         if not re.search(r",(?!\d)|\bи\b", between):
@@ -777,7 +785,7 @@ def _measurement_fields(
             return {"negated": True, "missing": True}
         return None
     position = offset + value.start("value")
-    if re.match(r"\s+\d", text[value.end():]):
+    if re.match(r"\s+\d|[.,]?■", text[value.end():]):
         # Результат с разрывом посередине нельзя использовать и для расчёта ИМТ.
         return None
     if any(time.start <= position < time.end for time in times):
@@ -934,7 +942,7 @@ def _read_clause(
                 fields.update(intent="mention", review_reason="meaning", quality_issue="action")
             elif (
                 context == "prescription"
-                or re.search(r"\b(?:направлен[аоы]?|направление|показания)\s+на\s+$", clause[: hit.start])
+                or re.search(r"\b(?:направлен[аоы]?|направление|направля\w*|показания)\s+на\s+$", clause[: hit.start])
                 or any(item.intent == "prescription" for item in actions)
             ):
                 fields.update(intent="prescription", review_reason="meaning", quality_issue="action")
@@ -949,6 +957,9 @@ def _read_clause(
             elif actions:
                 fields["intent"] = "actual"
         literal = clause[hit.start : hit.end]
+        if term.code == "consultation":
+            fields.setdefault("review_reason", "meaning")
+            fields.setdefault("quality_issue", "action")
         if check_denial and term.fact_type not in {"symptom", "medication"}:
             fields.update(review_reason="meaning", quality_issue="denial")
         if term.fact_type == "symptom":
