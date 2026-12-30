@@ -137,7 +137,7 @@ def test_missing_date_marks_document_for_review(session, content):
 def test_same_name_other_content_can_be_kept_separately(session, content):
     import hashlib
 
-    from app.ingest.pipeline import find_name_conflicts
+    from app.ingest.source_files import find_name_conflicts
 
     first = TALK.encode()
     second = "Врач. Что нового?\nПациент. Всё так же.\n".encode()

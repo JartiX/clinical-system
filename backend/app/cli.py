@@ -15,7 +15,8 @@ from .config import settings
 from .content import ContentError, load_content
 from .db import SessionLocal
 from .extraction.pipeline import extract_patient
-from .ingest.pipeline import IngestError, ingest_folder
+from .ingest.destination import IngestError
+from .ingest.pipeline import ingest_folder
 from .models import Patient
 from .rdf.export import export_patient, validate_graph
 from .vocabulary import sync_vocabulary

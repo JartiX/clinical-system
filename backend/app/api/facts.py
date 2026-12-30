@@ -1,25 +1,21 @@
 """HTTP-интерфейс проверки фактов."""
 
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
-from ..auth.access import clinical_report
-from ..db import get_session
+from ..auth.access import Database, clinical_report
 from ..extraction.jobs import enqueue
 from ..extraction.pipeline import refresh
 from ..facts import batch
 from ..facts.overview import overview
 from ..facts.repository import StaleFact, as_dict, is_text_fact, load_facts, review_fact
 from ..facts.schema import CodeMismatch, Review
-from ..models import Fact, Patient
+from ..models import Fact
+from .patient_lookup import require_patient
 
 router = APIRouter(prefix="/api", tags=["Факты"])
-Database = Annotated[Session, Depends(get_session)]
 
 
 class Extraction(BaseModel):
@@ -29,16 +25,9 @@ class Extraction(BaseModel):
     document_ids: list[uuid.UUID] | None = Field(default=None, min_length=1)
 
 
-def _patient(db, code):
-    patient = db.scalar(select(Patient).where(Patient.code == code))
-    if not patient:
-        raise HTTPException(404, "Пациент не найден")
-    return patient
-
-
 @router.get("/patients/{code}/facts")
 def facts(code: str, db: Database, verified_only: bool = False):
-    result = overview(db, _patient(db, code), verified_only=verified_only)
+    result = overview(db, require_patient(db, code), verified_only=verified_only)
     eligible = batch.eligible(result)
     for item in result["facts"]:
         item["batch_eligible"] = item["id"] in eligible
@@ -50,7 +39,7 @@ def facts(code: str, db: Database, verified_only: bool = False):
 @router.post("/patients/{code}/facts/accept")
 def accept_facts(code: str, body: batch.Selection, db: Database):
     try:
-        return {"accepted": batch.accept(db, _patient(db, code), body)}
+        return {"accepted": batch.accept(db, require_patient(db, code), body)}
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -60,7 +49,7 @@ def accept_facts(code: str, body: batch.Selection, db: Database):
 @router.post("/patients/{code}/facts/export")
 def export_decisions(code: str, body: batch.Export, db: Database):
     try:
-        return batch.export_decisions(db, _patient(db, code), body)
+        return batch.export_decisions(db, require_patient(db, code), body)
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
     except CodeMismatch as exc:
@@ -72,7 +61,7 @@ def export_decisions(code: str, body: batch.Export, db: Database):
 @router.post("/patients/{code}/facts/import")
 def import_decisions(code: str, body: dict, db: Database):
     try:
-        return batch.import_decisions(db, _patient(db, code), batch.Transfer.model_validate(body))
+        return batch.import_decisions(db, require_patient(db, code), batch.Transfer.model_validate(body))
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
     except CodeMismatch as exc:
@@ -88,7 +77,7 @@ def extract_facts(code: str, body: Extraction, db: Database):
     try:
         run = enqueue(
             db,
-            _patient(db, code),
+            require_patient(db, code),
             use_model=body.use_model,
             retry_only=body.retry_only,
             selected=[str(i) for i in body.document_ids] if body.document_ids else None,

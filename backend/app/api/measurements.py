@@ -1,19 +1,20 @@
-"""Проверка рассчитанного результата опросника без изменения ответов и суммы."""
+"""Чтение и проверка рассчитанных результатов опросников без изменения ответов и суммы."""
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import selectinload
 
-from ..db import get_session
+from ..auth.access import Database
 from ..ingest.questionnaires import confirmation_issue
-from ..models import Fact, FactSource, IngestionRun, Patient
+from ..models import Fact, FactSource, Fragment, IngestionRun
+from .patient_lookup import require_patient
 
-router = APIRouter(prefix="/api", tags=["Опросники"])
+router = APIRouter(prefix="/api")
 
 
 class Decision(BaseModel):
@@ -24,12 +25,10 @@ class Decision(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-@router.post("/patients/{code}/measurements/{fact_id}/review")
-def review(code: str, fact_id: uuid.UUID, body: Decision, db: Annotated[Session, Depends(get_session)]):
+@router.post("/patients/{code}/measurements/{fact_id}/review", tags=["Опросники"])
+def review(code: str, fact_id: uuid.UUID, body: Decision, db: Database):
     # Та же блокировка карты, что при загрузке новой версии документа и отзыве файла.
-    patient = db.scalar(select(Patient).where(Patient.code == code).with_for_update())
-    if not patient:
-        raise HTTPException(404, "Пациент не найден")
+    patient = require_patient(db, code, lock=True)
     fact = db.scalar(
         select(Fact)
         .where(
@@ -105,3 +104,61 @@ def review(code: str, fact_id: uuid.UUID, body: Decision, db: Annotated[Session,
     db.add(new)
     db.flush()
     return {"id": str(new.id), "version": new.version, "status": body.status}
+
+
+@router.get("/patients/{code}/measurements")
+def patient_measurements(code: str, session: Database) -> list[dict]:
+    from ..instruments import scoring_key
+
+    def eligible(fact, issue):
+        instrument, _ = scoring_key(fact.value, session)
+        return bool(
+            instrument and instrument.loinc_total and instrument.loinc_total == fact.code
+            and fact.confirmation_status == "confirmed" and not issue
+        )
+
+    patient = require_patient(session, code, include_code=True)
+    facts = session.scalars(
+        select(Fact)
+        .where(
+            Fact.patient_id == patient.id,
+            Fact.is_current.is_(True),
+            Fact.fact_type == "measurement",
+            Fact.value.has_key("instrument"),
+        )
+        .options(selectinload(Fact.sources))
+        .order_by(Fact.occurred_start)
+    ).all()
+    fragment_docs = dict(
+        session.execute(
+            select(Fragment.id, Fragment.document_id).where(
+                Fragment.id.in_([s.fragment_id for f in facts for s in f.sources])
+            )
+        ).all()
+    )
+    result = []
+    for f in facts:
+        issue = confirmation_issue(f.value, session)
+        result.append({
+            "id": str(f.id),
+            "version": f.version,
+            "can_confirm": issue is None,
+            "confirmation_issue": issue,
+            "model_eligible": eligible(f, issue),
+            "instrument_version": f.value.get("instrument_version", 1),
+            "code": f.code,
+            "date": f.occurred_start.isoformat() if f.occurred_start else None,
+            "epistemic_status": f.epistemic_status,
+            "confirmation_status": f.confirmation_status,
+            "value": f.value,
+            "sources": [
+                {
+                    "fragment_id": str(s.fragment_id),
+                    "document_id": str(fragment_docs.get(s.fragment_id)),
+                    "quote_start": s.quote_start,
+                    "quote_end": s.quote_end,
+                }
+                for s in f.sources
+            ],
+        })
+    return result

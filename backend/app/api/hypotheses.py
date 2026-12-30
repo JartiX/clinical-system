@@ -3,18 +3,15 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
-from ..db import get_session
+from ..auth.access import Database
 from ..facts.repository import lock_patient
 from ..hypotheses.repository import Conflict, board, guidelines, same_decision, save
-from ..models import Patient
+from .patient_lookup import require_patient
 
 router = APIRouter(prefix="/api", tags=["Гипотезы и клинические рекомендации"])
-Database = Annotated[Session, Depends(get_session)]
 Note = Annotated[str, Field(max_length=4000, pattern=r"^[^\x00]*$")]
 Reference = Annotated[str, Field(pattern=r"^KR[0-9]{1,12}:K[0-9]{1,10}:[0-9a-f]{12}$")]
 
@@ -51,13 +48,6 @@ class Revision(Decision):
     version: int = Field(strict=True, gt=0)
 
 
-def _patient(db, code):
-    patient = db.scalar(select(Patient).where(Patient.code == code))
-    if not patient:
-        raise HTTPException(404, "Пациент не найден")
-    return patient
-
-
 @router.get("/guidelines")
 def list_guidelines(db: Database, q: str = Query("", max_length=250), include_archived: bool = False):
     return guidelines(db, q, include_archived)
@@ -65,7 +55,7 @@ def list_guidelines(db: Database, q: str = Query("", max_length=250), include_ar
 
 @router.get("/patients/{code}/hypotheses")
 def list_hypotheses(code: str, db: Database):
-    return board(db, _patient(db, code))
+    return board(db, require_patient(db, code))
 
 
 def _save(db, code, body, hypothesis_id=None):
@@ -73,7 +63,7 @@ def _save(db, code, body, hypothesis_id=None):
     if "origin" not in body.model_fields_set:
         decision.pop("origin")
     try:
-        return save(db, _patient(db, code), decision, hypothesis_id)
+        return save(db, require_patient(db, code), decision, hypothesis_id)
     except Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except LookupError as exc:
@@ -103,7 +93,7 @@ class Handover(BaseModel):
 @router.post("/patients/{code}/hypotheses/export")
 def export_hypotheses(code: str, db: Database):
     """Выгрузить только действующие версии без цитат, исходных документов и данных учётных записей."""
-    patient = _patient(db, code)
+    patient = require_patient(db, code)
     rows = board(db, patient)
     items = [{k: row[k] for k in SharedDecision.model_fields} for row in rows if not row["needs_review"]]
     if not items or len(items) > 500:
@@ -114,7 +104,7 @@ def export_hypotheses(code: str, db: Database):
 @router.post("/patients/{code}/hypotheses/import")
 def import_hypotheses(code: str, body: Handover, db: Database):
     """Передать предложения на вычитку. Сама загрузка файла не меняет ни одного решения."""
-    patient = _patient(db, code)
+    patient = require_patient(db, code)
     if body.patient_id != patient.id:
         raise HTTPException(409, "Файл относится к другой карте")
     lock_patient(db, patient.id)

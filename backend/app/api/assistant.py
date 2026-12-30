@@ -1,29 +1,26 @@
 """Врач сам выбирает материал и подтверждает ровно один разбор."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from ..assistant import fragments, hints, review
 from ..assistant.grouping import MAX_REVIEW_FACTS
 from ..assistant.plans import Changed, consume, issue, signature
-from ..auth.access import clinical_session_active
-from ..db import get_session
+from ..auth.access import Database, clinical_session_active
 from ..extraction.catalog import active_catalog, relevant_revision
 from ..extraction.model import model_candidates
 from ..extraction.windows import SIZE
 from ..facts.repository import latest_facts, lock_patient
 from ..model_gateway import Gateway, GatewayError, route_for
 from ..model_privacy import PRIVACY_MESSAGE
-from ..models import IngestionRun, Patient
+from ..models import IngestionRun
+from .patient_lookup import require_patient
 
 router = APIRouter(prefix="/api/patients/{code}", tags=["Помощник"])
-Database = Annotated[Session, Depends(get_session)]
 STALE = "Данные или способ обработки изменились, либо подтверждение уже использовано. Проверьте выбор заново."
 ERRORS = {
     "privacy": PRIVACY_MESSAGE,
@@ -67,13 +64,6 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["dismiss", "add", "patient", "other", "manual", "restore"]
     revision: str | None = Field(default=None, min_length=64, max_length=64)
-
-
-def _patient(db, code):
-    patient = db.scalar(select(Patient).where(Patient.code == code))
-    if not patient:
-        raise HTTPException(404, "Пациент не найден")
-    return patient
 
 
 def _process(db, patient, body, prepare, kind):
@@ -182,7 +172,7 @@ def assist(code: str, doc_id: UUID, body: Excerpt, db: Database):
         with active_catalog(db):
             return fragments.prepare(db, patient, doc_id, body.version, body.start, body.end, body.quote)
 
-    return _process(db, _patient(db, code), body, prepare, "fragment_assist")
+    return _process(db, require_patient(db, code), body, prepare, "fragment_assist")
 
 
 @router.post("/assistant/review")
@@ -190,17 +180,17 @@ def compare(code: str, body: Selection, db: Database):
     def prepare(patient):
         return review.prepare(db, patient, body.task, body.fact_ids)
 
-    return _process(db, _patient(db, code), body, prepare, "fact_assist")
+    return _process(db, require_patient(db, code), body, prepare, "fact_assist")
 
 
 @router.get("/assistant/hints")
 def pending(code: str, db: Database):
-    return hints.pending(db, _patient(db, code))
+    return hints.pending(db, require_patient(db, code))
 
 
 @router.post("/assistant/hints/{hint_id}")
 def decide(code: str, hint_id: UUID, body: Decision, db: Database):
     try:
-        return hints.decide(db, _patient(db, code), hint_id, body.decision, body.revision)
+        return hints.decide(db, require_patient(db, code), hint_id, body.decision, body.revision)
     except Changed as exc:
         raise HTTPException(409, "Подсказка устарела или уже разобрана. Обновите список.") from exc
