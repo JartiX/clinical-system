@@ -13,6 +13,7 @@ export type CheckSummary = {
   draft_id: string | null;
   owned: boolean;
   changed: boolean;
+  structure_incomplete?: boolean;
   status: "queued" | "running" | "paused" | "completed" | "partial";
   done: number;
   pages: number;
@@ -24,6 +25,11 @@ export type CheckSummary = {
   updated_at: string;
 };
 export type Finding = {
+  observation?: {
+    reason: "included" | "source" | "covered" | "outside" | "heading";
+    related?: string[];
+    point?: string;
+  };
   key: string;
   page: number;
   end_page?: number;
@@ -50,6 +56,7 @@ export type Finding = {
   decision?: { action: "apply" | "reject" | "reviewed"; actor: string; item?: {id: string}; ids?: string[] } | null;
 };
 export type Report = CheckSummary & {
+  section_boundaries?: Record<string, { start: number; section_no: string; title: string; page: number | null }>;
   draft_passages?: GuidelineItem[] | null;
   embedded?: Record<string, SplitRange[]>;
   passages?: (GuidelineItem & { end_page?: number })[];
@@ -94,6 +101,7 @@ export function checkStatus(check?: CheckSummary): string {
     partial: "Проверено частично",
   }[check.status];
   const progress = " · " + check.done + " из " + check.pages + " стр.";
+  if (check.structure_incomplete) return stage + progress + " · Не удалось проверить границы пунктов";
   if (check.changed) return stage + progress + " · После сверки были ручные правки";
   return stage + progress + (check.pending > 0 ? " · На рассмотрении " + check.pending :
     check.status === "completed" ? " · Нет открытых замечаний" : "");

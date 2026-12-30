@@ -232,6 +232,7 @@ def report(check_id: UUID, db: Database):
         "version": check.snapshot["version"],
         "sections": [{"section_no": number, "section": title} for number, title in sections],
         "findings": issues,
+        "section_boundaries": check.progress.get("section_boundaries", {}) if may_read else {},
         "draft_passages": working,
         "embedded": {
             item["id"]: parts for item in (working if working is not None else check.snapshot["items"])
@@ -280,6 +281,7 @@ def control(check_id: UUID, body: Control, db: Database):
             "visual_pages": check.progress.get("visual_pages", []),
             "continuations": check.progress.get("continuations", {}),
             "split_pages": check.progress.get("split_pages", {}),
+            "observations": check.progress.get("observations", {}),
             "pdf_issues": check.progress.get("pdf_issues", []),
             "last_decision": check.progress.get("last_decision", check.updated_at.isoformat()),
         }
@@ -325,7 +327,7 @@ def decide(check_id: UUID, body: Decision, db: Database):
         if check.draft_id:
             _draft(db, check.draft_id, body.draft_version)
     row = next((f for f in findings(check) if f["key"] == body.key), None)
-    if not row or bool(row["decision"]) != (body.action == "undo"):
+    if not row or row.get("observation") or bool(row["decision"]) != (body.action == "undo"):
         raise HTTPException(409, "Замечание уже разобрано или недоступно.")
     if body.action != "undo" and (row["kind"] in {"edit", "addition", "split"}) != (
         body.action in {"apply", "reject"}
@@ -453,7 +455,7 @@ def _change_points(doc, row, body, decisions, snapshot):
             comment=candidate["comment"],
             **body.details.model_dump(),
         ).model_dump(mode="json")
-        insert_point(points, item)
+        insert_point(points, item, row)
         decisions[body.key]["item"] = item
     doc.items = [Item.model_validate(point) for point in points]
     return key

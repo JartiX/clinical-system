@@ -88,4 +88,29 @@ export const useGuidelines = () =>
     queryKey: ["guidelines"],
     queryFn: () => http.get<Guideline[]>("/api/guidelines?include_archived=true"),
   });
+
+type SectionBoundary = { start: number; section_no: string; title: string; page: number | null };
+
+export function useSectionBoundary(item: Guideline) {
+  const { data } = useQuery({
+    queryKey: ["guidelines", "section-boundaries", item.edition_id],
+    queryFn: () => http.get<Record<string, SectionBoundary>>(
+      "/api/guidelines/editions/" + enc(item.edition_id) + "/section-boundaries",
+    ),
+    enabled: /(?:^|[.!?])\s+\d{1,2}(?:\.\d{1,2}){0,4}(?:\.\s*|\s+)[А-ЯЁA-Z]/.test(item.comment),
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+  return data?.[item.item_id];
+}
+
+export function splitSectionContext(comment: string, boundary?: SectionBoundary) {
+  if (!boundary || !Number.isInteger(boundary.start) || boundary.start < 0) return { comment };
+  // В Python смещения считаются в символах Unicode, а не в единицах UTF-16.
+  const characters = Array.from(comment);
+  const context = characters.slice(boundary.start).join("");
+  if (!context.trimStart().startsWith(boundary.section_no)) return { comment };
+  return { comment: characters.slice(0, boundary.start).join(""), context, boundary };
+}
+
 export const term = (s: string) => s.toLowerCase().replace(/ё/g, "е").trim();

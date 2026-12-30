@@ -17,7 +17,7 @@ from ..models import (
     GuidelineDraft,
     GuidelineEdition,
 )
-from .comparison import compare_page, split_pages
+from .comparison import addition_order, compare_page, split_pages
 from .editions import basis
 from .missing_points import embedded_points, split_comment
 from .printed_pages import read_layers, verified_original
@@ -50,17 +50,35 @@ def remaining(check):
     return [n for n in range(1, check.pages + 1) if str(n) not in check.progress["results"]]
 
 
-def findings(check):
+def _rows(check):
     by_page = {}
     for item in check.snapshot["items"]:
         by_page.setdefault(item["page"], []).append(item)
     pages = check.progress.get("split_pages", {})
+    decisions = check.progress["decisions"]
+    # В прежних отчётах средняя часть ключа зависела от длины списка замечаний.
+    # Сохраняем ключ уже принятого решения, в том числе для отмены через API.
+    saved = {(parts[0], parts[2]): key for key in decisions if len(parts := key.split("-")) == 3}
+
+    def split_key(page, point):
+        return saved.get((page, point), f"{page}-0-{point}")
+
     for page, result in sorted(check.progress["results"].items(), key=lambda entry: int(entry[0])):
         covered = set()
         points = by_page.get(int(page), [])
         for index, finding in enumerate(result):
             key = page + "-" + str(index)
-            row = {**finding, "key": key, "page": int(page), "decision": check.progress["decisions"].get(key)}
+            row = {**finding, "key": key, "page": int(page), "decision": decisions.get(key)}
+            if row["kind"] == "addition":
+                # У дополнения до принятия нет собственного номера. Храним индекс
+                # замечания, а фактический номер берём из текущего решения.
+                later = row.pop("following", range(index + 1, len(result)))
+                row["following_ids"] = []
+                for ref in later:
+                    if isinstance(ref, str):
+                        row["following_ids"].append(ref)
+                    elif item := decisions.get(f"{page}-{ref}", {}).get("item"):
+                        row["following_ids"].append(item["id"])
             # В ранних отчётах страница могла содержать цитату без номера пункта.
             if row["kind"] == "page" and not row.get("id") and row.get("quote"):
                 matches = [
@@ -73,6 +91,9 @@ def findings(check):
             if row["kind"] == "page" and row.get("id") and row.get("reason") in {"boundary", "mismatch"}:
                 point = next((p for p in points if p["id"] == row["id"]), None)
                 if point and (plan := split_comment(point, pages.get(point["id"]))) and row["id"] not in covered:
+                    if not row["decision"]:
+                        key = split_key(page, row["id"])
+                        row.update(key=key, decision=decisions.get(key))
                     covered.add(row["id"])
                     if not row["decision"] or row["decision"]["action"] != "reviewed":
                         row.update(kind="split", split=plan)
@@ -84,7 +105,7 @@ def findings(check):
         for item in points:
             if item["id"] in covered:
                 continue
-            key = f"{page}-{len(result)}-{item['id']}"
+            key = split_key(page, item["id"])
             if check.published_id and key not in check.progress["decisions"]:
                 continue
             if plan := split_comment(item, pages.get(item["id"])):
@@ -95,8 +116,24 @@ def findings(check):
                 }
 
 
+def findings(check):
+    """Сохраняем исходные сигналы для просмотра, не выдавая их за решения эксперта."""
+    notes = check.progress.get("observations", {})
+    decisions = check.progress["decisions"]
+    for row in _rows(check):
+        if row["kind"] == "page" and not row["decision"] and (note := notes.get(row["key"])):
+            links = note.get("related", [])
+            if not any(decisions.get(key, {}).get("action") == "reject" for key in links):
+                row["observation"] = note
+        yield row
+
+
+def awaiting_decision(row):
+    return not row["decision"] and not row.get("observation")
+
+
 def summary(check, actor):
-    pending = [row for row in findings(check) if not row["decision"]]
+    pending = [row for row in findings(check) if awaiting_decision(row)]
     owned = check.owner_id == actor
     return {
         "id": check.id,
@@ -110,6 +147,7 @@ def summary(check, actor):
         "pending": len(pending),
         "points": dict(Counter(row["id"] for row in pending if row.get("id"))),
         "changed": check.progress.get("changed", False),
+        "structure_incomplete": check.progress.get("structure_incomplete", False),
         "problem": check.progress.get("problem"),
         "inflight": check.progress.get("inflight"),
         "failures": check.progress["failures"],
@@ -200,8 +238,48 @@ def _claim(factory):
         )
 
 
+def refresh_addition_order(snapshot, layers, progress):
+    """Повторно привязать предложения старого отчёта, не меняя решения и индексы."""
+    results = dict(progress["results"])
+    for key, rows in results.items():
+        page = int(key)
+        if 1 <= page <= len(layers):
+            following = layers[page] if page < len(layers) else ""
+            results[key] = addition_order(rows, snapshot, page, layers[page - 1], following)
+    return {**progress, "results": results}
+
+
+def link_continuations(snapshot, progress):
+    """Если точная цитата пропуска вошла в предложенное дополнение, хватит одного решения."""
+    notes = dict(progress.get("observations", {}))
+    for page, rows in progress["results"].items():
+        for i, row in enumerate(rows):
+            key = f"{page}-{i}"
+            quote = (row.get("quote") or "").strip()
+            if (
+                row["kind"] != "page" or row.get("reason") not in {"missing", "boundary"}
+                or row.get("discarded") or row.get("review_suggestions") or len(quote) < 32 or key in notes
+            ):
+                continue
+            matches = [
+                (f"{p}-{j}", change["id"])
+                for p, group in progress["results"].items() for j, change in enumerate(group)
+                if change["kind"] == "edit" and change.get("field") == "comment"
+                and (not row.get("id") or change["id"] == row["id"])
+                and int(p) <= int(page) <= change.get("end_page", int(p))
+                and change["after"].startswith(change["before"])
+                and quote in change["after"][len(change["before"]):]
+            ]
+            if len(matches) == 1 and not any(quote in item.get("comment", "") for item in snapshot["items"]):
+                related, point = matches[0]
+                notes[key] = {"reason": "included", "related": [related], "point": point}
+    return {**progress, "observations": notes} if notes else progress
+
+
 def check_structure(snapshot, layers, progress, *, reviewed=()):
     """Дополнить разбор PDF с сохранением ключей и всех решений эксперта."""
+    from .section_context import section_boundaries
+
     extra, spans = structure_findings(snapshot, layers)
     results = {page: list(rows) for page, rows in progress["results"].items()}
     continuations = dict(progress.get("continuations", {}))
@@ -246,7 +324,12 @@ def check_structure(snapshot, layers, progress, *, reviewed=()):
         ):
             continue
         existing.append({**row, "structure": True})
-    return {**progress, "results": results, "split_pages": locations, "continuations": continuations}
+    updated = {**progress, "results": results, "split_pages": locations, "continuations": continuations}
+    complete = [p for p in snapshot["items"] if p.get("section_no") and p.get("section")]
+    if boundaries := section_boundaries(complete, layers[:10]):
+        updated["section_boundaries"] = boundaries
+    updated.pop("structure_incomplete", None)
+    return link_continuations(snapshot, refresh_addition_order(snapshot, layers, updated))
 
 
 def run_next(factory=SessionLocal) -> bool:
@@ -351,8 +434,13 @@ def finalize_publication(check, doc, published):
     check.progress = {**check.progress, "changed": doc.model_dump(mode="json") != projected_document(check)}
 
 
-def insert_point(items, item):
-    position = next((i for i, current in enumerate(items) if current["page"] > item["page"]), len(items))
+def insert_point(items, item, row):
+    later = set(row.get("following_ids", ()))
+    position = next((
+        i for i, current in enumerate(items)
+        if current["page"] > item["page"]
+        or current["page"] == item["page"] and current["id"] in later
+    ), len(items))
     items.insert(position, item)
 
 
@@ -363,10 +451,9 @@ def projected_document(check):
     doc = deepcopy(check.snapshot)
     items = {item["id"]: item for item in doc["items"]}
     edits = [row for row in findings(check) if row["decision"] and row["decision"]["action"] == "apply"]
-    additions = [row["decision"]["item"] for row in edits if row["kind"] == "addition"]
-    # На одной странице порядок вставки задают присвоенные при принятии номера.
-    for item in sorted(additions, key=lambda point: int(point["id"][1:])):
-        insert_point(doc["items"], item)
+    for row in edits:
+        if row["kind"] == "addition":
+            insert_point(doc["items"], row["decision"]["item"], row)
     for row in sorted((edit for edit in edits if edit["kind"] == "edit"), key=lambda x: -x["start"]):
         item = items[row["id"]]
         field = row["field"]

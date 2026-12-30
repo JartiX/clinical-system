@@ -23,7 +23,7 @@ import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
 import { useIsCompact } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
-import { term, useGuidelines, type Guideline } from "./board";
+import { splitSectionContext, term, useGuidelines, useSectionBoundary, type Guideline } from "./board";
 import { evidenceLabel } from "./guidelineDocuments";
 import { ImportGuidelines, type GuidelineWorkspaceRequest } from "./ImportGuidelines";
 import { ExportEdition, GuidelineHistoryDialog } from "./GuidelineHistory";
@@ -33,6 +33,7 @@ import styles from "./Workspace.module.css";
 export const reference = (item: Guideline) => item.version + " · " + item.item_id + " · с. " + item.page;
 
 export function Passage({ item }: { item: Guideline }) {
+  const { comment, context, boundary } = splitSectionContext(item.comment, useSectionBoundary(item));
   return (
     <Stack gap="xs" className={styles.page}>
       <Group gap="xs">
@@ -65,19 +66,31 @@ export function Passage({ item }: { item: Guideline }) {
       <Text className={styles.document + " " + styles.body} size="md" lh={1.75}>
         {item.text}
       </Text>
-      {item.comment && (
+      {comment && (
         <>
           <Text size="sm" fw={600}>
             Комментарий к рекомендации
           </Text>
           <Text size="sm" className={styles.body}>
-            {item.comment}
+            {comment}
           </Text>
         </>
       )}
       <Text size="xs" c="dimmed">
         Источник · {item.source_file} · с. {item.page}
       </Text>
+      {boundary && context && (
+        <Paper withBorder p="sm" radius="md" className={styles.page}>
+          <Stack gap="xs">
+            <Group gap="xs">
+              <Badge variant="light" color="gray" tt="none">Следующий раздел · {boundary.section_no}</Badge>
+              {boundary.page && <Text size="xs" c="dimmed">Начало по оглавлению · с. {boundary.page}</Text>}
+            </Group>
+            <Text size="sm" c="dimmed">Контекст из оригинала за пределами комментария к рекомендации</Text>
+            <Text size="sm" className={styles.body}>{context}</Text>
+          </Stack>
+        </Paper>
+      )}
     </Stack>
   );
 }

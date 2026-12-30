@@ -8,12 +8,14 @@ from ..model_gateway import GatewayError
 from .missing_points import (
     _field,
     _key,
+    _page_bodies,
     embedded_points,
     section_context,
     validate_additions,
 )
 from .printed_pages import read_layers, render_page
 from .proofreading import Passage, build_prompt, validate_reply
+from .structure import _key as _source_key
 
 
 def _risk(text):
@@ -208,6 +210,43 @@ def split_pages(items, page, layer, next_layer):
     return pages
 
 
+def addition_order(rows, snapshot, page, layer, next_layer=""):
+    """Запоминаем соседей справа, не меняя индексы замечаний и не сохраняя слой PDF."""
+    candidates = {i: row["candidate"] for i, row in enumerate(rows) if row["kind"] == "addition"}
+    if not candidates:
+        return rows
+    first, following = _page_bodies(layer, next_layer, page)
+    body = _source_key(first)
+    combined = body + _source_key(following)
+    positions = {}
+    originals = {item["id"]: item for item in snapshot["items"] if item["page"] == page}
+    for key, item in (originals | candidates).items():
+        target = _source_key(item["text"])
+        # При одиночной ошибке распознавания ищем по двум краям, затем
+        # проверяем всю строку. Совпадения общей вводной фразы недостаточно.
+        start = combined.find(target)
+        if len(target) >= 12 and 0 <= start < len(body) and combined.rfind(target) == start:
+            positions[key] = start
+        elif start < 0 and len(target) >= 48:
+            for offset in (0, len(target) - 24):
+                part = target[offset:offset + 24]
+                found = combined.find(part)
+                pos = found - offset
+                if 0 <= pos < len(body) and combined.rfind(part) == found:
+                    fragment = combined[pos:pos + len(target)]
+                    if len(fragment) == len(target) and sum(a != b for a, b in zip(fragment, target, strict=True)) == 1:
+                        positions[key] = pos
+                        break
+    # Неуверенно распознанные дополнения оставляем в конце страницы в порядке отчёта.
+    output = list(rows)
+    for i in candidates:
+        positions.setdefault(i, len(combined) + i)
+    for i in candidates:
+        later = [key for key, pos in positions.items() if pos > positions[i]]
+        output[i] = {**rows[i], "following": later}
+    return output
+
+
 def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next):
     """Проверяем как свежий ответ, так и повторную вычитку той же редакции."""
     passages = [
@@ -291,4 +330,4 @@ def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next):
     if not layer.strip():
         for issue in issues:
             issue["visual"] = True
-    return issues
+    return addition_order(issues, snapshot, page, layer, next_layer)

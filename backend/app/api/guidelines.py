@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import undefer
 
 from ..auth.access import Database
@@ -14,6 +14,7 @@ from ..hypotheses.editions import basis, document, history
 from ..hypotheses.guideline_exchange import export_csv, parse_csv
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, install, parse_document
 from ..hypotheses.printed_pages import check_pdf, render_page
+from ..hypotheses.section_context import edition_boundaries
 from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 
 router = APIRouter(prefix="/api/guidelines", tags=["Клинические рекомендации"])
@@ -67,6 +68,16 @@ def export_original(edition_id: str, db: Database):
 def get_edition(edition_id: str, db: Database):
     edition = _edition(db, edition_id)
     return {"edition_id": edition.id, "document": document(edition), **basis(db, edition.guideline_id)}
+
+
+@router.get("/editions/{edition_id}/section-boundaries")
+def read_section_boundaries(edition_id: str, db: Database):
+    """Вернуть разметку для чтения опубликованной редакции без доступа к черновикам."""
+    edition = _edition(db, edition_id)
+    size = db.scalar(
+        select(func.octet_length(GuidelineEdition.original_pdf)).where(GuidelineEdition.id == edition.id)
+    )
+    return edition_boundaries(edition, size)
 
 
 @router.get("/{guideline_id}/history")
@@ -427,9 +438,9 @@ def publish(body: Import, db: Database):
         if check and (check.status in {"running", "queued"} or check.progress.get("inflight")):
             raise HTTPException(409, "Дождитесь окончания сверки или приостановите её перед публикацией.")
         if check:
-            from ..hypotheses.checks import findings, remaining
+            from ..hypotheses.checks import awaiting_decision, findings, remaining
 
-            if any(not finding["decision"] for finding in findings(check)):
+            if any(awaiting_decision(finding) for finding in findings(check)):
                 raise HTTPException(409, "Разберите оставшиеся замечания в очереди сверки перед публикацией.")
             if remaining(check) and not body.confirm_incomplete_check:
                 raise HTTPException(
