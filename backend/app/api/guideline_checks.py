@@ -18,6 +18,7 @@ from ..hypotheses.checks import (
     findings,
     insert_point,
     outdated,
+    passage_metadata,
     projected_document,
     summary,
 )
@@ -206,17 +207,20 @@ def report(check_id: UUID, db: Database):
     info = summary(check, db.info["account_id"])
     writable = info["owned"] and not check.published_id and not outdated(db, check)
     draft = db.get(GuidelineDraft, info["draft_id"]) if info["draft_id"] else None
-    sections = dict.fromkeys((item["section_no"], item["section"]) for item in check.snapshot["items"])
-    continuations = check.progress.get("continuations", {})
     may_read = info["owned"] or bool(check.published_id)
     working = draft.payload["document"]["items"] if draft and info["owned"] else None
+    snapshot = check.snapshot["items"] if may_read else []
+    sections = dict.fromkeys((item["section_no"], item["section"]) for item in snapshot)
+    boundaries, continuations = passage_metadata(check, snapshot) if may_read else ({}, {})
+    draft_boundaries, draft_spans = {}, {}
+    issues = list(findings(check)) if may_read else []
     if may_read:
-        for finding in findings(check):
+        for finding in issues:
             candidate = finding.get("candidate")
             if candidate and candidate.get("section_no") and candidate.get("section"):
                 sections[(candidate["section_no"], candidate["section"])] = None
-    issues = list(findings(check)) if may_read else []
     if working is not None:
+        draft_boundaries, draft_spans = passage_metadata(check, working)
         by_id = {x["id"]: x for x in working}
         for issue in issues:
             if issue["kind"] == "split" and not issue["decision"]:
@@ -232,16 +236,18 @@ def report(check_id: UUID, db: Database):
         "version": check.snapshot["version"],
         "sections": [{"section_no": number, "section": title} for number, title in sections],
         "findings": issues,
-        "section_boundaries": check.progress.get("section_boundaries", {}) if may_read else {},
+        "section_boundaries": boundaries,
+        "draft_section_boundaries": draft_boundaries,
+        "draft_continuations": draft_spans,
         "draft_passages": working,
         "embedded": {
-            item["id"]: parts for item in (working if working is not None else check.snapshot["items"])
+            item["id"]: parts for item in (working if working is not None else snapshot)
             if (parts := embedded_points(item.get("comment") or ""))
-        } if may_read else {},
+        },
         "passages": [
             {**item, **({"end_page": continuations[item["id"]]} if item["id"] in continuations else {})}
-            for item in check.snapshot["items"]
-        ] if may_read else [],
+            for item in snapshot
+        ],
         "visual_pages": check.progress.get("visual_pages", []) if may_read else [],
         "draft_version": draft.version if draft else None,
         "readonly": not writable,

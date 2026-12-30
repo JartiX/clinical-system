@@ -33,6 +33,33 @@ def _publication(draft):
     }
 
 
+def test_source_boundaries_are_read_only_and_follow_the_current_comment(expert):
+    source = _pdf(
+        "1. Раздел проверки\n• Проверить показатель. УУР A, УДД 3.\n"
+        "Комментарий: Уточнить границы.",
+        "Продолжение пояснения на следующем листе.\n• Проверить следующее. УУР A, УДД 3.",
+    )
+    preview = expert.post(
+        LIBRARY + "/preview?include_sources=true",
+        files={"file": ("учебный.pdf", source)},
+        data={**DATA, "public_pdf": "true", "keep_original": "true"},
+    ).raise_for_status().json()
+    assert preview["continuations"] == {"K001": 2}
+    path = DRAFTS + "/" + preview["draft_id"]
+    initial = expert.get(path).raise_for_status().json()
+    assert "continuations" not in initial and "section_boundaries" not in initial
+    ready = expert.get(path + "?include_sources=true").raise_for_status().json()
+    assert ready["continuations"] == {"K001": 2}
+    initial.pop("updated_at")
+    assert expert.post(DRAFTS, json={**initial, "continuations": {"K001": 2}}).status_code == 422
+    initial["document"]["items"][0]["comment"] = "Настройка см. раздел 2.3 «Общие правила»."
+    corrected = expert.post(DRAFTS + "?include_sources=true", json=initial).raise_for_status().json()
+    assert corrected["section_boundaries"]["K001"]["start"] == 0
+    assert corrected["section_boundaries"]["K001"]["kind"] == "context"
+    assert corrected["continuations"] == {}
+    assert "section_boundaries" not in expert.get(path).json()
+
+
 def test_preview_draft_and_publish_require_both_confirmations(expert):
     preview = _upload(expert).raise_for_status().json()
     assert not expert.get(DRAFTS).json()

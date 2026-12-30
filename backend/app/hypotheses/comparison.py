@@ -7,14 +7,15 @@ from ..deidentification.masking import scan
 from ..model_gateway import GatewayError
 from .missing_points import (
     _field,
-    _key,
     _page_bodies,
-    embedded_points,
     section_context,
     validate_additions,
 )
+from .passage_sources import continuations
+from .point_splitting import _key, embedded_points
 from .printed_pages import read_layers, render_page
 from .proofreading import Passage, build_prompt, validate_reply
+from .section_context import passage_boundaries, point_comment
 from .structure import _key as _source_key
 
 
@@ -108,23 +109,6 @@ def _visual_candidate(raw, snapshot, hint, next_image):
     return point
 
 
-def continuations(items, page, layer, following):
-    """Подтверждённое окончание пункта или комментария на соседнем листе."""
-    if not following:
-        return {}
-    current = "".join(layer.split())
-    after = "".join(following.split())
-    found = {}
-    for item in items:
-        if item["page"] != page:
-            continue
-        text = "".join((item.get("comment") or item["text"]).split())
-        last = text[-64:]
-        if len(last) >= 16 and last in after and last not in current:
-            found[item["id"]] = page + 1
-    return found
-
-
 def _reason(result, layer, next_layer):
     details = {}
     if reason := result.get("reason"):
@@ -164,13 +148,20 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
         raise GatewayError("privacy")
     if not layer.strip() and not images_allowed:
         raise GatewayError("no_layer")
+    # Снимок нужен целиком для поиска дублей, но в подсказки для вычитки
+    # не подставляем абзацы соседнего раздела как слова автора комментария.
+    boundaries = passage_boundaries(snapshot["items"], pdf)
+    nearby = [
+        {**item, "comment": point_comment(item, boundaries)}
+        for item in snapshot["items"] if abs(item["page"] - page) <= 1
+    ]
     passages = [
         Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
-        for item in snapshot["items"]
+        for item in nearby
         if item["page"] == page
     ]
     next_image, next_layer = _next_page(pdf, page, snapshot, images_allowed, verified_public)
-    context = _context(snapshot, page, bool(next_image))
+    context = _context({"items": nearby}, page, bool(next_image))
     hint = {}
     if page > 1 and pdf.startswith(b"%PDF-"):
         hint = section_context(read_layers(pdf, page - 8, page - 1), snapshot, page)
@@ -187,7 +178,7 @@ def compare_page(pdf, page, snapshot, gateway, *, scans=False, verified_public=F
     if len(prompt) > 40000:
         raise GatewayError("too_large")
     reply = gateway.complete(prompt, page_image=image, next_image=next_image)
-    return page_findings(reply, snapshot, page, layer, next_layer, hint, bool(next_image))
+    return page_findings(reply, snapshot, page, layer, next_layer, hint, bool(next_image), passages=passages)
 
 
 def split_pages(items, page, layer, next_layer):
@@ -247,9 +238,9 @@ def addition_order(rows, snapshot, page, layer, next_layer=""):
     return output
 
 
-def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next):
+def page_findings(reply, snapshot, page, layer, next_layer, hint, has_next, *, passages=None):
     """Проверяем как свежий ответ, так и повторную вычитку той же редакции."""
-    passages = [
+    passages = passages if passages is not None else [
         Passage.model_validate({k: item[k] for k in Passage.model_fields if k in item})
         for item in snapshot["items"]
         if item["page"] == page

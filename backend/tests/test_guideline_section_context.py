@@ -63,6 +63,9 @@ def test_edition_boundaries_cached_and_original_text_untouched(
     result = client.get(endpoint).raise_for_status().json()
     assert result["K001"]["start"] == len(head) and result["K001"]["page"] == 4
     assert client.get(endpoint).json() == result and len(calls) == 1
+    edition.original_pdf = b"alternate"
+    session.commit()
+    assert client.get(endpoint).json() == result and len(calls) == 2
     assert client.get(LIBRARY).json()[0]["comment"] == head + context
     assert (
         client.get(LIBRARY + "/editions/" + key + "/export.json").json()["items"][0][

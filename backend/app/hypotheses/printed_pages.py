@@ -59,16 +59,46 @@ def _read_layer(page) -> str:
         return ""
 
 
-def read_layers(data: bytes, start: int, end: int) -> list[str]:
+def readable(text: str) -> bool:
+    return any(c.isalpha() for c in text) and "\ufffd" not in text and "\x00" not in text
+
+
+def _fallback(reader, index):
+    try:
+        value = reader.pages[index].extract_text() or ""
+    except Exception:  # noqa: BLE001 — повреждение конкретной страницы
+        return ""
+    return value if readable(value) else ""
+
+
+def _reader(data, pages):
+    reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted or len(reader.pages) != pages:
+        raise ValueError("Не удалось сопоставить страницы PDF")
+    return reader
+
+
+def read_layers(data: bytes, start: int, end: int, *, reader=None) -> list[str]:
     """Чтение контекста без растеризации дополнительных страниц."""
     with _lock, pdfium.PdfDocument(data) as document:
         layers = []
+        size = 0
+        if reader is not None and len(document) != len(reader.pages):
+            raise ValueError("Разные способы чтения PDF дали разное число страниц")
         for index in range(max(start, 1) - 1, min(len(document), end)):
             page = document[index]
             try:
-                layers.append(_read_layer(page))
+                value = _read_layer(page)
             finally:
                 page.close()
+            if not readable(value):
+                if reader is None:
+                    reader = _reader(data, len(document))
+                value = _fallback(reader, index)
+            size += len(value)
+            if size > 4_000_000:
+                raise ValueError("Слишком большой объём текстового слоя PDF")
+            layers.append(value)
         return layers
 
 
@@ -82,6 +112,8 @@ def render_page(data: bytes, number: int) -> tuple[bytes, str]:
             if not all(isfinite(x) and 1 <= x <= 14400 for x in (width, height)):
                 raise ValueError("Недопустимый размер страницы")
             layer = _read_layer(page)
+            if not readable(layer):
+                layer = _fallback(_reader(data, len(document)), number - 1)
             bitmap = page.render(scale=1900 / max(width, height), draw_annots=False)
             try:
                 output = io.BytesIO()

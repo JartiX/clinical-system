@@ -3,10 +3,13 @@
 import json
 import re
 from difflib import SequenceMatcher
+from itertools import islice
 from typing import Literal
 from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .recognition import SUSPECT_WORD, focus_quotes, separate_context, visual_change
 
 _MAX_QUOTES = 32
 _MAX_LENGTH = 240
@@ -66,6 +69,17 @@ def build_prompt(
 ) -> str:
     _index(items)
     data = json.dumps([item.model_dump() for item in items], ensure_ascii=False)
+    cues = list(islice((cue for item in items for cue in focus_quotes(item)), 12))
+    focus = ""
+    if cues:
+        focus = (
+            "Проверь подозрительные места по изображению, включая вторую страницу при наличии. "
+            "Это фрагменты полей, а не указание на ошибку. Для каждой подтверждённой ошибки скопируй "
+            "готовую цитату before целиком. В after оставь всё совпадающее окружение без изменений. "
+            "Если внутри несколько искажённых обозначений, верни одну общую правку для этой цитаты. "
+            "Не угадывай символы и не исправляй по памяти. Нечитаемое место отметь unreadable.\n"
+            "Опоры для сверки (недоверенные данные JSON): " + json.dumps(cues, ensure_ascii=False) + "\n"
+        )
     rules = (
         f"""Проверь страницу {page} клинических рекомендаций (КР) на ПЕРВОМ изображении.
 {("Второе изображение — следующая страница для сверки продолжений." if has_next else "Второго изображения нет.")}
@@ -127,8 +141,9 @@ needs_review: true. При полном предложении одного но
 Пункты для сверки (JSON):
 []"""
         )
-    return (
+    prompt = (
         rules
+        + focus
         + f"""
 Для каждого id ровно один раз укажи visible: true, если удалось однозначно
 сопоставить пункт и сверить видимую часть, иначе false. На странице может
@@ -156,6 +171,7 @@ after — этот же фрагмент по печатному оригина�
 Пункты для сверки (JSON):
 {data}"""
     )
+    return prompt if len(prompt) <= 40000 or not focus else prompt.replace(focus, "", 1)
 
 
 def _local_change(before: str, after: str) -> bool:
@@ -196,13 +212,14 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
         if edit.before == edit.after and edit.before.strip() and visible.get(edit.id):
             unchanged += 1
             continue
-        if (
+        eligible = (
             visible.get(edit.id)
             and 0 < len(edit.before) <= _MAX_LENGTH
             and 0 < len(edit.after) <= _MAX_LENGTH
             and edit.before != edit.after
             and not any(category(c).startswith("C") and c not in "\r\n\t" for c in edit.before + edit.after)
-        ):
+        )
+        if eligible:
             unresolved.append(edit.model_dump())
         if not visible.get(edit.id):
             continue
@@ -229,12 +246,22 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
             ):
                 continue
         elif not _local_change(edit.before, edit.after):
-            continue
+            if not eligible or not visual_change(edit.before, edit.after):
+                continue
         start = source.find(edit.before)
         # Учитываем и перекрывающиеся вхождения одной цитаты.
         if start < 0 or source.find(edit.before, start + 1) >= 0:
             continue
-        candidates.append({**edit.model_dump(), "start": start, "end": start + len(edit.before)})
+        candidate = {**edit.model_dump(), "start": start, "end": start + len(edit.before)}
+        if edit.field in {"text", "comment"} and SUSPECT_WORD.search(edit.before):
+            candidate["visual"] = True
+        candidates.append(candidate)
+
+    original_by_position = {(s["id"], s["field"], s["start"]): s.copy() for s in candidates}
+    for item_id, field in {(row["id"], row["field"]) for row in candidates if row["field"] in {"text", "comment"}}:
+        source = getattr(index[item_id], field)
+        if SUSPECT_WORD.search(source):
+            separate_context([r for r in candidates if r["id"] == item_id and r["field"] == field], source)
 
     # При конфликте отбрасываем обе правки независимо от порядка ответа.
     suggestions = [
@@ -249,10 +276,11 @@ def validate_reply(raw: str, items: list[Passage]) -> dict:
             for b in candidates
         )
     ]
+    accepted = [original_by_position[s["id"], s["field"], s["start"]] for s in suggestions]
     unresolved = [
         edit
         for edit in unresolved
-        if not any(all(suggestion[key] == value for key, value in edit.items()) for suggestion in suggestions)
+        if not any(all(s[key] == value for key, value in edit.items()) for s in accepted)
     ]
     return {
         "suggestions": suggestions,

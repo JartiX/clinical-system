@@ -4,12 +4,13 @@ import re
 from bisect import bisect_right
 from io import BytesIO
 
-import pypdfium2 as pdfium
 from pydantic import ValidationError
 from pypdf import PdfReader
 
 from .import_guidelines import MAX_BYTES, Guideline
-from .printed_pages import _lock, _read_layer
+from .printed_pages import read_layers
+from .recognition import SUSPECT_WORD
+from .section_context import _contents, is_reference
 
 # Обе оценки должны быть напечатаны рядом. Цифра в начале следующего
 # раздела (например, 3.1.2) не заменяет отсутствующий уровень.
@@ -40,7 +41,7 @@ _TOKENS = re.compile(
     r"|(?P<gap>\x00)",
     re.IGNORECASE | re.MULTILINE,
 )
-_COMMENT = re.compile(r"^Комментар(?:ий|ии)\b[ :–—-]*", re.IGNORECASE)
+_COMMENT = re.compile(r"^Комментар(?:ий|ии)\b(?:[ \t]*[.:;]|[ \t]*[–—-](?=\s))?[ \t]*", re.IGNORECASE)
 _ACTION = re.compile(r"\b(?:не\s+)?рекоменд(?:у(?:ется|ются)|ован[оыа]?)\b", re.IGNORECASE)
 _BULLET = re.compile(r"[•●▪]")
 _DASH = re.compile(r"^[–—−-] +", re.MULTILINE)
@@ -62,35 +63,9 @@ def _pages(data: bytes) -> list[str]:
         reader = PdfReader(BytesIO(data), strict=True)
         if reader.is_encrypted or not 1 <= len(reader.pages) <= 1000:
             raise ValueError
-        pages = []
-        size = 0
-        # Используем тот же текстовый слой, что при сверке с изображением.
-        # Для шрифтов без карты символов пробуем независимый способ чтения.
-        with _lock, pdfium.PdfDocument(data) as document:
-            if len(document) != len(reader.pages):
-                raise ValueError
-            for index in range(len(document)):
-                page = document[index]
-                try:
-                    text = _read_layer(page)
-                finally:
-                    page.close()
-                if not _readable(text):
-                    try:
-                        text = reader.pages[index].extract_text() or ""
-                    except Exception:  # noqa: BLE001 — повреждение конкретной страницы
-                        text = ""
-                size += len(text)
-                if size > 4_000_000:
-                    raise ValueError
-                pages.append(text if _readable(text) else "")
+        return read_layers(data, 1, len(reader.pages), reader=reader)
     except Exception:  # noqa: BLE001 — библиотека выдаёт разнородные ошибки при повреждении PDF
         raise ValueError("Не удалось прочитать PDF. Проверьте формат, защиту и объём документа") from None
-    return pages
-
-
-def _readable(text: str) -> bool:
-    return any(c.isalpha() for c in text) and "\ufffd" not in text and "\x00" not in text
 
 
 def _flat(value: str) -> str:
@@ -129,14 +104,19 @@ def _prepare(pages):
     return cleaned, roots
 
 
-def _heading(text, token):
+def _heading(text, token, contents):
     """Продолжение заголовка может занимать несколько строк, в том числе на следующем листе."""
     end = token.end()
     title = token["section"]
     while end < len(text) and not title.endswith((".", "!", "?", ":")):
         stop = text.find("\n", end + 1)
         line = text[end + 1 : stop if stop >= 0 else None]
-        if not line or not line[0].islower() or _ACTION.search(line) or line.endswith("."):
+        if not line or not line[0].islower() or _ACTION.search(line):
+            break
+        if line.endswith(".") and not any(
+            number == token["number"] and printed.startswith(title + " " + line)
+            for number, printed, _ in contents
+        ):
             break
         title += " " + line
         end += len(line) + 1
@@ -175,6 +155,7 @@ def _start(block):
 
 
 def _inspect(pages: list[str]) -> tuple[list[dict], list[dict]]:
+    contents = list(_contents(pages[:10]))
     pages, roots = _prepare(pages)
     offsets = [0]
     for page in pages:
@@ -190,6 +171,16 @@ def _inspect(pages: list[str]) -> tuple[list[dict], list[dict]]:
             issue["quote"] = _flat(quote.replace("\x00", ""))[:550]
         issues.append(issue)
 
+    def check_spelling(pos, block):
+        # Заменять сомнительный знак по догадке нельзя. Сохраняем исходную
+        # строку и показываем один пример для сверки на каждой затронутой странице.
+        seen = set()
+        for match in SUSPECT_WORD.finditer(block):
+            page = bisect_right(offsets, pos + match.start())
+            if page not in seen:
+                problem(pos + match.start(), "source", block[max(0, match.start() - 60):match.end() + 60])
+                seen.add(page)
+
     def remainder(pos, block):
         """Комментарий заканчивается у начала нового пункта, а не у его оценки."""
         if not block:
@@ -201,8 +192,13 @@ def _inspect(pages: list[str]) -> tuple[list[dict], list[dict]]:
             comment = block[note.end():].strip()
             if previous is not None and comment:
                 previous["comment"] = _flat(comment)
+                check_spelling(pos, block)
             else:
                 problem(pos, "boundary", block)
+        elif previous is not None and is_reference(_flat(block)):
+            # Сохраняем отсылку дословно. При чтении и сопоставлении она будет
+            # отделена как контекст, а не как пояснение к предыдущему пункту.
+            previous["comment"] = _flat(block)
         elif previous is not None or (section and (_ACTION.match(block) or _BULLET.match(block))):
             problem(pos, "boundary", block)
 
@@ -238,7 +234,7 @@ def _inspect(pages: list[str]) -> tuple[list[dict], list[dict]]:
             elif token["end"]:
                 break
             else:
-                section, cursor = _heading(text, token)
+                section, cursor = _heading(text, token, contents)
             continue
 
         start = _start(block)
@@ -252,6 +248,7 @@ def _inspect(pages: list[str]) -> tuple[list[dict], list[dict]]:
             problem(pos + start, "boundary", body)
             previous = None
             continue
+        check_spelling(pos + start, body)
         item = {
             "id": f"K{len(items) + 1:03d}",
             "section_no": section[0],

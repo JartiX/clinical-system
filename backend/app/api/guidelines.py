@@ -13,7 +13,9 @@ from ..auth.access import Database
 from ..hypotheses.editions import basis, document, history
 from ..hypotheses.guideline_exchange import export_csv, parse_csv
 from ..hypotheses.import_guidelines import MAX_BYTES, Guideline, install, parse_document
+from ..hypotheses.passage_sources import source_metadata
 from ..hypotheses.printed_pages import check_pdf, render_page
+from ..hypotheses.review_plan import passage_metadata
 from ..hypotheses.section_context import edition_boundaries
 from ..models import GuidelineCheck, GuidelineDraft, GuidelineEdition
 
@@ -65,9 +67,13 @@ def export_original(edition_id: str, db: Database):
 
 
 @router.get("/editions/{edition_id}")
-def get_edition(edition_id: str, db: Database):
+def get_edition(edition_id: str, db: Database, include_sources: bool = False):
     edition = _edition(db, edition_id)
-    return {"edition_id": edition.id, "document": document(edition), **basis(db, edition.guideline_id)}
+    doc = document(edition)
+    return {
+        "edition_id": edition.id, "document": doc, **basis(db, edition.guideline_id),
+        **(source_metadata(doc.model_dump(), edition.original_pdf) if include_sources else {}),
+    }
 
 
 @router.get("/editions/{edition_id}/section-boundaries")
@@ -98,6 +104,7 @@ def preview(
     public_pdf: Annotated[bool, Form()] = False,
     keep_original: Annotated[bool, Form()] = False,
     original_pdf: Annotated[UploadFile | None, File()] = None,
+    include_sources: bool = False,
 ):
     _expert(db)
     data = file.file.read(MAX_BYTES + 1)
@@ -133,6 +140,10 @@ def preview(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     preview = {"document": doc, **basis(db, doc.id)}
+
+    def with_sources(pdf):
+        return source_metadata(doc.model_dump(), pdf) if include_sources else {}
+
     if issues:
         preview["pdf_issues"] = issues
     if check_revision or keep_original:
@@ -152,7 +163,7 @@ def preview(
         draft = save_draft(Draft(**preview, kind="import", original=doc), db)
         if not check_revision:
             _draft(db, draft["id"]).original_pdf = data
-            return {**preview, "draft_id": draft["id"]}
+            return {**preview, "draft_id": draft["id"], **with_sources(data)}
         body = Start(
             draft_id=draft["id"],
             draft_version=draft["version"],
@@ -162,8 +173,8 @@ def preview(
         result = queue(db, body, data)
         if result["draft_id"] != draft["id"]:
             db.delete(_draft(db, draft["id"]))
-        return {**preview, "check": result}
-    return preview
+        return {**preview, "check": result, **with_sources(data)}
+    return {**preview, **with_sources(data if name.lower().endswith(".pdf") else None)}
 
 
 class PdfIssue(BaseModel):
@@ -277,8 +288,18 @@ def _draft(db: Database, draft_id: UUID, version: int | None = None) -> Guidelin
     return row
 
 
-def _draft_view(row: GuidelineDraft) -> dict:
-    return {"id": row.id, "version": row.version, "updated_at": row.updated_at, **row.payload}
+def _draft_view(db: Database, row: GuidelineDraft, include_sources: bool) -> dict:
+    view = {"id": row.id, "version": row.version, "updated_at": row.updated_at, **row.payload}
+    if not include_sources:
+        return view
+    check = db.scalar(select(GuidelineCheck).filter_by(draft_id=row.id, owner_id=row.owner_id))
+    doc = row.payload["document"]
+    if check:
+        boundaries, spans = passage_metadata(check, doc["items"])
+        info = {"section_boundaries": boundaries, "continuations": spans}
+    else:
+        info = source_metadata(doc, row.original_pdf)
+    return {**view, **info}
 
 
 @router.get("/drafts")
@@ -301,9 +322,9 @@ def drafts(db: Database):
 
 
 @router.get("/drafts/{draft_id}")
-def get_draft(draft_id: UUID, db: Database):
+def get_draft(draft_id: UUID, db: Database, include_sources: bool = False):
     _expert(db)
-    return _draft_view(_draft(db, draft_id))
+    return _draft_view(db, _draft(db, draft_id), include_sources)
 
 
 @router.get("/originals/{target_id}/pages/{number}")
@@ -326,7 +347,7 @@ def original_page(target_id: str, number: int, db: Database):
 
 
 @router.post("/drafts")
-def save_draft(body: Draft, db: Database):
+def save_draft(body: Draft, db: Database, include_sources: bool = False):
     _expert(db)
     if (body.id is None) != (body.version is None):
         raise HTTPException(422, "Для изменения черновика укажите его номер и версию.")
@@ -374,7 +395,7 @@ def save_draft(body: Draft, db: Database):
     row.updated_at = datetime.now(UTC)
     db.info["object_id"] = row.id
     db.flush()
-    return _draft_view(row)
+    return _draft_view(db, row, include_sources)
 
 
 def _lock_check_links(db):

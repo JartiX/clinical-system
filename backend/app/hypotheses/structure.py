@@ -8,14 +8,14 @@ from dataclasses import dataclass
 
 from ..model_gateway import GatewayError
 from ..model_privacy import require_safe_text
-from .missing_points import (
+from .missing_points import _field, _lines
+from .paragraphs import context_start
+from .point_splitting import (
     _ACTION,
     _COMMENT,
     _GRADE_LETTERS,
     _LEVELS,
     _MARKER,
-    _field,
-    _lines,
 )
 
 _TITLE = re.compile(r"(?m)^(\d{1,2}(?:\.\d{1,2}){0,4})(?:\. *| +)([А-ЯЁA-Z].*)$")
@@ -84,6 +84,10 @@ def _locate(item, text, key, offsets):
     end = grade.end()
     if comment:
         index = bisect_right(offsets, end - 1)
+        # Импорт PDF хранит пояснение без напечатанной метки «Комментарий:».
+        if (index < len(offsets) and not _COMMENT.match(item["comment"])
+                and (label := _COMMENT.match(text, offsets[index]))):
+            index = bisect_right(offsets, label.end() - 1)
         if not key.startswith(comment, index):
             return None
         last = offsets[index + len(comment) - 1] + 1
@@ -144,7 +148,7 @@ def _comment_tail(text, point, following, contents):
     if any(_key(h[0])[:28] in contents for h in _TITLE.finditer(text, point.grade.end(), point.end)):
         # Нельзя удалять контекст нового раздела, попавшего внутрь комментария.
         return None
-    if not _COMMENT.match(comment) or not following:
+    if not following or not (_COMMENT.match(comment) or _COMMENT.match(text[point.grade.end():point.end].lstrip())):
         return ""
     gap = text[point.end : following.start].strip()
     heading = _TITLE.search(gap)
@@ -175,7 +179,7 @@ def _comment_tail(text, point, following, contents):
     return tail
 
 
-def structure_findings(snapshot: dict, layers: list[str]) -> tuple[dict[str, list[dict]], dict[str, int]]:
+def structure_findings(snapshot: dict, layers: list[str], *, transitions=None) -> tuple[dict[str, list[dict]], dict[str, int]]:
     """Возвращает только предложения эксперту и номера последних страниц. Снимок неизменен."""
     pages = list(_pages(layers))
     starts = []
@@ -229,7 +233,15 @@ def structure_findings(snapshot: dict, layers: list[str]) -> tuple[dict[str, lis
         following = points[index + 1] if index + 1 < len(points) else None
         tail = _comment_tail(text, point, following, contents)
         if tail is None:
-            rows.append({"kind": "page", "id": item["id"], "reason": "boundary"})
+            review = {"kind": "page", "id": item["id"], "reason": "boundary"}
+            if transitions and following:
+                rest = text[point.end:following.start].strip()
+                if heading := _TITLE.search(rest):
+                    rest = rest[:heading.start()].strip()
+                position = context_start((item.get("comment") or "") + " " + rest, last, transitions)
+                if position and position[0] == len(item["comment"]) and not _MARKER.search(rest):
+                    review["outside"] = True
+            rows.append(review)
         elif tail:
             suffix = _field(tail).replace(" • ", "\n• ")
             _edit(rows, item, "comment", item["comment"] + "\n" + suffix)
