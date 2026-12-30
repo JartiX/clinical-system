@@ -78,6 +78,8 @@ def route_revision(route: Route | None) -> str | None:
     if route is None:
         return None
     fields = [settings.model_provider, route.url, route.model, route.local]
+    if settings.model_review:
+        fields.append("meaning_review")
     if not route.local:
         fields.append(settings.synthetic_reasoning_effort)
     return sha256(json.dumps(fields).encode()).hexdigest()

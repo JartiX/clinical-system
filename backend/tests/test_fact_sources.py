@@ -161,6 +161,69 @@ def test_missing_shared_model_fact_keeps_only_active_sources(session, shared_fac
     assert len(restored.sources) == 2 and restored.value["quality_issue"] == "not_repeated"
 
 
+def test_reclassified_mention_leaves_its_old_group_only_once(session, content, monkeypatch):
+    phrases = ("Событие.", "Событие в плане.")
+    source = " ".join(phrases)
+    split = False
+
+    def proposals(*_):
+        return [
+            {
+                "fact_type": "event", "code": "visit", "label": "Событие", "author": "clinician",
+                "precision": "unknown", "negated": False, "uncertain": False, "review_reason": "meaning",
+                "start": source.index(phrase), "end": source.index(phrase) + len(phrase),
+                **({"intent": "prescription"} if split and i else {"quality_issue": "action"} if not split else {}),
+            }
+            for i, phrase in enumerate(phrases)
+        ]
+
+    monkeypatch.setattr("app.extraction.pipeline.extract", proposals)
+    run = ingest_files(
+        session, "TEST-S", [IncomingFile("запись.txt", source.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    (original,) = load_facts(session, patient.id)
+    assert len(original.sources) == 2
+    split = True
+    extract_patient(session, patient)
+    current = load_facts(session, patient.id)
+    assert len(current) == 2
+    assert {f.value.get("intent"): [s.quote for s in f.sources] for f in current} == {
+        None: [phrases[0]], "prescription": [phrases[1]]
+    }
+    assert extract_patient(session, patient)["unchanged"] == 2
+
+
+def test_local_repeat_keeps_reviewed_label_and_detects_new_intent(session, content, monkeypatch):
+    from app.facts.repository import save_version
+    from app.models import IngestionRun
+
+    source = "Запланировано событие."
+    item = {
+        "fact_type": "event", "code": "visit", "label": "Событие", "author": "clinician",
+        "precision": "unknown", "negated": False, "uncertain": False, "start": 0, "end": len(source),
+    }
+    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [item.copy()])
+    run = ingest_files(
+        session, "TEST-Q", [IncomingFile("запись.txt", source.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    (original,) = load_facts(session, patient.id)
+    review = IngestionRun(patient_id=patient.id, kind="extraction_review", agent="Проверка", status="done")
+    session.add(review)
+    session.flush()
+    value = {**original.value, "code": None, "label": "План события", "quality_issue": "action", "review_reason": "meaning"}
+    updated = save_version(session, review, original.logical_key, patient.data_class, value, original.sources, original)
+    session.flush()
+    for mode in (None, "prescription"):
+        if mode:
+            item["intent"] = mode
+        report = extract_patient(session, patient)
+        assert report["unchanged"] == 1 and not report["created"]
+        (current,) = load_facts(session, patient.id)
+        assert current.id == updated.id and current.value["label"] == "План события"
+
+
 def test_repeat_preserves_missing_quote_and_original_doubt(session, shared_fact, monkeypatch):
     fact, _, _ = shared_fact
     patient = session.get(Patient, fact.patient_id)

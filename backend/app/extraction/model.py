@@ -16,6 +16,7 @@ from .language import (
     third_party_reference,
 )
 from .language import language as _language
+from .meaning import review_window
 from .measurements import invalid_observation, study_lines, study_scopes
 from .model_attributes import validate_attributes
 from .model_context import (
@@ -121,7 +122,8 @@ def model_candidates(
         if not text.replace("■", "").strip():
             continue
         try:
-            if len(getattr(gateway, "calls", ())) >= settings.model_max_calls:
+            reserve = 2 if settings.model_review and not focus and settings.model_max_calls > 1 else 1
+            if len(getattr(gateway, "calls", ())) + reserve > settings.model_max_calls:
                 raise GatewayError("limit")
             if hidden:
                 require_safe_text(text, patient_code=code, aliases=aliases)
@@ -143,6 +145,8 @@ def model_candidates(
         found, rejected = _validate_window(
             doc, window, hits, local_candidates, blocked_spans, ambiguous_spans
         )
+        if settings.model_review and not focus:
+            review_window(gateway, doc, window, text, found, local_candidates)
         items.extend(found)
         discarded += rejected
     return items, discarded
@@ -364,7 +368,7 @@ def _validate_window(doc, window: Window, hits, local_candidates, blocked_spans,
             discarded += 1
             continue
         value.setdefault("review_reason", "meaning")
-        if issue in ("incomplete", "denial", "action", "meaning", "date", "dose", "author"):
+        if issue in ("incomplete", "denial", "action", "meaning", "date", "dose", "author", "condition"):
             value["quality_issue"] = issue
         if scope:
             value["negation_scope"] = scope

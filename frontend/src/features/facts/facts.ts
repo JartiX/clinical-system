@@ -153,6 +153,8 @@ interface Period {
   fact_ids: string[];
 }
 
+export type FailedDocument = { id: string; reason: string; processed?: number; total?: number };
+
 interface Report {
   updated: number;
   retired: number;
@@ -164,7 +166,8 @@ interface Report {
   model_refined: number;
   model_parts: number;
   masked_parts: number;
-  failed_documents: { reason: string }[];
+  review_incomplete?: number;
+  failed_documents: FailedDocument[];
   model_failed: number;
 }
 export interface Overview {
@@ -183,6 +186,7 @@ export interface Overview {
   failed: number;
   model_failed: number;
   model_available: boolean;
+  model_review?: boolean;
   assistant_pending: number;
   model_route: "local" | "synthetic" | null;
   model_progress?: { processed: number; total: number } | null;

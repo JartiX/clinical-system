@@ -111,9 +111,13 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "assistant_pending": pending_count(session, patient) if not verified_only else 0,
         "documents": len(states),
         "model_available": bool(route),
+        "model_review": bool(route and settings.model_review),
         "model_route": ("local" if route.local else "synthetic") if route else None,
         "model_progress": {
-            "processed": sum(call.get("status") == "ok" for call in queued.report.get("model_calls", [])),
+            "processed": sum(
+                call.get("status") == "ok" and not call.get("meaning_review")
+                for call in queued.report.get("model_calls", [])
+            ),
             "total": queued.report["total_parts"] + sum(
                 bool(call.get("subdivided")) for call in queued.report.get("model_calls", [])
             ),

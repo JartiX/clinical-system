@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     local_litellm_key: SecretStr | None = None
     model_timeout: float = Field(30, gt=0, le=180)
     model_max_calls: int = Field(20, ge=1, le=500)
+    model_review: bool = False
     course_gap_days: int = Field(0, ge=0, le=365)
     auth_cookie_secure: bool = False
     extraction_worker: bool = True

@@ -42,6 +42,7 @@ import {
 import { Review, Flags } from "./Review";
 import { ReviewTools } from "./ReviewTools";
 import { ContextLinks } from "./ContextLinks";
+import { ConfirmModel, RetryOptions, useModelRetry } from "./ModelRetry";
 import { Comparisons } from "./Comparisons";
 import { useDrafts } from "./facts";
 import { useUser } from "../access/session";
@@ -76,6 +77,7 @@ function Workspace({ code }: { code: string }) {
   const [queue, setQueue] = useState<string[]>([]);
   const [savedFact, setSavedFact] = useState<string>();
   const data = overview.data;
+  const retry = useModelRetry(code, data);
   if (overview.isLoading) return <Loader />;
   if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
   const { facts, documents, pending, failed, last_run, conflicts, courses, comparisons = [] } = data;
@@ -84,13 +86,10 @@ function Workspace({ code }: { code: string }) {
   const byId = new Map(facts.map((f) => [f.id, f]));
   const fact = selected ? byId.get(selected) : undefined;
   const busy = extract.isPending || data.queued;
-  const plan = data.model_plan ?? [];
+  const plan = retry.allowed;
   const selectedDocs = plan.filter((item) => selection.includes(item.id));
   const parts = selectedDocs.reduce((count, item) => count + item.parts, 0);
   const withModel = model && data.model_available;
-  const incomplete = plan.filter((item) => item.failed);
-  const changedCatalog = last_run?.report.failed_documents?.some((item) => item.reason === "catalog_changed");
-  const blocked = last_run?.report.failed_documents?.some((item) => item.reason === "privacy");
   const route = data.model_route === "local" ? "Локальный маршрут" : "Шлюз для синтетики";
   const unverified = (ids: string[]) => ids.some((id) => byId.get(id)?.status === "unconfirmed");
   const show = (id: string, ids: string[]) => {
@@ -157,7 +156,7 @@ function Workspace({ code }: { code: string }) {
         <Tabs.Panel value="facts">
           {documents > 0 && <Stack gap="sm" mb="sm">
             <Group gap="sm">
-              {data.model_available && (
+              {data.model_available && (plan.length > 0 || model) && (
                 <Checkbox
                   label="Использовать модель"
                   checked={model}
@@ -170,7 +169,7 @@ function Workspace({ code }: { code: string }) {
                 leftSection={<IconTextScan2 size={18} />}
                 loading={extract.isPending}
                 disabled={busy || (withModel && (!parts || selectedDocs.length !== selection.length))}
-                onClick={() => extract.mutate({ use_model: withModel, document_ids: withModel ? selection : undefined })}
+                onClick={() => withModel ? retry.open(selectedDocs, false) : extract.mutate({ use_model: false })}
               >
                 {last_run ? "Повторить извлечение" : "Извлечь факты"}
               </Button>
@@ -190,7 +189,8 @@ function Workspace({ code }: { code: string }) {
                     value={selection} onChange={setSelection} placeholder={selection.length ? undefined : "Выберите документы"}
                     styles={{ pill: { maxWidth: "100%", height: "auto" }, input: { overflowWrap: "anywhere" } }} />
                   <Text size="sm" c="dimmed">
-                    Модель обработает все выбранные документы за один запуск. Частей текста — {parts}.
+                    Модель обработает выбранные документы с начала. Частей текста — {parts}.
+                    {data.model_review && " Для сверки смысла возможен дополнительный запрос на каждую часть."}
                     {data.model_route === "synthetic" && " Текст будет отправлен через OpenRouter. Запросы оплачиваются по тарифу модели."}
                   </Text>
                 </Stack>
@@ -199,10 +199,14 @@ function Workspace({ code }: { code: string }) {
             {!busy && !failed && last_run?.status === "done" && <Text size="xs" c="dimmed">
               Последнее извлечение · {runSummary(last_run.status, last_run.report)}
             </Text>}
+            {!busy && !!last_run?.report.review_incomplete && <Alert color="orange">
+              Дополнительная сверка смысла не завершилась для части фрагментов ({last_run.report.review_incomplete}).
+              Извлечённые сведения сохранены для проверки по источнику.
+            </Alert>}
             {!busy && !!last_run?.report.masked_parts && <Text size="sm" c="dimmed">
               Строки с возможными личными данными скрыты от модели. Проверьте их в исходных документах.
             </Text>}
-            {data.model_available && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
+            {data.model_available && plan.length > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
             {extract.error && <Alert color="red">{extract.error.message}</Alert>}
             {!busy && last_run &&
             (last_run.status !== "done" || failed > 0) && (
@@ -210,23 +214,9 @@ function Workspace({ code }: { code: string }) {
                 <Text size="sm" role="status" c={last_run.status === "done" ? "dimmed" : "orange"}>
                   {runSummary(last_run.status, last_run.report)}
                 </Text>
-                {!!incomplete.length && (
-                  <Text size="sm">
-                    Незавершённых документов — {incomplete.length}. Сохранённая позиция первого — {incomplete[0].processed} из {incomplete[0].total} символов.
-                    {blocked
-                      ? " Передача остановлена. Проверьте обезличивание, в том числе имена и контакты в соседних фразах."
-                      : changedCatalog
-                      ? " Словарь изменился. Выберите нужные документы и запустите извлечение с моделью заново."
-                      : " Продолжение отправит оставшиеся части с перекрытием."} {route}.
-                  </Text>
-                )}
-                {data.model_failed > 0 && data.model_available && !changedCatalog && !blocked && (
-                  <Button size="xs" variant="light" onClick={() => extract.mutate({ use_model: true, retry_only: true, document_ids: incomplete.map((item) => item.id) })}>
-                    Продолжить разбор моделью
-                  </Button>
-                )}
               </Group>
             )}
+            {!busy && data.model_available && data.model_failed > 0 && <RetryOptions plan={retry} />}
           </Stack>}
           {!facts.length ? (
             busy ? null : (
@@ -330,6 +320,15 @@ function Workspace({ code }: { code: string }) {
           </Stack>
         </Tabs.Panel>
       </Tabs>
+      {retry.choice && <ConfirmModel choice={retry.choice} close={retry.close} submit={async documents => {
+        if (busy || !await retry.confirm(documents, async () => {
+          const current = await overview.refetch();
+          return current.isSuccess ? current.data : undefined;
+        })) return false;
+        extract.mutate({ use_model: true, retry_only: retry.choice?.retry, document_ids: documents.map(doc => doc.id) });
+        retry.close();
+        return true;
+      }} />}
       <Modal
         opened={!!fact}
         transitionProps={{ duration: 0 }}

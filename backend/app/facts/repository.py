@@ -394,11 +394,12 @@ def reconcile(
 ):
     active = {fr.id: doc.logical_key for doc in docs for fr in doc.fragments}
     separated = set()
-    reclassified = set()
+    reclassified = {}
     for key, value in values.items():
         if value.get("source_method") == "rules" and value.get("code") and not value.get("derived"):
             for src in evidence_map[key].values():
-                reclassified.add((value["fact_type"], value["code"], value["author"], source_key(src)))
+                identity = value["fact_type"], value["code"], value["author"], source_key(src)
+                reclassified.setdefault(identity, []).append(value)
         if "subject_position" in value:
             base = dict(value)
             base.pop("subject_position")
@@ -424,16 +425,28 @@ def reconcile(
                 continue
             # Вчера несколько упоминаний могли входить в один факт. Если правила
             # теперь разделяют их, оставляем каждую цитату у своего утверждения.
-            if (
-                not checked and len(fact.sources) > 1 and fact.value.get("source_method") == "rules"
-                and (fact.fact_type, fact.code, fact.value["author"], source_key(src)) in reclassified
-                and not any(nested_quotes(src, other) for other in sources.values())
-            ):
-                continue
+            matches = reclassified.get((fact.fact_type, fact.code, fact.value["author"], source_key(src)), [])
+            if not checked and len(matches) == 1 and fact.value.get("source_method") == "rules":
+                # Одна цитата может описывать несколько доз, дат или замеров.
+                # Только смена трактовки того же упоминания заменяет прежнюю связь.
+                target = matches[0]
+                if not any(nested_quotes(src, other) for other in sources.values()) and all(
+                    fact.value.get(field) == target.get(field) for field in (
+                        "date", "dose", "amount", "unit", "measurement_position", "term_position",
+                        "subject_position", "strength", "end_date",
+                    )
+                ):
+                    continue
             values.setdefault(key, fact.value)
             matches = [k for k, other in sources.items() if nested_quotes(src, other)]
             if matches:
-                if not checked or source_key(src) in sources:
+                # Для повторного локального разбора сохраняем полную цитату
+                # контекста модели, даже если правила отбросили конечную точку.
+                prior_context = fact.value.get("model_subject") and all(
+                    sources[k].quote.rstrip(" .!?;\t") == src.quote.rstrip(" .!?;\t")
+                    and sources[k].quote_end < src.quote_end for k in matches
+                )
+                if (not checked and not prior_context) or source_key(src) in sources:
                     continue
                 # Для решения врача сохраняем именно проверенные границы фразы.
                 for match in matches:

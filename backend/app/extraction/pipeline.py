@@ -227,6 +227,56 @@ def _bind_repeats(doc, candidates, previous):
                 item["evidence"] = [{"start": src.quote_start, "end": src.quote_end}]
 
 
+def _keep_reviewed_proposals(session, patient, values, evidence_map, previous):
+    """Локальный повтор не отменяет уточнение по исходной цитате.
+
+    После уточнения у записи мог измениться код. Для сопоставления берём
+    также исходный код из истории, но не переносим его в новое значение.
+    """
+    by_key = {
+        f.logical_key: f for f in session.scalars(
+            select(Fact).join(IngestionRun, Fact.ingestion_run_id == IngestionRun.id).where(
+                Fact.patient_id == patient.id, Fact.is_current.is_(True),
+                Fact.confirmation_status == "unconfirmed", IngestionRun.kind == "extraction_review",
+            )
+        ) if f.logical_key in previous
+    }
+    if not by_key:
+        return
+    old_codes = defaultdict(set)
+    for key, code in session.execute(
+        select(Fact.logical_key, Fact.code).where(
+            Fact.patient_id == patient.id, Fact.logical_key.in_(by_key), Fact.code.is_not(None)
+        )
+    ):
+        old_codes[key].add(code)
+    links = defaultdict(list)
+    for key, value in values.items():
+        if value.get("derived") or value.get("source_method") != "rules":
+            continue
+        candidates = [
+            f for old, f in by_key.items()
+            if old == key or (
+                key not in previous and old not in values and value.get("code") in old_codes[old]
+                and f.fact_type == value["fact_type"] and f.value["author"] == value["author"]
+                and f.value["source_method"] == "rules"
+                and {source_key(src) for src in f.sources} == evidence_map[key].keys()
+            )
+        ]
+        if len(candidates) == 1 and set(evidence_map[key]) <= {source_key(s) for s in candidates[0].sources}:
+            links[candidates[0].logical_key].append(key)
+    for old, keys in links.items():
+        if len(keys) == 1:
+            key = keys[0]
+            value = values.pop(key)
+            reviewed = by_key[old].value.copy()
+            for name in ("model_subject", "model_suggestion"):
+                if name in value:
+                    reviewed[name] = value[name]
+            values[old] = reviewed
+            evidence_map[old] = evidence_map.pop(key)
+
+
 def _bind_rule_revisions(values, evidence_map, previous):
     """Переоценка того же понятия правилами не должна дублировать исходную запись.
 
@@ -571,12 +621,9 @@ def _extract_patient(
                         and candidate.get("review_reason") != "subject"
                     ))
                 }
-                if retained:
-                    candidate.update(retained)
-                    ids = {fr.id for fr in doc.fragments}
-                    for src in prior.sources:
-                        if src.fragment_id in ids:
-                            _add_span(candidate, {"start": src.quote_start, "end": src.quote_end})
+                # Прежние цитаты сверяются в reconcile после сбора всех новых
+                # утверждений. Здесь они могли затереть разделение на два события.
+                candidate.update(retained)
         measurements = _measurements_with_decisions(doc, candidates, previous, restored, restored_sources)
         candidates.extend(derive_bmi(measurements))
         for calculation in derive_qtc(measurements):
@@ -584,7 +631,9 @@ def _extract_patient(
         _collect(doc, candidates, values, evidence_map, report)
     if gateway:
         report["model_calls"] = gateway.calls
+        report["review_incomplete"] = sum(bool(call.get("review_incomplete")) for call in gateway.calls)
         report["masked_parts"] = sum(bool(call.get("masked")) for call in gateway.calls)
+    _keep_reviewed_proposals(session, patient, values, evidence_map, previous)
     _bind_rule_revisions(values, evidence_map, previous)
     reconcile(
         session,
