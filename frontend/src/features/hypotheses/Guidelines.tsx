@@ -1,12 +1,9 @@
 import {
   Alert,
-  Anchor,
-  Badge,
   Button,
   Checkbox,
   Group,
   Loader,
-  Menu,
   Paper,
   Select,
   Stack,
@@ -15,135 +12,37 @@ import {
   Title,
   UnstyledButton,
 } from "@mantine/core";
-import { IconArrowUp, IconBook2, IconDots, IconHistory, IconPencil, IconSearch } from "@tabler/icons-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { enc } from "../../api/client";
+import { IconBook2, IconSearch } from "@tabler/icons-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
-import { useIsCompact } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
-import { splitSectionContext, term, useGuidelines, useSectionBoundary, type Guideline } from "./board";
-import { evidenceLabel } from "./guidelineDocuments";
+import { useGuidelines, type Guideline } from "./board";
 import { ImportGuidelines, type GuidelineWorkspaceRequest } from "./ImportGuidelines";
-import { ExportEdition, GuidelineHistoryDialog } from "./GuidelineHistory";
+import { GuidelineHistoryDialog } from "./GuidelineHistory";
 import { checkStatus, useGuidelineChecks, type CheckSummary } from "./guidelineChecks";
+import { guidelineResults } from "./guidelineResults";
+import { GuidelineReader, Passage, reference, type PassageActions } from "./GuidelinePassages";
 import styles from "./Workspace.module.css";
 
-export const reference = (item: Guideline) => item.version + " · " + item.item_id + " · с. " + item.page;
+export { Attached, Passage, reference } from "./GuidelinePassages";
 
-export function Passage({ item }: { item: Guideline }) {
-  const { comment, context, boundary } = splitSectionContext(item.comment, useSectionBoundary(item));
-  return (
-    <Stack gap="xs" className={styles.page}>
-      <Group gap="xs">
-        {!item.is_current && (
-          <Badge color="orange" variant="light">
-            Архив
-          </Badge>
-        )}
-        <Text size="sm" c="dimmed">
-          {reference(item)}
-        </Text>
-        <Badge variant="light" tt="none">
-          УУР {item.uur}
-        </Badge>
-        <Badge variant="light" tt="none" color={item.udd === "not_stated" ? "orange" : "teal"}>
-          {evidenceLabel(item.udd)}
-        </Badge>
-      </Group>
-      <Text fw={640} size="lg">{item.title}</Text>
-      <Text size="sm" fw={550}>
-        {item.section_no} · {item.section}
-      </Text>
-      {item.source_section && (
-        <details className={styles.source}>
-          <summary>Заголовок после распознавания</summary>
-          <Text size="sm" mt={4}>{item.source_section}</Text>
-        </details>
-      )}
-      {item.continues && <Text size="sm">Продолжение пункта {item.continues}</Text>}
-      <Text className={styles.document + " " + styles.body} size="md" lh={1.75}>
-        {item.text}
-      </Text>
-      {comment && (
-        <>
-          <Text size="sm" fw={600}>
-            Комментарий к рекомендации
-          </Text>
-          <Text size="sm" className={styles.body}>
-            {comment}
-          </Text>
-        </>
-      )}
-      <Text size="xs" c="dimmed">
-        Источник · {item.source_file} · с. {item.page}
-      </Text>
-      {boundary && context && (
-        <Paper withBorder p="sm" radius="md" className={styles.page}>
-          <Stack gap="xs">
-            <Group gap="xs">
-              <Badge variant="light" color="gray" tt="none">Следующий раздел · {boundary.section_no}</Badge>
-              {boundary.page && <Text size="xs" c="dimmed">Начало по оглавлению · с. {boundary.page}</Text>}
-            </Group>
-            <Text size="sm" c="dimmed">Контекст из оригинала за пределами комментария к рекомендации</Text>
-            <Text size="sm" className={styles.body}>{context}</Text>
-          </Stack>
-        </Paper>
-      )}
-    </Stack>
-  );
-}
-
-export function Attached({ items, ids, remove }: { items: Guideline[]; ids: string[]; remove?: (id: string) => void }) {
-  return (
-    <Stack gap="xs">
-      {ids.map((id) => {
-        const row = items.find((g) => g.id === id);
-        return (
-          <Paper p="sm" withBorder key={id} className={styles.page}>
-            {row ? (
-              <details className={styles.detail}>
-                <summary>
-                  {!row.is_current && "Архив · "}
-                  {reference(row)} · {row.title}
-                </summary>
-                <Passage item={row} />
-              </details>
-            ) : (
-              <Text c="orange">Редакция недоступна · {id.split(":")[1]}</Text>
-            )}
-            {remove && (
-              <Button variant="subtle" color="red" size="xs" mt={4} onClick={() => remove(id)}>
-                Снять ссылку
-              </Button>
-            )}
-          </Paper>
-        );
-      })}
-    </Stack>
-  );
-}
-
-type BrowserProps = {
+type BrowserProps = PassageActions & {
   items: Guideline[];
   selected?: string[];
   onSelect?: (ids: string[]) => void;
   max?: number;
-  onEdit?: (item: Guideline) => void;
-  onProof?: (editionId: string, point?: string) => void;
-  onHistory?: (item: Guideline) => void;
 };
+
+const initialFilters = { search: "", edition: null as string | null, archive: false, review: false };
+
 export function Library({ items, selected = [], onSelect, max = 100, onEdit, onHistory, onProof }: BrowserProps) {
-  const compact = useIsCompact();
   const [params, setParams] = useSearchParams();
-  const passage = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const [search, setSearch] = useState("");
-  const [edition, setEdition] = useState<string | null>(null);
-  const [archive, setArchive] = useState(false);
+  const [filters, setFilters] = useState(initialFilters);
+  const { search, edition, archive, review } = filters;
   const [offset, setOffset] = useState(1);
-  const [review, setReview] = useState(false);
   const expert = Boolean(onEdit && !onSelect);
   const checks = useGuidelineChecks(expert);
   const byEdition = useMemo(() => {
@@ -155,7 +54,6 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
     }
     return result;
   }, [expert, checks.data]);
-  const pending = (g: Guideline) => byEdition.get(g.edition_id)?.points[g.item_id] ?? 0;
   const reviewing = expert && review;
   const point = params.get("point");
   const exactEdition = !onSelect ? params.get("edition") : null;
@@ -171,51 +69,25 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
       ),
     [items],
   );
-  const words = term(search).split(/\s+/).filter(Boolean);
-  const scope = items.filter(
-    (g) =>
-      (exactEdition ? g.edition_id === exactEdition : archived || g.is_current) &&
-      (!edition || Boolean(exactEdition) || g.guideline_id === edition),
-  );
-  const rows = scope.filter(
-    (g) =>
-      (!reviewing || pending(g) > 0) &&
-      words.every((word) =>
-        term(
-          [g.title, g.version, g.guideline_id, g.section, g.source_section, g.section_no, g.item_id, g.text, g.comment].join(" "),
-        ).includes(word),
-      ),
-  );
-  const size = onSelect ? 5 : 10;
-  const pages = Math.ceil(rows.length / size);
-  const focusedIndex = focus ? rows.indexOf(focus) : -1;
-  const page = focusedIndex >= 0 ? Math.floor(focusedIndex / size) + 1 : Math.max(1, Math.min(offset, pages));
-  const visible = rows.slice((page - 1) * size, page * size);
-  const active = focusedIndex >= 0 ? focus : visible[0];
-  const activeDocument = active ?? (focus && scope.includes(focus) ? focus : undefined) ??
-    (edition || exactEdition ? scope.find((g) => g.is_current) ?? scope[0] : undefined);
-  const editionsWithRows = new Set(rows.map(g => g.edition_id));
-  const emptyQueues = expert && (reviewing || !active && Boolean(search))
-    ? Array.from(new Map(scope.filter((g) => g.edition_id !== activeDocument?.edition_id &&
-        !editionsWithRows.has(g.edition_id) &&
-        (byEdition.get(g.edition_id)?.pending ?? 0) > 0).map((g) => [g.edition_id, g])).values())
-    : [];
-  const editionRow = exactEdition && items.find((item) => item.edition_id === exactEdition);
-  const continuationRoot = active?.continues && items.find((g) =>
-    g.item_id === active.continues && g.edition_id === active.edition_id);
-  function showPoint(id?: string) {
+  const { count, page, pages, focusedIndex, visible, active, activeDocument, emptyQueues, editionRow, pending } =
+    guidelineResults({ items, byEdition, edition, exactEdition, archived, reviewing, search, focus, offset, size: onSelect ? 5 : 10 });
+  const showPoint = useCallback((id?: string) => {
     const next = new URLSearchParams();
     if (exactEdition) next.set("edition", exactEdition);
     if (id) next.set("point", id);
     setParams(next, { replace: true });
-  }
-  const pointLink = (id: string) => "/guidelines?point=" + enc(id) + (exactEdition ? "&edition=" + enc(exactEdition) : "");
+  }, [exactEdition, setParams]);
+  useEffect(() => {
+    if (!reviewing || !checks.data || checks.isError || checks.isFetching) return;
+    // После решения не возвращаем врача к прежнему пункту при следующем обновлении.
+    if (focus && focusedIndex < 0) showPoint();
+    if (offset !== page) setOffset(page);
+  }, [reviewing, checks.data, checks.isError, checks.isFetching, focus, focusedIndex, offset, page, showPoint]);
   useEffect(() => {
     if (!focus) return;
-    if (!exactEdition && !focus.is_current) setArchive(true);
-    if (focusedIndex < 0 && !exactEdition && !reviewing) {
-      setSearch("");
-      setEdition(null);
+    if (!exactEdition && !focus.is_current && !archive) setFilters(prev => ({ ...prev, archive: true }));
+    if (focusedIndex < 0 && !reviewing) {
+      setFilters(prev => ({ ...prev, search: "", edition: null }));
       setOffset(1);
     }
     const target = list.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
@@ -226,22 +98,18 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
       if (row.top < bounds.top) panel.scrollTop -= bounds.top - row.top;
       else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom;
     }
-  }, [focus?.id, focusedIndex, exactEdition, reviewing]);
+  }, [focus?.id, focusedIndex, exactEdition, reviewing, archive]);
   useEffect(() => {
     if (list.current && !focus) list.current.scrollTop = 0;
   }, [page, active?.id]);
   useEffect(() => {
-    if (passage.current) passage.current.scrollTop = 0;
-  }, [active?.id, active?.edition_id]);
-  useEffect(() => {
     if (exactEdition) {
-      setReview(false);
-      setSearch("");
-      setEdition(null);
+      setFilters(initialFilters);
       setOffset(1);
     }
   }, [exactEdition]);
-  const reset = () => {
+  const changeFilters = (patch: Partial<typeof filters>) => {
+    setFilters(prev => ({ ...prev, ...patch }));
     setOffset(1);
     if (!onSelect && point) showPoint();
   };
@@ -273,11 +141,15 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
   }
   const filter = (
     <Stack gap="xs">
-      {editionRow && (
-        <Alert color="blue">
+      {exactEdition && (
+        <Alert color={editionRow ? "blue" : "orange"}>
           <Group justify="space-between" gap="xs">
-            <Text size="sm">Публикация из истории · {editionRow.version}</Text>
-            <Button size="xs" variant="subtle" onClick={() => { setArchive(false); setParams({}, { replace: true }); }}>
+            <Text size="sm">{editionRow ? "Публикация из истории · " + editionRow.version : "Запрошенная публикация недоступна."}</Text>
+            <Button size="xs" variant="subtle" onClick={() => {
+              setFilters(initialFilters);
+              setOffset(1);
+              setParams({}, { replace: true });
+            }}>
               Ко всем рекомендациям
             </Button>
           </Group>
@@ -290,10 +162,7 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
           style={{ flex: "2 1 240px" }}
           leftSection={<IconSearch size={16} />}
           value={search}
-          onChange={(e) => {
-            setSearch(e.currentTarget.value);
-            reset();
-          }}
+          onChange={e => changeFilters({ search: e.currentTarget.value })}
         />
         {!exactEdition && <Select
           aria-label="Рекомендация"
@@ -312,15 +181,12 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
             );
           }}
           value={edition}
-          onChange={(v) => {
-            setEdition(v);
-            reset();
-          }}
+          onChange={edition => changeFilters({ edition })}
         />}
       </Group>
       <Group justify="space-between" gap="xs">
         <Text size="sm" c="dimmed">
-          {plural(rows.length, "пункт", "пункта", "пунктов")}{" "}
+          {plural(count, "пункт", "пункта", "пунктов")}{" "}
           {onSelect && "· Выбрано " + selected.length + " из " + max}
         </Text>
         {expert && (
@@ -328,39 +194,28 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
             label="На рассмотрении"
             checked={reviewing}
             disabled={!checks.data && !reviewing}
-            onChange={(e) => {
-              setReview(e.currentTarget.checked);
-              reset();
-            }}
+            onChange={e => changeFilters({ review: e.currentTarget.checked })}
           />
         )}
         {!onSelect && !exactEdition && (
           <Checkbox
             label="Включая архив"
             checked={archived}
-            onChange={(e) => {
-              setArchive(e.currentTarget.checked);
-              reset();
-            }}
+            onChange={e => changeFilters({ archive: e.currentTarget.checked })}
           />
         )}
         {(search || edition || reviewing) && (
           <Button
             size="xs"
             variant="subtle"
-            onClick={() => {
-              setSearch("");
-              setEdition(null);
-              setReview(false);
-              reset();
-            }}
+            onClick={() => changeFilters({ search: "", edition: null, review: false })}
           >
             Сбросить
           </Button>
         )}
       </Group>
       {expert && activeDocument && documentCheck(activeDocument)}
-      {!rows.length && (
+      {!count && (
         <Text size="sm" c="dimmed">
           {!items.length ? "Рекомендации ещё не загружены." : reviewing && !search
             ? "Нет пунктов на рассмотрении."
@@ -446,70 +301,13 @@ export function Library({ items, selected = [], onSelect, max = 100, onEdit, onH
           </div>
           {pager && <div className={styles.guidePages}>{pager}</div>}
         </div>
-        {active && (
-          <Paper withBorder p="md" className={styles.page + " " + styles.passage} ref={passage} tabIndex={0}
-            aria-label="Текст выбранного пункта">
-            <Group gap={6} mb="sm">
-              <Button className={styles.back} variant="subtle" size="xs" px={6} leftSection={<IconArrowUp size={14} />} onClick={() => {
-                const selected = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-                const target = selected ?? list.current;
-                target?.focus({ preventScroll: true });
-                target?.scrollIntoView({ block: "center" });
-              }}>К списку</Button>
-              {onEdit && active.is_current && (
-                <Button variant="light" size="xs" leftSection={<IconPencil size={15} />} onClick={() => onEdit(active)}>
-                  Исправить
-                </Button>
-              )}
-              {compact ? <Menu position="bottom-end">
-                <Menu.Target>
-                  <Button size="xs" variant="default" px={8} leftSection={<IconDots size={16} />}>Ещё</Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  {onHistory && <Menu.Item leftSection={<IconHistory size={15} />} onClick={() => onHistory(active)}>
-                    История публикаций
-                  </Menu.Item>}
-                  {active.edition_id && <ExportEdition menu editionId={active.edition_id} code={active.guideline_id} format="csv" />}
-                  {onEdit && active.edition_id && <ExportEdition menu editionId={active.edition_id} code={active.guideline_id} format="json" />}
-                </Menu.Dropdown>
-              </Menu> : <>
-                {onHistory && (
-                  <Button variant="default" size="xs" leftSection={<IconHistory size={15} />} onClick={() => onHistory(active)}>
-                    История публикаций
-                  </Button>
-                )}
-                {active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="csv" />}
-                {onEdit && active.edition_id && <ExportEdition editionId={active.edition_id} code={active.guideline_id} format="json" />}
-              </>}
-            </Group>
-            {pending(active) > 0 && (
-              <Button variant="light" color="orange" size="xs" mb="sm"
-                onClick={() => onProof?.(active.edition_id, active.item_id)}>
-                На рассмотрении · {plural(pending(active), "замечание", "замечания", "замечаний")}
-              </Button>
-            )}
-            <Passage key={active.id} item={active} />
-            {continuationRoot && (
-              <Anchor
-                component={Link}
-                size="sm"
-                onClick={() => setReview(false)}
-                to={pointLink(continuationRoot.id)}
-              >
-                К началу пункта {active.continues}
-              </Anchor>
-            )}
-            <Group mt="sm">
-              {items
-                .filter((g) => g.continues === active.item_id && g.edition_id === active.edition_id)
-                .map((g) => (
-                  <Anchor component={Link} size="sm" key={g.id} to={pointLink(g.id)} onClick={() => setReview(false)}>
-                    Продолжение · {g.item_id}
-                  </Anchor>
-                ))}
-            </Group>
-          </Paper>
-        )}
+        <GuidelineReader active={active} items={items} pending={pending(active)} exactEdition={exactEdition}
+          onHistory={onHistory} onEdit={onEdit} onProof={onProof}
+          follow={() => setFilters(prev => ({ ...prev, review: false }))} back={() => {
+            const target = list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? list.current;
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: "center" });
+          }} />
       </div>}
     </Stack>
   );

@@ -89,7 +89,14 @@ export const useGuidelines = () =>
     queryFn: () => http.get<Guideline[]>("/api/guidelines?include_archived=true"),
   });
 
-type SectionBoundary = { start: number; section_no: string; title: string; page: number | null };
+export type SectionBoundary = {
+  start: number;
+  section_no: string;
+  title: string;
+  page: number | null;
+  kind?: "context";
+  anchor?: string;
+};
 
 export function useSectionBoundary(item: Guideline) {
   const { data } = useQuery({
@@ -97,7 +104,7 @@ export function useSectionBoundary(item: Guideline) {
     queryFn: () => http.get<Record<string, SectionBoundary>>(
       "/api/guidelines/editions/" + enc(item.edition_id) + "/section-boundaries",
     ),
-    enabled: /(?:^|[.!?])\s+\d{1,2}(?:\.\d{1,2}){0,4}(?:\.\s*|\s+)[А-ЯЁA-Z]/.test(item.comment),
+    enabled: Boolean(item.comment.trim()),
     staleTime: 30 * 60_000,
     retry: false,
   });
@@ -109,7 +116,8 @@ export function splitSectionContext(comment: string, boundary?: SectionBoundary)
   // В Python смещения считаются в символах Unicode, а не в единицах UTF-16.
   const characters = Array.from(comment);
   const context = characters.slice(boundary.start).join("");
-  if (!context.trimStart().startsWith(boundary.section_no)) return { comment };
+  const anchor = boundary.kind === "context" ? boundary.anchor : boundary.section_no;
+  if (!anchor || !context.trimStart().startsWith(anchor)) return { comment };
   return { comment: characters.slice(0, boundary.start).join(""), context, boundary };
 }
 

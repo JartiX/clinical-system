@@ -1,9 +1,7 @@
 import {
   Alert,
   Anchor,
-  Badge,
   Button,
-  Divider,
   Group,
   Loader,
   Paper,
@@ -12,22 +10,19 @@ import {
   Text,
   TextInput,
   Title,
-  UnstyledButton,
 } from "@mantine/core";
-import { IconBook2, IconBulb, IconPlus, IconSearch, IconTimeline } from "@tabler/icons-react";
+import { IconBook2, IconBulb, IconPlus, IconSearch } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements } from "../../api/queries";
-import { formatDateTime, plural } from "../../lib/format";
+import { plural } from "../../lib/format";
 import { useFacts } from "../facts/facts";
 import {
   type Decision,
   type Hypothesis,
-  type Revision,
-  type Guideline,
   hasChanges,
   initialDecision,
   statusLabels,
@@ -37,127 +32,11 @@ import {
   values,
 } from "./board";
 import { Editor, type Draft } from "./Editor";
-import { Arguments, observations, type Observation } from "./Evidence";
-import { Attached } from "./Guidelines";
+import { observations } from "./Evidence";
+import { HypothesisRecords } from "./HypothesisRecords";
 import { Suggestions } from "./Suggestions";
 import { Transfer } from "./Transfer";
 import styles from "./Workspace.module.css";
-
-const statusColors = { proposed: "blue", accepted: "teal", rejected: "gray", needs_data: "yellow" };
-
-function State({ record }: { record: Hypothesis | Revision }) {
-  if ("needs_review" in record && record.needs_review)
-    return (
-      <Badge variant="light" color="orange" tt="none">
-        Пересмотреть
-      </Badge>
-    );
-  return (
-    <Badge variant="light" color={statusColors[record.status]} tt="none">
-      {statusLabels[record.status]}
-    </Badge>
-  );
-}
-
-function Details({
-  code,
-  record,
-  evidence,
-  items,
-  current,
-}: {
-  code: string;
-  record: Revision;
-  evidence: Observation[];
-  items: Guideline[];
-  current?: Hypothesis;
-}) {
-  const links = [...record.pro, ...record.contra].filter(
-    (id) => evidence.some((e) => e.id === id) && !current?.stale_fact_ids.includes(id),
-  );
-  return (
-    <Stack gap="sm" className={styles.page}>
-      <Group gap="xs">
-        <State record={record} />
-        <Text size="xs" c="dimmed">
-          Версия {record.version} · {record.author} · {formatDateTime(record.updated_at)}
-        </Text>
-      </Group>
-      <Title order={4}>{record.title}</Title>
-      {current?.needs_review && (
-        <Alert color="orange" title="Изменились основания">
-          Предыдущее решение «{statusLabels[current.status]}». Проверьте устаревшие факты и редакции рекомендаций до
-          повторного решения.
-        </Alert>
-      )}
-      {record.description && (
-        <Text className={styles.body} size="sm">
-          {record.description}
-        </Text>
-      )}
-      <Divider />
-      <Arguments code={code} record={record} evidence={evidence} current={current} />
-      {!!links.length && (
-        <Anchor component={Link} size="sm" to={"/patients/" + enc(code) + "/timeline?facts=" + links.join(",")}>
-          <Group gap={6} component="span">
-            <IconTimeline size={17} />
-            Показать основания на ленте
-          </Group>
-        </Anchor>
-      )}
-      <Divider />
-      <Text size="sm" fw={600}>
-        Клинические рекомендации · {record.guideline_ids.length}
-      </Text>
-      {record.guideline_ids.length ? (
-        <Attached items={items} ids={record.guideline_ids} />
-      ) : (
-        <Text size="sm" c="dimmed">
-          Пункты ещё не выбраны
-        </Text>
-      )}
-      {(record.missing || record.next_step) && (
-        <div className={styles.columns}>
-          {record.missing && (
-            <div>
-              <Text size="sm" fw={600}>
-                Чего не хватает
-              </Text>
-              <Text size="sm" className={styles.body}>
-                {record.missing}
-              </Text>
-            </div>
-          )}
-          {record.next_step && (
-            <div>
-              <Text size="sm" fw={600}>
-                Следующий шаг
-              </Text>
-              <Text size="sm" className={styles.body}>
-                {record.next_step}
-              </Text>
-            </div>
-          )}
-        </div>
-      )}
-      {record.rationale && (
-        <div>
-          <Text size="sm" fw={600}>
-            Обоснование решения
-          </Text>
-          <Text className={styles.body} size="sm">
-            {record.rationale}
-          </Text>
-        </div>
-      )}
-      {record.origin === "model" && (
-        <Text size="xs" c="dimmed">
-          Исходное предложение модели · решение сохраняет врач
-        </Text>
-      )}
-    </Stack>
-  );
-}
 
 export function HypothesesPage() {
   const { code = "" } = useParams();
@@ -213,10 +92,11 @@ function Board({ code }: { code: string }) {
     edit({ id: target, initial: draft });
   };
   const stale = data.filter((row) => row.needs_review);
+  const query = term(search);
   const rows = data.filter(
     (h) =>
       (!filter || (filter === "stale" ? h.needs_review : !h.needs_review && h.status === filter)) &&
-      term([h.title, h.description, h.rationale, h.next_step, h.missing, h.author].join(" ")).includes(term(search)),
+      (!query || term([h.title, h.description, h.rationale, h.next_step, h.missing, h.author].join(" ")).includes(query)),
   );
   const current = rows.find((row) => row.id === id) ?? rows[0];
   const draft = editor?.initial;
@@ -384,61 +264,9 @@ function Board({ code }: { code: string }) {
             </Button>
           </Group>
           {current ? (
-            <div className={styles.split}>
-              <div className={styles.panel}>
-                {rows.map((h) => (
-                  <UnstyledButton
-                    key={h.id}
-                    className={styles.item}
-                    data-active={current.id === h.id}
-                    onClick={() => setParams({ id: h.id }, { replace: true })}
-                  >
-                    <Stack gap={6}>
-                      <State record={h} />
-                      <Text size="sm" fw={600}>
-                        {h.title}
-                      </Text>
-                      <Text c="dimmed" size="xs">
-                        За {h.pro.length} · Против {h.contra.length} · Пунктов КР {h.guideline_ids.length}
-                      </Text>
-                    </Stack>
-                  </UnstyledButton>
-                ))}
-              </div>
-              <Paper withBorder p="md" key={current.id + "-" + current.version} className={styles.page}>
-                <Details record={current} current={current} code={code} evidence={evidence} items={items} />
-                <Group mt="md" gap="xs">
-                  <Button onClick={() => open(current)}>
-                    {drafts[current.id] ? "Продолжить правку" : "Пересмотреть решение"}
-                  </Button>
-                </Group>
-                {current.history.length > 1 && (
-                  <details className={styles.detail}>
-                    <summary>Прежние версии · {current.history.length - 1}</summary>
-                    {current.history
-                      .slice(0, -1)
-                      .reverse()
-                      .map((v) => (
-                        <details key={v.version} className={styles.detail}>
-                          <summary>
-                            Версия {v.version} · {formatDateTime(v.updated_at)} · {v.author}
-                          </summary>
-                          <Details record={v} code={code} items={items} evidence={evidence} />
-                          <Button
-                            variant="light"
-                            size="xs"
-                            mt="sm"
-                            disabled={!!drafts[current.id]}
-                            onClick={() => open(current, { ...values(v), status: "proposed", rationale: "" })}
-                          >
-                            Взять за основу новой версии
-                          </Button>
-                        </details>
-                      ))}
-                  </details>
-                )}
-              </Paper>
-            </div>
+            <HypothesisRecords code={code} rows={rows} current={current} evidence={evidence} items={items}
+              hasDraft={!!drafts[current.id]} open={open}
+              select={id => setParams({ id }, { replace: true })} />
           ) : (
             <Text c="dimmed">По этим условиям гипотез нет.</Text>
           )}

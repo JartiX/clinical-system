@@ -1,6 +1,7 @@
 import { downloadBlob } from "../../lib/download";
 import { enc, http } from "../../api/client";
 import type { CheckSummary } from "./guidelineChecks";
+import type { SectionBoundary } from "./board";
 
 export type EvidenceLevel = number | "not_stated";
 export const evidenceLabel = (value: EvidenceLevel) =>
@@ -39,7 +40,12 @@ export type PdfIssue = {
   reason: "missing" | "source" | "boundary" | "metadata" | "unreadable";
   quote?: string;
 };
-export type PreviewDocument = EditionBasis & { document: GuidelineDocument; pdf_issues?: PdfIssue[] };
+export type PreviewDocument = EditionBasis & {
+  document: GuidelineDocument;
+  pdf_issues?: PdfIssue[];
+  section_boundaries?: Record<string, SectionBoundary>;
+  continuations?: Record<string, number>;
+};
 export type GuidelineEdition = PreviewDocument & { edition_id: string };
 export type GuidelinePublication = {
   id: string;
@@ -86,15 +92,16 @@ const root = "/api/guidelines";
 export const historyKey = (id: string) => ["guidelines", "history", id];
 export const draftsKey = ["guideline-drafts"];
 export const getHistory = (id: string) => http.get<GuidelineHistory>(root + "/" + enc(id) + "/history");
-export const getEdition = (id: string) => http.get<GuidelineEdition>(root + "/editions/" + enc(id));
-export const getDraft = (id: string) => http.get<GuidelineDraft>(root + "/drafts/" + enc(id));
+const withSources = "?include_sources=true";
+export const getEdition = (id: string) => http.get<GuidelineEdition>(root + "/editions/" + enc(id) + withSources);
+export const getDraft = (id: string) => http.get<GuidelineDraft>(root + "/drafts/" + enc(id) + withSources);
 export const getDrafts = () => http.get<GuidelineDraftSummary[]>(root + "/drafts");
 export const saveDraft = (body: GuidelineDraftContent & { kind: DraftKind; id?: string; version?: number }) =>
-  http.post<GuidelineDraft>(root + "/drafts", body);
+  http.post<GuidelineDraft>(root + "/drafts" + withSources, body);
 export const discardDraft = (draft: Pick<GuidelineDraft, "id" | "version">) =>
   http.post<void>(root + "/drafts/" + enc(draft.id) + "/discard", { version: draft.version });
 export const previewFile = (form: FormData) =>
-  http.postForm<PreviewDocument & {check?: CheckSummary; draft_id?: string}>(root + "/preview", form);
+  http.postForm<PreviewDocument & {check?: CheckSummary; draft_id?: string}>(root + "/preview" + withSources, form);
 export const publishEdition = (body: PreviewDocument & {
   verified: true;
   confirm_incomplete_check?: boolean;

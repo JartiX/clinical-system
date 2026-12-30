@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { enc, http } from "../../api/client";
+import type { SectionBoundary } from "./board";
 import type { EvidenceLevel, GuidelineItem } from "./guidelineDocuments";
 
 export type CheckConfig = {
@@ -24,9 +25,17 @@ export type CheckSummary = {
   inflight?: number | null;
   updated_at: string;
 };
+export type GradeRegion = { page: number; top: number; bottom: number };
+export type VisualGrade = {
+  state: "confirmed" | "empty" | "unclear";
+  pages: GradeRegion[];
+  quote?: string;
+};
 export type Finding = {
+  visual_grade?: VisualGrade;
+  split_evidence?: { index: number; visual_grade: VisualGrade }[];
   observation?: {
-    reason: "included" | "source" | "covered" | "outside" | "heading";
+    reason: "included" | "source" | "covered" | "outside" | "heading" | "manual_split";
     related?: string[];
     point?: string;
   };
@@ -39,6 +48,10 @@ export type Finding = {
   kind: "edit" | "unmatched" | "page" | "addition" | "split";
   split?: { remaining: string; items: Omit<GuidelineItem, "id">[] };
   modified?: boolean;
+  manual_ids?: string[];
+  manual_complete?: boolean;
+  manual_items?: Record<number, string>;
+  draft_point?: string;
   candidate?: {
     text: string; comment: string; incomplete_comment?: boolean; unusual_grade?: boolean;
     section: string | null; section_no: string | null; section_page?: number;
@@ -56,7 +69,9 @@ export type Finding = {
   decision?: { action: "apply" | "reject" | "reviewed"; actor: string; item?: {id: string}; ids?: string[] } | null;
 };
 export type Report = CheckSummary & {
-  section_boundaries?: Record<string, { start: number; section_no: string; title: string; page: number | null }>;
+  section_boundaries?: Record<string, SectionBoundary>;
+  draft_section_boundaries?: Record<string, SectionBoundary>;
+  draft_continuations?: Record<string, number>;
   draft_passages?: GuidelineItem[] | null;
   embedded?: Record<string, SplitRange[]>;
   passages?: (GuidelineItem & { end_page?: number })[];
@@ -69,8 +84,9 @@ export type Report = CheckSummary & {
   sections: { section_no: string; section: string }[];
 };
 export type SplitRange = { start: number; end: number; text: string; uur: string; udd: EvidenceLevel };
+export type OpenDraft = (point?: string, split?: SplitRange) => void;
 export const checksKey = ["guideline-checks"];
-export const scanConsent = "Модель получит и сканы без текстового слоя. На них нельзя автоматически проверить текст перед отправкой и подтвердить точность цитат.";
+export const scanConsent = "Модель получит и сканы без текстового слоя. На таких сканах нельзя автоматически проверить текст перед отправкой. При расхождении УУР или УДД система может повторно отправить изображение пункта или страницы без отдельного подтверждения. На платном маршруте повторный запрос тоже оплачивается.";
 export const checksUrl = "/api/guidelines/checks";
 export function isChecking(check: CheckSummary) {
   return ["queued", "running"].includes(check.status) || !!check.inflight;

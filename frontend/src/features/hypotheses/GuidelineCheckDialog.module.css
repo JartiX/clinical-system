@@ -9,7 +9,14 @@
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-md);
 }
-.image { display: block; width: 100%; padding: 0; border: 0; cursor: zoom-in; background: white; }
+.image { position: relative; display: block; width: 100%; padding: 0; border: 0; cursor: zoom-in; background: white; }
+.gradeRegion {
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+  border: 2px solid var(--mantine-color-blue-7);
+  background-color: rgb(33 125 210 / 7%);
+}
 .image + .image { margin-top: 0.6rem; }
 .image[data-zoom="true"] { width: max(175%, 58rem); cursor: zoom-out; }
 .image img { display: block; width: 100%; }

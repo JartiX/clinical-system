@@ -2,7 +2,12 @@ import {
   Alert, Button, Checkbox, Group, NumberInput, Paper, Select, SimpleGrid, Stack, Text, Textarea, TextInput, Title,
 } from "@mantine/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { evidenceOptions, evidenceValue, type GuidelineDocument, type GuidelineItem } from "./guidelineDocuments";
+import { evidenceOptions, evidenceValue, type GuidelineItem } from "./guidelineDocuments";
+import { PointNumber, InsertionPosition } from "./GuidelineInsertionFields";
+import { splitOrder } from "./guidelineInsertion";
+import { GuidelineOriginal } from "./GuidelineOriginal";
+import { pointSource } from "./guidelinePdfContext";
+import type { GuidelineEditorState } from "./useGuidelineEditor";
 import styles from "./GuidelineEditor.module.css";
 
 export type SplitSelection = { start: number; end: number; text: string };
@@ -18,20 +23,16 @@ export function reportRange(comment: string, selection: SplitSelection): [number
 }
 
 type Props = {
-  doc: GuidelineDocument;
-  original: GuidelineDocument;
-  item: GuidelineItem;
+  editor: GuidelineEditorState;
   range: [number, number];
-  cancel: () => void;
-  apply: (comment: string, point: GuidelineItem, after: string) => void;
 };
 
 // Сверяем подписи по тем же признакам, что и при подготовке диапазонов в отчёте.
-const grade = /(?:УУР|Уровень\s+убедительности\s+рекомендаци[ий])\s*[:–—−-]?\s*([ABCАВС])\s*(\()?\s*[,;]?\s*(?:УДД|уровень\s+достоверности\s+(?:доказательств|(рекомендации)))\s*[:–—−-]?\s*(?:([1-5])\b(?![.,]\d)|(?=\)|[.;](?!\d)|$))(\s*\))?[.;]?/gi;
+const grade = /(?:УУР|Уровень\s+убедительности\s+рекомендаци[ий])\s*[:–—−-]?\s*([ABCАВС])\s*(\()?\s*[,;]?\s*(?:УДД|уровень\s+достоверности\s+(?:доказательств|рекомендации))\s*[:–—−-]?\s*(?:([1-5])\b(?![.,]\d)|(?=\)|[.;](?!\d)|$))(\s*\))?[.;]?/gi;
 const commentLabel = /^комментар(?:ий|ии)(?=\s|[:–—-])\s*(?::|[–—-](?=\s))?\s*/i;
 
 function parts(value: string) {
-  const grades = Array.from(value.matchAll(grade)).filter(match => !!match[2] === !!match[5]);
+  const grades = Array.from(value.matchAll(grade)).filter(match => !!match[2] === !!match[4]);
   const first = grades[0];
   if (!first) return { text: value.trim(), comment: "", uur: "", udd: 0 };
   const tail = value.slice(first.index! + first[0].length).trim();
@@ -40,27 +41,22 @@ function parts(value: string) {
     comment: tail.replace(commentLabel, ""),
     uur: first[1].toUpperCase().replace("А", "A").replace("В", "B").replace("С", "C"),
     // Пустая подпись требует сверки. Отсутствие уровня отмечает только эксперт.
-    udd: first[4] ? Number(first[4]) : 0,
-    unusualGrade: !!first[3],
+    udd: first[3] ? Number(first[3]) : 0,
     levels: first[0],
     multiple: grades.length > 1,
   };
-}
-
-function nextId(numbers: Set<number>, width: number) {
-  let number = Math.max(0, ...numbers) + 1;
-  if (number > 9999999999) {
-    number = 1;
-    while (numbers.has(number)) number++;
-  }
-  return "K" + String(number).padStart(width, "0");
 }
 
 const comparable = (text: string) => text.normalize("NFKC").toLowerCase().replace(/ё/g, "е")
   .replace(/^[\s•●▪–—−-]+|[\s.;]+$/g, "").replace(/\s+/g, " ");
 const compact = (value: string) => value.replace(/\s+/g, "");
 
-export function SplitGuidelinePoint({ doc, original, item, range, cancel, apply }: Props) {
+export function SplitGuidelinePoint({ editor, range }: Props) {
+  const { active: item, doc, original, newId, cancelSplit: cancel, splitPoint: apply, sourcePage } = editor;
+  const context = pointSource(editor.sourceInfo, item);
+  const initialPage = sourcePage && sourcePage >= 1 && sourcePage <= doc.pages ? sourcePage : item.page;
+  const [pdfPage, setPdfPage] = useState<number>();
+  const [showPdf, setShowPdf] = useState(false);
   // Координаты выделения в textarea отсчитываются после замены CRLF на LF.
   const source = item.comment.replace(/\r\n?/g, "\n");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -77,29 +73,36 @@ export function SplitGuidelinePoint({ doc, original, item, range, cancel, apply 
   const selection = valid ? source.slice(from, to) : "";
   const remaining = valid ? [source.slice(0, from).trimEnd(), source.slice(to).trimStart()].filter(Boolean).join("\n") : source;
   const parsed = parts(selection);
-  const originalIds = useMemo(() => new Set(original.items.map(row => row.id)), [original.items]);
-  const reserved = useMemo(() => new Set([...original.items, ...doc.items].map(row => Number(row.id.slice(1)))),
-    [original.items, doc.items]);
+  const { positions, suggested } = useMemo(() => splitOrder(doc, original, item, parsed.text),
+    [doc, original, item, parsed.text]);
   const existing = useMemo(() => new Map(doc.items.map(row => [comparable(row.text), row])), [doc.items]);
-  const positions = [item];
-  for (const row of doc.items.slice(doc.items.indexOf(item) + 1)) {
-    if (originalIds.has(row.id)) break;
-    positions.push(row);
-  }
-  const [after, setAfter] = useState(positions[positions.length - 1].id);
+  const [after, setAfter] = useState<string | null>(null);
+  const insertAt = positions.findIndex(row => row.id === after);
+  const next = insertAt >= 0 ? doc.items[doc.items.indexOf(positions[insertAt]) + 1] : undefined;
   const checking = !!point;
   useEffect(() => {
     heading.current?.focus();
     heading.current?.scrollIntoView({ block: "start" });
   }, [checking]);
   useEffect(() => {
-    if (range[0] < range[1]) input.current?.setSelectionRange(...range);
-  }, [range]);
+    const field = input.current;
+    if (!showPdf && !checking && valid && field && (field.selectionStart !== from || field.selectionEnd !== to)) {
+      field.setSelectionRange(from, to);
+    }
+  }, [showPdf, checking, valid, from, to]);
+
+  function toggleOriginal() {
+    if (!showPdf) setPdfPage(page);
+    else if (!point && valid) requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+    setShowPdf(!showPdf);
+  }
 
   function begin() {
+    if (!newId) return;
+    setAfter(suggested);
     setPoint({
-      id: nextId(reserved, item.id.length - 1),
-      section_no: item.section_no, section: item.section, page: item.page,
+      id: newId,
+      section_no: item.section_no, section: item.section, page: initialPage,
       text: parsed.text, comment: parsed.comment, uur: parsed.uur, udd: parsed.udd, continues: null,
     });
     setEdited(false);
@@ -116,13 +119,15 @@ export function SplitGuidelinePoint({ doc, original, item, range, cancel, apply 
     return !edited || window.confirm("Сбросить введённые поля нового пункта? Исходный комментарий сохранится.");
   }
 
-  const invalidId = point && (!/^K\d{1,10}$/.test(point.id) || reserved.has(Number(point.id.slice(1))));
   const invalidPage = point && (!Number.isInteger(point.page) || point.page < 1 || point.page > doc.pages);
   const mismatch = point && compact(point.text + point.comment) !== compact(parsed.text + parsed.comment);
   const text = point && comparable(point.text);
   const duplicate = text && existing.get(text);
   const ready = point && text && point.section_no.trim() && point.section.trim() &&
-    point.uur && point.udd && !mismatch && !duplicate && !invalidId && !invalidPage;
+    point.uur && point.udd && !mismatch && !duplicate && point.id === newId && insertAt >= 0 && !invalidPage;
+  const page = point && !invalidPage ? point.page : initialPage;
+  const pageConflict = point && !invalidPage && insertAt >= 0 &&
+    (positions[insertAt].page > point.page || (next && next.page < point.page));
   const left = (
     <Paper withBorder p="sm" className={styles.before}>
       <Text size="sm" fw={650}>Останется в комментарии {item.id}</Text>
@@ -138,99 +143,116 @@ export function SplitGuidelinePoint({ doc, original, item, range, cancel, apply 
 
   return (
     <Stack gap="sm" className={styles.wrap}>
-      <Title order={3} size="h4" tabIndex={-1} ref={heading} className={styles.splitHeading}>
-        {point ? "2 из 2 · Проверьте новый пункт" : "1 из 2 · Комментарий к пункту " + item.id}
-      </Title>
-      {!point ? (
-        <>
-          <Textarea label="Комментарий из оригинала" description="Выделите одну рекомендацию вместе с уровнями и комментарием или введите номера первого и последнего символов."
-            ref={input} value={source} readOnly autosize minRows={5} maxRows={12} classNames={{ input: styles.pointText }}
-            onSelect={event => {
-              const { selectionStart, selectionEnd } = event.currentTarget;
-              if (selectionEnd > selectionStart) {
-                setStart(selectionStart + 1);
-                setEnd(selectionEnd);
-              }
-            }} />
-          <Group gap="sm" align="end">
-            <NumberInput label="Начало" value={start} onChange={setStart} min={1} max={source.length}
-              w={120} clampBehavior="none" allowDecimal={false} allowNegative={false} />
-            <NumberInput label="Конец включительно" value={end} onChange={setEnd} min={1} max={source.length}
-              w={152} clampBehavior="none" allowDecimal={false} allowNegative={false} />
-            <Button variant="light" onClick={() => setEnd(source.length)}>До конца текста</Button>
-            <Text size="sm" c="dimmed" aria-live="polite">Выбрано {selection.length} из {source.length}</Text>
-          </Group>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">{left}{right}</SimpleGrid>
-          {doc.items.length >= 10000 ? <Alert color="orange">В редакции уже 10 000 пунктов.</Alert>
-            : parsed.multiple ? <Alert color="orange">Выбрано несколько пар УУР и УДД. Отделяйте по одной рекомендации.</Alert>
-            : end !== "" && !selection.trim() && <Text c="red" size="sm">Укажите границы непустого фрагмента в пределах комментария.</Text>}
-          <Group justify="space-between">
-            <Button variant="default" onClick={cancel}>Отмена</Button>
-            <Button disabled={!selection.trim() || parsed.multiple || doc.items.length >= 10000}
-              onClick={begin}>Проверить новый пункт</Button>
-          </Group>
-        </>
-      ) : (
-        <>
-          <div className={styles.splitLayout}>
-            <Stack gap="sm" className={styles.wrap}>
-              {right}{left}
-              <Text c="dimmed" size="sm">Номера остальных пунктов и связи с ними сохранятся. Новый пункт будет самостоятельным.</Text>
-            </Stack>
-            <Stack gap="sm" className={styles.wrap}>
-              <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                <TextInput label="Номер нового пункта" maxLength={11} value={point.id}
-                  error={invalidId ? "Нужен свободный номер в формате K42." : undefined}
-                  onChange={event => change({ id: event.currentTarget.value.trim().toUpperCase() })} />
-                {positions.length > 1 ? <Select label="Вставить после" data={positions.map(row => row.id)} value={after}
-                  allowDeselect={false} onChange={id => { if (id) { setAfter(id); setConfirmed(false); setEdited(true); } }} />
-                  : <TextInput label="Вставить после" value={item.id} readOnly />}
-              </SimpleGrid>
-              <Textarea label="Текст нового пункта" value={point.text} autosize minRows={3} maxRows={10}
-                error={!text ? "Выберите фрагмент с текстом рекомендации." : undefined}
-                onChange={event => change({ text: event.currentTarget.value })} />
-              {duplicate && <Alert color="orange">Этот текст уже есть в пункте {duplicate.id} на странице {duplicate.page}. Проверьте границы перед переносом.</Alert>}
-              <Textarea label="Комментарий нового пункта" value={point.comment} autosize minRows={2} maxRows={8}
-                onChange={event => change({ comment: event.currentTarget.value })} />
-              {mismatch && <Alert color="orange">Сохраните весь текст фрагмента в этих двух полях в исходном порядке. Исправить формулировку можно после разделения.</Alert>}
-              <TextInput label="Заголовок раздела" value={point.section} error={!point.section.trim() ? "Укажите раздел." : undefined}
-                onChange={event => change({ section: event.currentTarget.value })} />
-              <SimpleGrid cols={2} spacing="xs">
-                <TextInput label="Номер раздела" value={point.section_no} error={!point.section_no.trim() ? "Укажите номер." : undefined}
-                  onChange={event => change({ section_no: event.currentTarget.value })} />
-                <NumberInput label="Страница PDF" value={point.page || ""} min={1} max={doc.pages} clampBehavior="none"
-                  error={invalidPage ? "От 1 до " + doc.pages : undefined} allowDecimal={false} allowNegative={false}
-                  onChange={value => change({ page: typeof value === "number" ? value : 0 })} />
-              </SimpleGrid>
-              <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                <Select label="УУР" data={["A", "B", "C"]} value={point.uur || null} allowDeselect={false}
-                  placeholder="Выберите" onChange={value => value && change({ uur: value })} />
-                <Select label="УДД" data={evidenceOptions} value={point.udd ? String(point.udd) : null}
-                  allowDeselect={false} placeholder="Выберите" onChange={value => value && change({ udd: evidenceValue(value) })} />
-              </SimpleGrid>
-              <Text size="xs" c="dimmed">{parsed.levels ? "Строка в исходном тексте · " + parsed.levels : "Сверьте оба уровня с подлинником."}</Text>
-              {parsed.levels && !parsed.udd && !point.udd && <Text size="sm" c="orange">
-                В выделенном фрагменте нет значения УДД. Проверьте подлинник и выберите значение вручную.
-              </Text>}
-              {point.udd === "not_stated" && <Alert color="orange">
-                Сверьте страницу PDF. Выбирайте эту отметку только при отсутствии УДД в оригинале.
-              </Alert>}
-              {parsed.unusualGrade && <Alert color="orange" title="Нестандартная подпись УДД">
-                В тексте указан «уровень достоверности рекомендации». Проверьте значение УДД по подлиннику.
-              </Alert>}
-            </Stack>
-          </div>
-          <Checkbox checked={confirmed} disabled={!ready} onChange={event => setConfirmed(event.currentTarget.checked)}
-            label="Сверены границы, текст обоих пунктов, раздел, страница и уровни. Я подтверждаю разделение." />
-          <Group justify="space-between" className={styles.footer}>
-            <Group gap="xs">
-              <Button variant="default" onClick={() => { if (discard()) setPoint(undefined); }}>К границам</Button>
-              <Button variant="subtle" onClick={() => { if (discard()) cancel(); }}>Отмена</Button>
-            </Group>
-            <Button disabled={!ready || !confirmed} onClick={() => apply(remaining, point, after)}>Разделить в черновике</Button>
-          </Group>
-        </>
-      )}
+      <Group justify="space-between" gap="xs">
+        <Title order={3} size="h4" tabIndex={-1} ref={heading} className={styles.splitHeading}>
+          {point ? "2 из 2 · Проверьте новый пункт" : "1 из 2 · Комментарий к пункту " + item.id}
+        </Title>
+        <Button size="sm" variant="light" onClick={toggleOriginal}>
+          {showPdf ? (point ? "К полям пункта" : "К выделению") : "Оригинал PDF · с. " + page}
+        </Button>
+      </Group>
+      <PointNumber id={newId} />
+      {pdfPage !== undefined && <div hidden={!showPdf}>
+        <GuidelineOriginal editor={editor} page={pdfPage} item={point ?? item}
+          source={point ? { endPage: context.endPage } : context} />
+      </div>}
+      <div hidden={showPdf}>
+        <Stack gap="sm">
+          {!point ? (
+            <>
+              <Textarea label="Комментарий из оригинала" description="Выделите одну рекомендацию вместе с уровнями и комментарием или введите номера первого и последнего символов."
+                ref={input} value={source} readOnly autosize minRows={5} maxRows={12} classNames={{ input: styles.pointText }}
+                onSelect={event => {
+                  const { selectionStart, selectionEnd } = event.currentTarget;
+                  if (selectionEnd > selectionStart) {
+                    setStart(selectionStart + 1);
+                    setEnd(selectionEnd);
+                  }
+                }} />
+              <Group gap="sm" align="end">
+                <NumberInput label="Начало" value={start} onChange={setStart} min={1} max={source.length}
+                  w={120} clampBehavior="none" allowDecimal={false} allowNegative={false} />
+                <NumberInput label="Конец включительно" value={end} onChange={setEnd} min={1} max={source.length}
+                  w={152} clampBehavior="none" allowDecimal={false} allowNegative={false} />
+                <Button variant="light" onClick={() => setEnd(source.length)}>До конца текста</Button>
+                <Text size="sm" c="dimmed" aria-live="polite">Выбрано {selection.length} из {source.length}</Text>
+              </Group>
+              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">{left}{right}</SimpleGrid>
+              {parsed.multiple ? <Alert color="orange">Выбрано несколько пар УУР и УДД. Отделяйте по одной рекомендации.</Alert>
+                : end !== "" && !selection.trim() && <Text c="red" size="sm">Укажите границы непустого фрагмента в пределах комментария.</Text>}
+              <Group justify="space-between">
+                <Button variant="default" onClick={cancel}>Отмена</Button>
+                <Button disabled={!selection.trim() || parsed.multiple || !newId}
+                  onClick={begin}>Проверить новый пункт</Button>
+              </Group>
+            </>
+          ) : (
+            <>
+              <div className={styles.splitLayout}>
+                <Stack gap="sm" className={styles.wrap}>
+                  {right}{left}
+                  {positions.length > 1 && <details className={styles.reference}>
+                    <summary>Пункты после {item.id}</summary>
+                    {positions.slice(1).map(row => <Text key={row.id} size="sm" mt="xs">
+                      <strong>{row.id} · с. {row.page}</strong> {row.text}
+                    </Text>)}
+                  </details>}
+                </Stack>
+                <Stack gap="sm" className={styles.wrap}>
+                  {positions.length > 1
+                    ? <InsertionPosition items={positions} value={after}
+                        change={id => { setAfter(id); setConfirmed(false); setEdited(true); }} />
+                    : <Text size="sm">Вставить после {item.id} · с. {item.page}</Text>}
+                  {after && <Text size="sm" c="dimmed">
+                    {after} → <strong>{point.id}</strong> → {next?.id ?? "конец документа"}
+                  </Text>}
+                  {!suggested && <Text size="sm" c="orange">По исходному комментарию порядок неясен. Сверьте с PDF и выберите место вставки.</Text>}
+                  {suggested && after !== suggested && <Alert color="orange">По исходному комментарию пункт следует за {suggested}. Проверьте выбранное место по PDF.</Alert>}
+                  {pageConflict && <Alert color="orange">Страница не согласуется с соседними пунктами. Проверьте страницу и место вставки.</Alert>}
+                  <Textarea label="Текст нового пункта" value={point.text} autosize minRows={3} maxRows={10}
+                    error={!text ? "Выберите фрагмент с текстом рекомендации." : undefined}
+                    onChange={event => change({ text: event.currentTarget.value })} />
+                  {duplicate && <Alert color="orange">Этот текст уже есть в пункте {duplicate.id} на странице {duplicate.page}. Проверьте границы перед переносом.</Alert>}
+                  <Textarea label="Комментарий нового пункта" value={point.comment} autosize minRows={2} maxRows={8}
+                    onChange={event => change({ comment: event.currentTarget.value })} />
+                  {mismatch && <Alert color="orange">Сохраните весь текст фрагмента в этих двух полях в исходном порядке. Исправить формулировку можно после разделения.</Alert>}
+                  <TextInput label="Заголовок раздела" value={point.section} error={!point.section.trim() ? "Укажите раздел." : undefined}
+                    onChange={event => change({ section: event.currentTarget.value })} />
+                  <SimpleGrid cols={2} spacing="xs">
+                    <TextInput label="Номер раздела" value={point.section_no} error={!point.section_no.trim() ? "Укажите номер." : undefined}
+                      onChange={event => change({ section_no: event.currentTarget.value })} />
+                    <NumberInput label="Страница PDF" value={point.page || ""} min={1} max={doc.pages} clampBehavior="none"
+                      error={invalidPage ? "От 1 до " + doc.pages : undefined} allowDecimal={false} allowNegative={false}
+                      onChange={value => change({ page: typeof value === "number" ? value : 0 })} />
+                  </SimpleGrid>
+                  <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
+                    <Select label="УУР" data={["A", "B", "C"]} value={point.uur || null} allowDeselect={false}
+                      placeholder="Выберите" onChange={value => value && change({ uur: value })} />
+                    <Select label="УДД" data={evidenceOptions} value={point.udd ? String(point.udd) : null}
+                      allowDeselect={false} placeholder="Выберите" onChange={value => value && change({ udd: evidenceValue(value) })} />
+                  </SimpleGrid>
+                  <Text size="xs" c="dimmed">{parsed.levels ? "Строка в исходном тексте · " + parsed.levels : "Сверьте оба уровня с подлинником."}</Text>
+                  {parsed.levels && !parsed.udd && !point.udd && <Text size="sm" c="orange">
+                    В выделенном фрагменте нет значения УДД. Проверьте подлинник и выберите значение вручную.
+                  </Text>}
+                  {point.udd === "not_stated" && <Alert color="orange">
+                    Сверьте страницу PDF. Выбирайте эту отметку только при отсутствии УДД в оригинале.
+                  </Alert>}
+                </Stack>
+              </div>
+              <Checkbox checked={confirmed} disabled={!ready} onChange={event => setConfirmed(event.currentTarget.checked)}
+                label="Сверены границы, место вставки, текст обоих пунктов, раздел, страница и уровни. Я подтверждаю разделение." />
+              <Group justify="space-between" className={styles.footer}>
+                <Group gap="xs">
+                  <Button variant="default" onClick={() => { if (discard()) setPoint(undefined); }}>К границам</Button>
+                  <Button variant="subtle" onClick={() => { if (discard()) cancel(); }}>Отмена</Button>
+                </Group>
+                <Button disabled={!ready || !confirmed} onClick={() => after && apply(remaining, point, after)}>Разделить в черновике</Button>
+              </Group>
+            </>
+          )}
+        </Stack>
+      </div>
     </Stack>
   );
 }

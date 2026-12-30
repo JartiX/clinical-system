@@ -5,6 +5,8 @@ import { IconChevronDown, IconExternalLink } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
 import { plural } from "../../lib/format";
+import { splitSectionContext, type SectionBoundary } from "./board";
+import { sourcePages, type PointSource } from "./guidelinePdfContext";
 import {
   changedItemFields, type documentDifferences, documentFieldKeys, documentFields, evidenceLabel, evidenceOptions, evidenceValue, itemFields, joinedHeading,
   type GuidelineDocument, type GuidelineItem,
@@ -18,21 +20,24 @@ type ItemFieldsProps = {
   errors?: Partial<Record<keyof GuidelineItem, string>>;
   disabled: boolean;
   splitComment?: (range: [number, number]) => void;
+  source?: PointSource;
   children?: ReactNode;
 };
 
 // Дополнительные поля не занимают место, пока эксперт правит только текст пункта.
-function DetailSection({ label, preview, children, invalid = false }: {
+function DetailSection({ label, preview, children, invalid = false, openOnRequest = false }: {
   label: string;
   preview?: string;
   children: ReactNode;
   invalid?: boolean;
+  openOnRequest?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const open = invalid || expanded;
   // После исправления ошибки оставляем поля открытыми, чтобы не потерять фокус при вводе.
   useEffect(() => { if (invalid) setExpanded(true); }, [invalid]);
+  useEffect(() => { if (openOnRequest) setExpanded(true); }, [openOnRequest]);
   return (
     <div className={styles.detail}>
       <UnstyledButton type="button" className={styles.detailToggle} aria-expanded={open}
@@ -48,8 +53,17 @@ function DetailSection({ label, preview, children, invalid = false }: {
   );
 }
 
-export function ItemFields({ item, document, change, errors, disabled, splitComment, children }: ItemFieldsProps) {
+function contextLabel(boundary: SectionBoundary) {
+  const label = boundary.kind === "context" ? "Контекст раздела" : "Следующий раздел " + boundary.section_no;
+  return boundary.page ? label + " · с. " + boundary.page : label;
+}
+
+export function ItemFields({ item, document, change, errors, disabled, splitComment, children, source }: ItemFieldsProps) {
   const comment = useRef<HTMLTextAreaElement>(null);
+  const [whole, setWhole] = useState(false);
+  const parts = splitSectionContext(item.comment, source?.boundary);
+  const [hasComment] = useState(!!parts.comment);
+  const separate = parts.context && parts.boundary && !whole;
   const index = document.items.indexOf(item);
   const joined = joinedHeading(item.section);
   const uurOptions = ["A", "B", "C", ...(/[АВС]/.test(item.uur) ? [item.uur] : [])];
@@ -64,7 +78,7 @@ export function ItemFields({ item, document, change, errors, disabled, splitComm
       <Textarea label="Текст пункта" value={item.text} disabled={disabled} autosize minRows={5} maxRows={16}
         classNames={{ input: styles.pointText }} error={errors?.text}
         onChange={(event) => change({ text: event.currentTarget.value })} />
-      {splitComment && item.comment.trim() && (
+      {splitComment && (separate ? parts.comment : item.comment).trim() && (
         <Group gap="xs">
           <Button size="xs" variant="light" disabled={disabled} onClick={() => {
             const field = comment.current;
@@ -74,12 +88,23 @@ export function ItemFields({ item, document, change, errors, disabled, splitComm
         </Group>
       )}
       <div className={styles.details}>
-        <DetailSection label={item.comment ? "Комментарий к пункту" : "Добавить комментарий"}
+        {(!separate || hasComment) && <DetailSection openOnRequest={whole}
+          label={whole ? "Весь фрагмент из оригинала" : item.comment ? "Комментарий к пункту" : "Добавить комментарий"}
           preview={item.comment ? "Открыть текст" : "Если он есть в оригинале"}>
-          <Textarea ref={comment} label="Комментарий из оригинала" value={item.comment} disabled={disabled}
-            autosize minRows={2} maxRows={12} onChange={(event) => change({ comment: event.currentTarget.value })} />
-        </DetailSection>
-        <DetailSection label="Раздел и страница" preview={heading + " · с. " + item.page}
+          <Textarea ref={comment} label={whole ? "Комментарий и контекст" : "Комментарий из оригинала"}
+            value={separate ? parts.comment : item.comment} disabled={disabled} autosize minRows={2} maxRows={12}
+            onChange={(event) => change({
+              comment: event.currentTarget.value + (separate ? item.comment.slice(parts.comment.length) : ""),
+            })} />
+        </DetailSection>}
+        {separate && parts.boundary && <DetailSection label={contextLabel(parts.boundary)} preview="Не входит в комментарий">
+          <Text size="sm" className={styles.preserved}>{parts.context}</Text>
+          <Text size="xs" c="dimmed">При правке комментария этот текст останется без изменений.</Text>
+          <Button size="xs" variant="default" disabled={disabled} className={styles.start} onClick={() => setWhole(true)}>
+            Править весь фрагмент
+          </Button>
+        </DetailSection>}
+        <DetailSection label="Раздел и страница" preview={heading + " · с. " + sourcePages(item.page, source?.endPage)}
           invalid={Boolean(errors?.section_no || errors?.section || errors?.page)}>
           <Textarea label="Заголовок раздела" value={item.section} disabled={disabled} autosize minRows={1} maxRows={8}
             error={errors?.section} onChange={(event) => change({ section: event.currentTarget.value })} />
@@ -231,12 +256,13 @@ export function DocumentDifferences({ doc, original, restore }: { doc: Guideline
   ));
 }
 
-export function ItemReading({ item, label }: { item: GuidelineItem; label?: string }) {
+export function ItemReading({ item, label, source }: { item: GuidelineItem; label?: string; source?: PointSource }) {
+  const parts = splitSectionContext(item.comment, source?.boundary);
   return (
     <Stack gap="xs" className={styles.wrap}>
       {label && <Text size="sm" c="dimmed" fw={600}>{label}</Text>}
       <Group gap="xs">
-        <Text size="sm" c="dimmed">{item.id} · с. {item.page}</Text>
+        <Text size="sm" c="dimmed">{item.id} · с. {sourcePages(item.page, source?.endPage)}</Text>
         <Badge variant="light" tt="none">УУР {item.uur}</Badge>
         <Badge color={item.udd === "not_stated" ? "orange" : "teal"} variant="light" tt="none">{evidenceLabel(item.udd)}</Badge>
       </Group>
@@ -247,12 +273,16 @@ export function ItemReading({ item, label }: { item: GuidelineItem; label?: stri
         </Text>
       )}
       <Text className={styles.reading} lh={1.7}>{item.text}</Text>
-      {item.comment && (
+      {parts.comment && (
         <>
           <Text size="sm" fw={650}>Комментарий к рекомендации</Text>
-          <Text size="sm" className={styles.preserved}>{item.comment}</Text>
+          <Text size="sm" className={styles.preserved}>{parts.comment}</Text>
         </>
       )}
+      {parts.context && parts.boundary && <details className={styles.reference}>
+        <summary>{contextLabel(parts.boundary)}</summary>
+        <Text size="sm" className={styles.preserved} mt="xs">{parts.context}</Text>
+      </details>}
       {item.continues && <Text size="sm" c="dimmed">Продолжение пункта {item.continues}</Text>}
     </Stack>
   );
@@ -309,18 +339,19 @@ export function FileName({ value }: { value: File | File[] | null }) {
   return <span className={styles.preserved}>{Array.isArray(value) ? value.map((file) => file.name).join(", ") : value?.name}</span>;
 }
 
-export function OriginalPdf({ file, setFile, checked, doc, item }: {
+export function OriginalPdf({ file, setFile, checked, doc, item, source }: {
   file: File | null;
   setFile: (value: File | null) => void;
   checked: ReturnType<typeof useOriginalPdf>;
   doc: GuidelineDocument;
   item: GuidelineItem;
+  source?: PointSource;
 }) {
   return (
     <Stack gap="sm">
       <Paper withBorder p="sm">
         <Stack gap="xs">
-          <FileInput label={"Оригинал в PDF · с. " + item.page + " из " + doc.pages}
+          <FileInput label={"Оригинал в PDF · с. " + sourcePages(item.page, source?.endPage) + " из " + doc.pages}
             description="Можно выбрать PDF для сверки. Файл откроется только на вашем устройстве." accept="application/pdf,.pdf"
             classNames={{ input: styles.fileInput }} valueComponent={FileName} placeholder="Выберите PDF-файл"
             clearable clearButtonProps={{ "aria-label": "Убрать выбранный PDF" }}
@@ -333,7 +364,7 @@ export function OriginalPdf({ file, setFile, checked, doc, item }: {
           ) : null}
         </Stack>
       </Paper>
-      <ItemReading item={item} label="Текст для сверки" />
+      <ItemReading item={item} label="Текст для сверки" source={source} />
     </Stack>
   );
 }
