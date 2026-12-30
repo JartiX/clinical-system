@@ -18,6 +18,23 @@ PRIVACY_MESSAGE = "Запрос не отправлен. Проверьте об
 _CLINICAL_WORD = re.compile(r"\b(?:АЛТ|АСТ|Калий)\b")
 _REPLICA = re.compile(r"\b(?i:пациент(?:ка)?):[ \t]+[ЯСВУКИАО](?=[ \t]+[а-яё])")
 _UUID = re.compile(r"(?i)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+_HEADER = re.compile(rf"{PRIVATE_HEADER.pattern}|\b(?:тел\b\.?|полиса\b)", re.IGNORECASE)
+_NUMBER_CONTINUATION = re.compile(
+    r"\s*(?!\d{4}-\d{2}-\d{2}\b|\d{2}\.\d{2}\.\d{4}\b|\d+\s*(?:мг|мкг|мл)\b)[+(\d]",
+    re.IGNORECASE,
+)
+
+
+def _normalized(text: str) -> str:
+    return unicodedata.normalize("NFC", text).replace("\xa0", " ").replace("\u202f", " ")
+
+
+def _private_headers(text: str):
+    """Короткий номер или место работы могут распознаваться только по заголовку."""
+    for header in _HEADER.finditer(text):
+        tail = text[header.end() : header.end() + 24].lstrip()
+        if tail.startswith((":", "=")) or sum(c.isdecimal() for c in tail) >= 5:
+            yield header
 
 
 def _places(text: str):
@@ -31,21 +48,18 @@ def _places(text: str):
 
 
 def _unsafe(text: str, terms: list[str]) -> bool:
-    text = unicodedata.normalize("NFC", text).replace("\xa0", " ").replace("\u202f", " ")
+    text = _normalized(text)
     risks = scan(text, terms)
+    if "control" in risks or "secret" in risks:
+        # Эти риски блокируют документ целиком, даже на уже скрываемой строке.
+        raise ValueError()
     if risks == ["person"]:
         clarified = _REPLICA.sub(" ", _CLINICAL_WORD.sub(" ", text))
         if clarified != text:
             risks = scan(clarified, terms)
     if risks or _UUID.search(text) or next(_places(text), None):
         return True
-    # Короткий местный номер может не подходить под формат полного телефона.
-    folded = text.casefold().replace("тел.", "телефон ").replace("полиса", "полис")
-    for header in PRIVATE_HEADER.finditer(folded):
-        tail = folded[header.end() : header.end() + 24].lstrip()
-        if tail.startswith((":", "=")) or sum(c.isdecimal() for c in tail) >= 5:
-            return True
-    return False
+    return next(_private_headers(text), None) is not None
 
 
 def require_safe_text(
@@ -70,6 +84,14 @@ def screened_synthetic_text(text: str, patient_code: str, aliases: Sequence[str]
         if not _unsafe(text, terms):
             return text, []
         hits = [*_personal(text, terms), *_places(text)]
+        hits.extend((*match.span(), "identifier") for match in _UUID.finditer(text))
+        for header in _private_headers(text):
+            # Если значение перенесено, его границы по одной строке неизвестны.
+            end = text.find("\n", header.end())
+            value = text[header.end() : end if end >= 0 else None].strip().lstrip(":=№").strip()
+            if not value or (end >= 0 and _NUMBER_CONTINUATION.match(text, end)):
+                raise ValueError()
+            hits.append((*header.span(), "identifier"))
         allowed = {
             "person", "dictionary", "patronymic", "latin_name", "record", "address",
             "birth", "phone", "contact", "identifier", "facility", "place",
@@ -77,10 +99,20 @@ def screened_synthetic_text(text: str, patient_code: str, aliases: Sequence[str]
         if not hits or any(kind not in allowed for _, _, kind in hits):
             raise ValueError()
         ranges = []
-        for start, end, _ in sorted(hits):
+        safe_lines = set()
+        for start, end, kind in sorted(hits):
             left = text.rfind("\n", 0, start) + 1
             right = text.find("\n", end)
             right = len(text) if right == -1 else right
+            if ranges and right <= ranges[-1][1]:
+                continue
+            # Разрешённые реплики и анализы остаются видимы и рядом с личными данными.
+            if kind == "person":
+                if left in safe_lines:
+                    continue
+                if not _unsafe(text[left:right], terms):
+                    safe_lines.add(left)
+                    continue
             if ranges and left <= ranges[-1][1]:
                 ranges[-1] = ranges[-1][0], max(ranges[-1][1], right)
             else:
@@ -92,8 +124,9 @@ def screened_synthetic_text(text: str, patient_code: str, aliases: Sequence[str]
         if not any(c.isalpha() for c in masked) or _unsafe(masked, terms):
             raise ValueError()
         return masked, ranges
-    except Exception:  # noqa: BLE001 — при сомнении передача запрещена
-        raise GatewayError("privacy") from None
+    except Exception:  # noqa: BLE001, S110 — не сохраняем ни текст ошибки, ни контекст исключения
+        pass
+    raise GatewayError("privacy")
 
 
 def sources_match(db, patient, document_ids) -> bool:
