@@ -443,6 +443,19 @@ def _negated(clause: str, hits: list[Match], index: int) -> bool:
     return _negation(clause, hits, index)[0]
 
 
+def _continued_unit(clause: str, following: str) -> int:
+    """Единица из следующей строки относится к незавершённому численному результату."""
+    if not clause or not clause[-1].isdigit() or not following.strip():
+        return 0
+    hits = _matches(clause)
+    if not hits or not hits[-1].term.unit_pattern or hits[-1].term.calculation != "lab":
+        return 0
+    match = hits[-1].term.unit_pattern.match(following)
+    if not match or not re.match(r"[ \t]*(?:[.,;|)]|$)", following[match.end():].rstrip("\r\n")):
+        return 0
+    return match.end()
+
+
 def _continued_denial(clause: str, following: str) -> int:
     """Вернуть конец перенесённого сказуемого, не захватывая следующую реплику."""
     if not clause or clause.endswith((".", "!", "?", ":", ";")):
@@ -1181,6 +1194,21 @@ def _mark_subject(facts: list[dict], header: tuple[int, int] | None):
                 quotes.insert(0, span)
 
 
+def _adjacent_code_title(text: str, prior: dict, first: dict) -> bool:
+    """Расшифровка сразу за более точным кодом, без смены контекста."""
+    code = prior.get("code") or ""
+    category = first.get("code") or ""
+    return (
+        prior["fact_type"] == first["fact_type"] == "diagnosis"
+        and "." in category and code != category and code.startswith(category)
+        and prior["label"] == code and prior["end"] <= first["start"]
+        and not text[prior["end"]:first["start"]].strip(". \t")
+        and text[prior["start"]:prior["end"]].rstrip().endswith(code)
+        and not prior.get("review_reason") and not first.get("review_reason")
+        and all(prior.get(k) == first.get(k) for k in ("author", "date", "negated", "uncertain", "precision"))
+    )
+
+
 def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
     """Найти кандидатов с точными позициями цитат внутри переданного фрагмента."""
     if doc_type in {"informant_interview", "informant_record"}:
@@ -1298,11 +1326,11 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                 delimiter is None and line_index + 1 < len(lines)
                 and source_line.endswith(("\r", "\n"))
                 and line_index + 1 not in scopes
-                and (extra := _continued_denial(clause, lines[line_index + 1]))
+                and (extra := _continued_denial(clause, lines[line_index + 1])
+                     or _continued_unit(clause, lines[line_index + 1]))
             ):
                 clause = _fold(text[start : offset + extra])
-                # Уже учтённое сказуемое не должно повторно отрицать следующее
-                # утверждение. Сохраняем исходные координаты остатка строки.
+                # Сохраняем исходные координаты остатка строки после переноса.
                 following = lines[line_index + 1]
                 if following[extra:].startswith(","):
                     extra += 1
@@ -1330,6 +1358,9 @@ def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
                     _mark_subject(previous, prior_person)
                 elif subject == "unclear" or (scope and scope.review):
                     _mark_subject(previous, scope.review if scope else None)
+                if facts and previous and _adjacent_code_title(text, facts[-1], previous[0]):
+                    # Оставляем точный код и обе части цитаты для проверки врачом.
+                    facts[-1].update(end=previous.pop(0)["end"], review_reason="meaning", quality_issue="meaning")
                 facts.extend(previous)
             if clause:
                 prior_person = (start, start + len(clause)) if third_party_reference(clause) else None

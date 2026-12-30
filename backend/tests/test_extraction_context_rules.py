@@ -102,6 +102,22 @@ def test_lab_grade_is_not_a_number():
     assert lab["amount"] == 2
 
 
+def test_continued_unit_keeps_original_offsets_and_does_not_consume_a_new_reading():
+    source = "СОЭ 5\r\nмм/ч. Гемоглобин 135\nг/л."
+    first, second = _facts(source)
+    assert first["unit"] == "мм/ч" and second["unit"] == "г/л"
+    assert source[first["start"]:first["end"]] == "СОЭ 5\r\nмм/ч"
+    assert source[second["start"]:second["end"]] == "Гемоглобин 135\nг/л"
+    first, second = _facts("СОЭ 5\nГемоглобин 133 г/л")
+    assert not first["unit"] and second["amount"] == 133
+
+
+def test_subcode_next_to_its_title_does_not_invent_a_second_diagnosis():
+    (item,) = _facts("Диагноз: F32.11. Депрессивный эпизод средней степени.")
+    assert item["code"] == "F32.11" and item["review_reason"] == "meaning"
+    assert len(_facts("Диагноз: F32.11. Паническое расстройство.")) == 2
+
+
 def test_column_unit_fraction_and_age_groups_are_not_interchangeable():
     rows = _facts(
         "Тромбоциты | 25 | %\nПоказатель тромбоцитов | 12 | fL\n"

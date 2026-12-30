@@ -394,6 +394,14 @@ def _collect(doc, candidates, values, evidence_map, report):
         value["known_at"] = doc.doc_date.isoformat() if doc.doc_date else None
         key = repeat_key or fact_key(value, doc.logical_key)
         existing = values.setdefault(key, value)
+        if (
+            existing is not value and value["fact_type"] == "symptom" and doc.doc_type == "interview_transcript"
+            and any(old.fragment_id == new.fragment_id and term_key(old.quote) != term_key(new.quote)
+                    for old in evidence_map[key].values() for new in sources)
+        ):
+            existing.setdefault("review_reason", "meaning")
+            existing.setdefault("quality_issue", "incomplete")
+            existing.setdefault("subject", "patient")
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
         for key_name in ("model_subject", "model_suggestion", "negation_scope", "alias_candidate", "quality_issue"):
