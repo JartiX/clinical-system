@@ -256,6 +256,11 @@ def _matches(clause: str) -> list[Match]:
             selected.append(hit)
     result: list[Match] = []
     for hit in sorted(selected, key=lambda hit: hit.start):
+        if hit.term.code == "consultation" and re.search(r"\bна\s+$", clause[:hit.start]) and any(
+            tag.tag.case == "loct" for tag in analyzer().parse(clause[hit.start:hit.end])
+        ):
+            # «На консультации» — обстоятельство другого факта, не второй визит.
+            continue
         if (
             hit.term.calculation == "weight"
             and _SPECIFIC_GRAVITY.search(clause[: hit.start])
@@ -322,11 +327,12 @@ def _actions(clause: str, meds: list[Match] | None = None) -> list[Action]:
             # не является распоряжением изменить препарат.
             if action == "change" and analyzer().parse(match[0].split()[0])[0].tag.POS == "NOUN":
                 continue
-            if (
-                action == "start" and intent == "context" and (word := re.match(r"\s+([а-я]+)", clause[match.end():]))
-                and analyzer().parse(word[1])[0].tag.POS == "INFN"
-            ):
-                continue
+            if action == "start" and intent == "context":
+                # Наречия не разрывают составное сказуемое «начала часто делать».
+                tail = clause[match.end():].split(",", 1)[0].split()
+                verb = next((w for w in tail if analyzer().parse(w)[0].tag.POS != "ADVB"), None)
+                if verb and analyzer().parse(verb)[0].tag.POS == "INFN":
+                    continue
             if not any(other.start < match.end() and match.start() < other.end for other in found):
                 found.append(Action(action, intent, match.start(), match.end()))
     return sorted(found, key=lambda match: match.start)
@@ -365,16 +371,18 @@ def _negation(clause: str, hits: list[Match], index: int) -> tuple[bool, bool]:
         return True, True
     if hit.term.fact_type == "event" and re.search(r"\bне\s+$", before) and has_predicate(clause[hit.start:hit.end]):
         return True, False
-    if (
-        hit.term.fact_type == "event" and (predicate := re.match(r"не\s+[а-я]+\b", rest))
-        and has_predicate(predicate[0])
-    ):
-        return True, True
     if marker := next(_denial_markers(rules["negation_after"], rest), None):
         if not marker.start():
             return True, False
         if symptom and intervening_adverbial(rest[:marker.start()]):
             return True, False
+    if (
+        hit.term.fact_type == "event" and (predicate := re.match(r"не\s+[а-я]+\b", rest))
+        and has_predicate(predicate[0])
+    ):
+        # Отрицаться может завершение уже начавшегося события. Для незнакомого
+        # сказуемого оставляем вопрос о смысле, а не утверждаем отсутствие.
+        return bool(re.match(r"не\s+(?:проводил|состоял|выполнял|произош)\w*", predicate[0])), True
     if symptom and (report := _NOT_REPORTED.search(rest)):
         if not report.start() or intervening_adverbial(rest[:report.start()]):
             # Отсутствие высказывания не доказывает отсутствия самого переживания.
@@ -474,7 +482,9 @@ def _date_fields(
         ambiguous_context = True
     if hit.term.fact_type == "diagnosis":
         times = [
-            t for t in times if not (t.start >= hit.end and has_predicate(clause[hit.end:t.start]))
+            t for t in times if not (t.start >= hit.end and (
+                has_predicate(clause[hit.end:t.start]) or ":" in clause[hit.end:t.start]
+            ))
             and not (t.end <= hit.start and has_predicate(clause[t.end:hit.start]) and "," in clause[t.end:hit.start])
         ]
     # Две даты интервала относятся к одному утверждению.
@@ -639,27 +649,36 @@ def _medication_fields(
         if re.match(r"■|(?:т|табл?)\.?(?:\s|■)", tail) or re.search(r"\bт(?:абл?)?\.", tail) and _actions(tail, []):
             following_start = hit.end + mark.start()
             break
+    def crosses_entry(marker: Action) -> bool:
+        between = clause[min(hit.end, marker.end):max(hit.start, marker.start)]
+        if not re.search(r",(?!\d)|\bи\b", between):
+            return False
+        # Даже если в справочнике нашёлся единственный препарат, явная доза
+        # перед разделителем принадлежит предыдущей позиции назначения.
+        return len(meds) > 1 or bool(_DOSE_RE.search(between))
+
     nearby = [
         item
         for item in actions
         if previous_end <= item.start
         and item.end <= following_start
-        and not (
-            len(meds) > 1
-            and re.search(r",(?!\d)|\bи\b", clause[min(hit.end, item.end) : max(hit.start, item.start)])
-        )
+        and not crosses_entry(item)
     ]
     action = min(nearby, key=lambda item: _distance(item.start, item.end, hit.start, hit.end), default=None)
     if (
         action is None
         and len(actions) == 1
         and following_start == original_end
+        and not _DOSE_RE.search(clause, actions[0].end, meds[0].start)
         and (actions[0].end <= meds[0].start or actions[0].start >= meds[-1].end)
     ):
         action = actions[0]
     if action is None and index and re.search(r"(?:,|\bи)\s*(?:т(?:абл?)?\.?\s*)?$", clause[previous_end : hit.start]):
         previous_action = next((item for item in reversed(actions) if item.end <= hit.start), None)
-        if previous_action and previous_action.end <= meds[index - 1].start:
+        if (
+            previous_action and previous_action.end <= meds[index - 1].start
+            and not _DOSE_RE.search(clause, previous_action.end, meds[index - 1].start)
+        ):
             action = previous_action
     if action:
         name, intent = action.action, action.intent
@@ -674,7 +693,10 @@ def _medication_fields(
     else:
         name, intent = "mention", "mention"
     if intent == "context":
-        intent = "prescription" if author == "clinician" and not _SELF_ACTION.search(clause) else "actual"
+        historical = name == "stop" and action and any(
+            form.tag.POS == "PRTS" for form in analyzer().parse(clause[action.start:action.end])
+        )
+        intent = "prescription" if author == "clinician" and not historical and not _SELF_ACTION.search(clause) else "actual"
     if negated and name in {"start", "taking"} and intent == "actual":
         name = "not_taking"
     if name == "not_taking":
@@ -905,7 +927,12 @@ def _read_clause(
             fields.update(review_reason="meaning", quality_issue="condition")
         elif term.fact_type == "event":
             # Раздел плана, направление и список процедур не подтверждают проведения.
-            if (
+            if term.code == "consultation" and (
+                re.search(r"\b(?:итог|результат|заключение)\w*\s+$", clause[:hit.start])
+                or not clause[hit.end:].strip(" :") and not clause[:hit.start].strip(" :")
+            ):
+                fields.update(intent="mention", review_reason="meaning", quality_issue="action")
+            elif (
                 context == "prescription"
                 or re.search(r"\b(?:направлен[аоы]?|направление|показания)\s+на\s+$", clause[: hit.start])
                 or any(item.intent == "prescription" for item in actions)
@@ -914,7 +941,7 @@ def _read_clause(
             elif (
                 clause.endswith(":")
                 or not actions and not negated and (
-                    re.search(r"\bна\s+$", clause[:hit.start]) and not has_predicate(clause[:hit.start])
+                    re.search(r"\bна\s+$", clause[:hit.start]) and not has_predicate(clause[:hit.start].rsplit(",", 1)[-1])
                     or author == "clinician" and not times and not has_predicate(clause)
                 )
             ):

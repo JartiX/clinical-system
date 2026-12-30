@@ -167,7 +167,7 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
         prefix = clause[:hit.start].rstrip()
         # У показателя с уточнением нельзя терять само уточнение. Особенно
         # опасно переносить обозначение общего анализа на отдельную фракцию.
-        if term.label.casefold().startswith("общий ") and re.search(r"\b(?:не)?прям\w*\.?$", prefix):
+        if term.label.casefold().startswith("общий ") and re.search(r"\b(?:не)?пр(?:ям\w*)?\.?$", prefix):
             return None
     unit, text = _leading_unit(term, text)
     ref = None
@@ -381,7 +381,10 @@ def study_scopes(lines: list[str]) -> dict[int, StudyScope]:
         heading = _STUDY.search(lead)
         if heading or line.endswith(":"):
             role, _ = speaker(lead)
-            owner = subject_of(lead, reported_author(lead, role or "clinician"), study=True)
+            # Заголовок раздела с адресатом или исполнителем не называет
+            # владельца лабораторного бланка. Владельца уточняем по самому заголовку.
+            title = lead.split(":", 1)[0] if not heading else lead
+            owner = subject_of(title, reported_author(title, role or "clinician"), study=bool(heading))
             if owner == "other" or (_DISCARDED.search(lead) and (line.endswith(":") or lead == line)):
                 blocked, review = True, None
                 heading_span = (start, start + len(lead))

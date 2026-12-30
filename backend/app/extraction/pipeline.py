@@ -261,6 +261,10 @@ def _keep_reviewed_proposals(session, patient, values, evidence_map, previous):
                 and f.fact_type == value["fact_type"] and f.value["author"] == value["author"]
                 and f.value["source_method"] == "rules"
                 and {source_key(src) for src in f.sources} == evidence_map[key].keys()
+                and all(
+                    f.value.get(k) is None or value.get(k) is None or f.value[k] == value[k]
+                    for k in ("date", "dose", "amount", "unit", "measurement_position", "term_position")
+                )
             )
         ]
         if len(candidates) == 1 and set(evidence_map[key]) <= {source_key(s) for s in candidates[0].sources}:

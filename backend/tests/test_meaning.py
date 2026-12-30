@@ -29,6 +29,9 @@ def test_proposal_requires_exact_evidence_and_never_approves():
     drug = candidate("medication", "препарат", intent="mention", action="mention")
     annotate(drug, Observation(i=0, issue="action", action="prescribed"), "Назначен препарат.")
     assert drug["model_suggestion"] == {"action": "prescribed"} and drug["intent"] == "mention"
+    unrelated = candidate("medication", "препарат", intent="actual", action="taking")
+    annotate(unrelated, Observation(i=0, issue="meaning", action="not_taking", negated=True), "Раньше пил препарат.")
+    assert "model_suggestion" not in unrelated and not unrelated["negated"]
 
 
 @pytest.mark.parametrize("reply", [

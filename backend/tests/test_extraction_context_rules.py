@@ -60,6 +60,33 @@ def test_consultation_intent_from_context():
     assert actual.get("intent") not in {"prescription", "mention"}
 
 
+@pytest.mark.parametrize("specialty", ["невролога", "гастроэнтеролога", "врача по профилю"])
+def test_referral_regardless_of_specialty(specialty):
+    (plan,) = _facts(f"Рекомендована консультация {specialty}.")
+    assert plan["intent"] == "prescription" and plan["quality_issue"] == "action"
+    (summary,) = _facts("Итог консультации: рекомендовано наблюдение.")
+    assert summary["intent"] == "mention"
+
+
+def test_negation_can_refer_to_an_event_ending_or_to_its_occurrence():
+    (ongoing,) = _facts("Обострение не проходило.")
+    assert not ongoing["negated"] and ongoing["quality_issue"] == "denial"
+    assert _facts("Обследование не проводилось. Госпитализация не состоялась.")[-1]["negated"]
+    assert _facts("Сертралин отменён из-за плохой переносимости.")[0]["intent"] == "actual"
+    assert _facts("Отменить сертралин.")[0]["intent"] == "prescription"
+    (drug,) = _facts("Начала часто читать, после приема сертралина почувствовала улучшение.")
+    assert drug["action"] != "start"
+    (disease,) = _facts("Бронхиальная астма. Анамнез: осмотр в 2007 г.")
+    assert disease["precision"] == "unknown"
+    (episode,) = _facts("Бронхиальная астма лёгкой степени, анамнез жизни: 2011 г.")
+    assert episode["precision"] == "unknown"
+    (medication,) = _facts("Отменить т. синтетолин 25 мг, титровать т. тестолин 10 мг, т. Метформин 25 мг.")
+    assert medication["action"] != "stop"
+    (known,) = _facts("Отменить т. Метформин 25 мг.")
+    assert known["action"] == "stop"
+    assert not _facts("непр билирубин 3,2")
+
+
 def test_lab_grade_is_not_a_number():
     assert not _facts("Билирубин: 2+")
     (lab,) = _facts("Общий билирубин 2 мкмоль/л")

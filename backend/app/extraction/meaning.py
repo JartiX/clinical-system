@@ -49,17 +49,18 @@ def annotate(item, note, quote):
     if kind == "diagnosis" or item.get("subject", "patient") != "patient" or item.get("derived"):
         return
     changes = {}
-    if kind == "event" and note.intent and note.intent != item.get("intent"):
+    if kind == "event" and note.issue == "action" and note.intent and note.intent != item.get("intent"):
         changes["intent"] = note.intent
-    if kind == "medication" and note.action and note.action != item.get("action"):
+    if kind == "medication" and note.issue in {"action", "denial"} and note.action and note.action != item.get("action"):
         changes["action"] = note.action
-    if note.negated is not None and note.negated != item.get("negated", False) and (
+    if note.issue == "denial" and note.negated is not None and note.negated != item.get("negated", False) and (
         kind in {"event", "symptom"} or kind == "medication" and note.action in {"taking", "not_taking"}
     ):
         changes["negated"] = note.negated
     literal = note.literal
     if (
-        kind in {"event", "symptom"} and not item.get("code") and literal and literal != item["label"]
+        kind in {"event", "symptom"} and note.issue in {"meaning", "incomplete"}
+        and not item.get("code") and literal and literal != item["label"]
         and literal.strip() == literal and quote.count(literal) == 1
         and not re.search(r"[■\d\n@]", literal) and len(literal.split()) >= 2
         and re.search(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", quote)
@@ -90,7 +91,11 @@ def review_window(gateway, doc, window, text, found, local):
         record = {k: item[k] for k in (
             "fact_type", "label", "intent", "action", "negated", "author", "subject", "uncertain", "dose", "unit", "amount",
         ) if k in item}
-        if not item.get("code") and record.get("label", "") not in quote:
+        # Допустимо нормализованное название с дословной опорой в этом же окне.
+        if (
+            not item.get("code") and record.get("label", "") not in quote
+            and (not item.get("term_literal") or item["term_literal"] not in quote)
+        ):
             continue
         try:
             require_safe_text(
