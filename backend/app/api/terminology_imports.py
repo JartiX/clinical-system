@@ -28,6 +28,7 @@ from ..terminology.service import (
     expert,
     load_versions,
     moderate,
+    publish_own,
 )
 
 router = APIRouter(tags=["Обмен клиническим словарём"])
@@ -148,11 +149,14 @@ def _load(db, batch_id, revision=None):
     return batch, entries, rows
 
 
-def _plan(db, file, edits, token=None):
+def _plan(db, file, edits, token=None, *, publish=False):
     parsed, fingerprint = parse(file.file.read(LIMIT + 1), edits)
     rows = _rows(db, write=token is not None)
     # Повтор после обрыва ответа возвращает прежнюю партию независимо от дальнейших решений.
-    receipt = digest([token, fingerprint, db.info["account"].id])
+    receipt_parts = [token, fingerprint, db.info["account"].id]
+    if publish:
+        receipt_parts.append("publish")
+    receipt = digest(receipt_parts)
     if token is not None:
         prior = db.scalar(select(TerminologyImport).where(TerminologyImport.token == receipt))
         if prior:
@@ -195,6 +199,8 @@ def _plan(db, file, edits, token=None):
     for aliases in (False, True):
         db.add_all(e for e in entries if bool(e.alias) == aliases)
         db.flush()
+    if publish:
+        publish_own(db, rows, entries, batch.id)
     return _summary(batch, entries)
 
 
@@ -212,6 +218,18 @@ def submit(
     edits: Annotated[str, Form()] = "{}",
 ):
     return _plan(db, file, edits, token)
+
+
+@router.post(IMPORTS + "/publish", status_code=201)
+def publish_import(
+    db: Database,
+    file: UploadFile,
+    token: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+    confirmed: Annotated[Literal["true"], Form()],
+    edits: Annotated[str, Form()] = "{}",
+):
+    expert(db)
+    return _plan(db, file, edits, token, publish=True)
 
 
 @router.get(IMPORTS)

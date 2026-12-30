@@ -282,6 +282,23 @@ def expert(db: Database):
         raise HTTPException(403, "Решение по словарю доступно только психиатру-эксперту")
 
 
+def publish_own(db: Database, rows, entries, object_id):
+    """Опубликовать новые записи эксперта в транзакции создания, сохранив общий аудит и откат."""
+    from ..terminology_snapshots import save_snapshot
+
+    expert(db)
+    if not entries or any(e.created_by != db.info["actor"] or e.status != "pending" for e in entries):
+        raise HTTPException(409, "Проверьте состав публикации")
+    codes = {e.id: e.code for e in entries if e.fact_type == "diagnosis" and not e.alias}
+    if not all(codes.values()):
+        raise HTTPException(422, "Перед публикацией укажите код МКБ-10 для каждого нового диагноза")
+    save_snapshot(db, rows, "baseline", None)
+    complete = [*rows, *entries]
+    moderate(db, complete, entries, "approved", codes)
+    db.flush()
+    save_snapshot(db, complete, "approve", object_id)
+
+
 def find_entry(rows, entry_id):
     entry = next((row for row in rows if row.id == entry_id), None)
     if entry is None:

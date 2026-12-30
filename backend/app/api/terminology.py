@@ -26,6 +26,7 @@ from ..terminology.service import (
     find_entry,
     load_versions,
     moderate,
+    publish_own,
     record_version,
 )
 
@@ -57,6 +58,16 @@ def terminology(db: Database) -> dict:
 
 @router.post("", status_code=201)
 def propose(body: Proposal, db: Database) -> dict:
+    return _create(body, db, publish=False)
+
+
+@router.post("/publish", status_code=201)
+def publish_term(body: Proposal, db: Database) -> dict:
+    expert(db)
+    return _create(body, db, publish=True)
+
+
+def _create(body: Proposal, db: Database, *, publish: bool) -> dict:
     try:
         label = term_name(body.label)
         alias = term_name(body.alias) if body.alias is not None else None
@@ -77,6 +88,8 @@ def propose(body: Proposal, db: Database) -> dict:
     db.add(entry)
     db.flush()
     db.info["object_id"] = entry.id
+    if publish:
+        publish_own(db, rows, [entry], entry.id)
     return _view(entry)
 
 
