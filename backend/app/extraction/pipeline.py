@@ -261,20 +261,13 @@ def _separate_events(doc, candidates, previous):
                 item.setdefault("quality_issue", "action")
 
 
-def _keep_reviewed_proposals(session, patient, values, evidence_map, previous):
+def _keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed):
     """Локальный повтор не отменяет уточнение по исходной цитате.
 
     После уточнения у записи мог измениться код. Для сопоставления берём
     также исходный код из истории, но не переносим его в новое значение.
     """
-    by_key = {
-        f.logical_key: f for f in session.scalars(
-            select(Fact).join(IngestionRun, Fact.ingestion_run_id == IngestionRun.id).where(
-                Fact.patient_id == patient.id, Fact.is_current.is_(True),
-                Fact.confirmation_status == "unconfirmed", IngestionRun.kind == "extraction_review",
-            )
-        ) if f.logical_key in previous
-    }
+    by_key = {key: f for key, f in previous.items() if f.id in reviewed}
     if not by_key:
         return
     old_codes = defaultdict(set)
@@ -581,6 +574,12 @@ def _extract_patient(
     }
     values, evidence_map, keep_model, keep_failed = {}, defaultdict(dict), set(), set()
     previous = latest_facts(session, patient)
+    reviewed = set(session.scalars(
+        select(Fact.id).join(IngestionRun, Fact.ingestion_run_id == IngestionRun.id).where(
+            Fact.patient_id == patient.id, Fact.is_current.is_(True),
+            Fact.confirmation_status == "unconfirmed", IngestionRun.kind == "extraction_review",
+        )
+    ))
     paused = []
     restored = restored_facts(session, patient, previous, restored_sources, restored_fact_ids)
     for doc in docs:
@@ -675,6 +674,18 @@ def _extract_patient(
                 # Прежние цитаты сверяются в reconcile после сбора всех новых
                 # утверждений. Здесь они могли затереть разделение на два события.
                 candidate.update(retained)
+                if (
+                    prior.id in reviewed and prior.value.get("subject") == "patient"
+                    and candidate.get("review_reason") == "subject" and not candidate.get("model_subject")
+                    and candidate.get("evidence") and candidate.get("source_method", "rules") == "rules"
+                ):
+                    # Локальная ссылка на предыдущую реплику не должна вытеснять
+                    # уже уточнённую принадлежность. Новые высказывания сохраняем.
+                    primary = [span for span in candidate["evidence"] if span["end"] > candidate["start"]]
+                    if primary and {source_key(src) for src in evidence(doc, {"evidence": primary})} == {
+                        source_key(src) for src in prior.sources
+                    }:
+                        candidate["evidence"] = primary
         measurements = _measurements_with_decisions(doc, candidates, previous, restored, restored_sources)
         candidates.extend(derive_bmi(measurements))
         for calculation in derive_qtc(measurements):
@@ -684,7 +695,7 @@ def _extract_patient(
         report["model_calls"] = gateway.calls
         report["review_incomplete"] = sum(bool(call.get("review_incomplete")) for call in gateway.calls)
         report["masked_parts"] = sum(bool(call.get("masked")) for call in gateway.calls)
-    _keep_reviewed_proposals(session, patient, values, evidence_map, previous)
+    _keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed)
     _bind_rule_revisions(values, evidence_map, previous)
     reconcile(
         session,

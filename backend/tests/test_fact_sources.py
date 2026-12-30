@@ -184,6 +184,36 @@ def test_adjacent_result_fields_do_not_count_as_two_visits(session, content):
     assert "_outcome" not in event.value
 
 
+def test_reviewed_evidence_does_not_regain_an_unrelated_previous_sentence(session, content, monkeypatch):
+    from app.facts.repository import save_version
+    from app.models import IngestionRun
+
+    text = "Соседняя фраза. Приём препарата."
+    pos = text.index("Приём")
+    item = {
+        "fact_type": "medication", "code": "drug", "label": "Препарат", "author": "clinician",
+        "precision": "unknown", "negated": False, "uncertain": False, "start": pos, "end": len(text),
+        "subject": "unclear", "review_reason": "subject",
+        "evidence": [{"start": 0, "end": pos - 1}, {"start": pos, "end": len(text)}],
+    }
+    monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [item.copy()])
+    run = ingest_files(
+        session, "TEST-CTX", [IncomingFile("запись.txt", text.encode())], data_class="synthetic", content=content
+    )
+    patient = session.get(Patient, run.patient_id)
+    (original,) = load_facts(session, patient.id)
+    review = IngestionRun(patient_id=patient.id, kind="extraction_review", agent="Проверка", status="done")
+    session.add(review)
+    session.flush()
+    value = {**original.value, "review_reason": "meaning", "subject": "patient"}
+    primary = [s for s in original.sources if s.quote_start == pos]
+    saved = save_version(session, review, original.logical_key, patient.data_class, value, primary, original)
+    session.flush()
+    extract_patient(session, patient)
+    (current,) = load_facts(session, patient.id)
+    assert current.id == saved.id and [z.quote for z in current.sources] == [text[pos:]]
+
+
 def test_reclassified_mention_leaves_its_old_group_only_once(session, content, monkeypatch):
     phrases = ("Приём препарата.", "Приём препарата в плане.")
     source = " ".join(phrases)
