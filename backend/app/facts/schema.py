@@ -6,6 +6,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class CodeMismatch(ValueError):
+    """Код введённого названия отличается от кода в действующем словаре."""
+
+    def __init__(self):
+        super().__init__("Код не соответствует названию в словаре. Исправьте код или очистите поле для автоподбора.")
+
+
 class Fields(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
     label: str = Field(min_length=1, max_length=250)
@@ -76,14 +83,16 @@ def _medication_action(fixed: dict, changes: dict) -> None:
 def corrected_value(original: dict, changes: dict) -> dict:
     fields = {k: v for k, v in original.items() if k in Correction.model_fields}
     fixed = Correction.model_validate(fields | changes).model_dump(mode="json")
-    if fixed["fact_type"] != original["fact_type"] or fixed["label"] != original["label"]:
+    if any(fixed[key] != original.get(key) for key in ("fact_type", "label", "code")):
         from ..extraction.rules import normalize_candidate
 
         code, _ = normalize_candidate(fixed["fact_type"], fixed["label"])
-        if not fixed["code"] or fixed["code"] == original.get("code"):
-            fixed["code"] = code
-        elif code and fixed["code"] and code != fixed["code"]:
-            raise ValueError("Проверьте соответствие названия и кода")
+        # Код из прежней версии не является выбором врача для нового названия.
+        # Для свободной формулировки разрешаем явно указанный код.
+        supplied = fixed["code"] if "code" in changes else None
+        if code and supplied and code.casefold() != supplied.casefold():
+            raise CodeMismatch()
+        fixed["code"] = code or supplied or None
     if fixed["fact_type"] != "medication":
         fixed.update(action=None, dose=None)
         if fixed["fact_type"] not in {"symptom","event"}:

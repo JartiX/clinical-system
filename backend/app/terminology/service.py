@@ -22,6 +22,7 @@ _ICD = re.compile(r"[A-Z][0-9]{2}(?:\.[0-9]{1,2})?")
 _ATC = re.compile(r"[A-Z][0-9]{2}[A-Z]{2}[0-9]{2}")
 _LOINC = re.compile(r"([0-9]{4,5})-([0-9])")
 _LOCAL = re.compile(r"local:[a-z][a-z0-9_-]{1,63}")
+_GENERATED = re.compile(r"local:[0-9a-f]{12}5[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _ICD_TRANSLATION = str.maketrans("АВСЕКМНОРТХУФ", "ABCEKMHOPTXYF")
 
 
@@ -165,7 +166,10 @@ class Availability:
         self.pending_names = {}
         self.pending_codes = {}
         self.retired = defaultdict(list)
+        self.generated_types = defaultdict(set)
         for row in rows:
+            if not row.alias and row.status != "rejected" and _GENERATED.fullmatch(row.code or ""):
+                self.generated_types[row.code].add(row.fact_type)
             if row.status == "pending":
                 self.pending_names[term_key(row.alias or row.label)] = row.id
                 if code := reserved_code(row):
@@ -175,7 +179,21 @@ class Availability:
 
     def check(self, entry, reserve=False):
         phrase = term_key(entry.alias or entry.label)
+        if not entry.alias and not entry.code and entry.fact_type != "diagnosis":
+            # После переименования UUIDv5 по текущему названию уже другой.
+            # Восстанавливаем только прежний автокод того же понятия.
+            previous = {
+                row.code
+                for row in self.retired[entry.fact_type]
+                if term_key(row.label) == phrase and row.unit == entry.unit
+            }
+            if len(previous) == 1:
+                old_code = previous.pop()
+                if _GENERATED.fullmatch(old_code or "") and old_code != local_code(entry.fact_type, entry.label):
+                    entry.code = old_code
         code = reserved_code(entry)
+        if self.generated_types.get(code, set()) - {entry.fact_type}:
+            raise HTTPException(409, "Локальный код закреплён за другим типом понятия")
         key = (entry.fact_type, term_key(code)) if code else None
         if (
             key in self.codes

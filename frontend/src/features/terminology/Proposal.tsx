@@ -40,14 +40,14 @@ export function TermProposal(draft: Draft) {
   const pending = glossary.data?.proposals.some((entry) =>
     entry.status === "pending" && nameKey(entry.alias ?? entry.label) === normalized);
   const known = glossary.data?.terms.some((term) =>
-    [term.label, ...term.aliases].some((word) => nameKey(word) === normalized));
+    [term.label, term.original_label, ...term.aliases].some((word) => word && nameKey(word) === normalized));
   if (user.role !== "doctor" && user.role !== "expert") return null;
   if (pending) return <Text size="sm">Предложение уже ожидает проверки эксперта.</Text>;
   if (known) return <Text size="sm">Термин уже утверждён. Повторите извлечение для сверки с обновлённым словарём.</Text>;
   const suggestion = draft.aliasCandidate;
   const suggested = suggestion?.phrase === draft.label && !glossary.isError
     ? glossary.data?.terms.find(term => term.fact_type === draft.factType && term.code === suggestion.code
-      && term.label === suggestion.label)
+      && (term.label === suggestion.label || term.original_label === suggestion.label))
     : undefined;
   return (
     <>

@@ -15,7 +15,7 @@ from ..extraction.pipeline import refresh
 from ..facts import batch
 from ..facts.overview import overview
 from ..facts.repository import StaleFact, as_dict, is_text_fact, load_facts, review_fact
-from ..facts.schema import Review
+from ..facts.schema import CodeMismatch, Review
 from ..models import Fact, Patient
 
 router = APIRouter(prefix="/api", tags=["Факты"])
@@ -63,6 +63,8 @@ def export_decisions(code: str, body: batch.Export, db: Database):
         return batch.export_decisions(db, _patient(db, code), body)
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
+    except CodeMismatch as exc:
+        raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "Нет решений для переноса или черновик содержит ошибки") from exc
 
@@ -73,6 +75,8 @@ def import_decisions(code: str, body: dict, db: Database):
         return batch.import_decisions(db, _patient(db, code), batch.Transfer.model_validate(body))
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
+    except CodeMismatch as exc:
+        raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "Проверьте формат файла и исправленные поля решений") from exc
 
@@ -110,6 +114,8 @@ def review(fact_id: uuid.UUID, body: Decision, db: Database):
         raise HTTPException(404, str(exc)) from exc
     except StaleFact as exc:
         raise HTTPException(409, str(exc)) from exc
+    except CodeMismatch as exc:
+        raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
             422, "Проверьте исправленные поля, дату и тип факта"

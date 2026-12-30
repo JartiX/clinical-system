@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
+from ..extraction.catalog import active_catalog
 from ..extraction.pipeline import refresh
 from ..models import Fact, IngestionRun, Patient
 from .overview import overview
@@ -104,6 +105,9 @@ def _changed_fields(original: dict, fixed: dict, fields) -> dict:
     if "date" in changes:
         # Без точности обработчик дат принял бы начало месяца или года за точный день.
         changes["precision"] = fixed["precision"]
+    if {"label", "fact_type"}.intersection(changes) and fixed.get("code"):
+        # При переносе синоним уже может относиться к другому понятию.
+        changes["code"] = fixed["code"]
     return changes
 
 
@@ -134,6 +138,12 @@ def _saved(db: Session, patient: Patient) -> Iterator[tuple[UUID, Proposal, str 
 
 
 def _validate(db: Session, patient: Patient, items: list[Proposal]) -> list[Proposal]:
+    # Все исправления в файле проверяем по одному снимку действующего словаря.
+    with active_catalog(db):
+        return _validate_items(db, patient, items)
+
+
+def _validate_items(db: Session, patient: Patient, items: list[Proposal]) -> list[Proposal]:
     facts = {f.id: f for f in load_facts(db, patient.id)}
     seen = set()
     checked = []
