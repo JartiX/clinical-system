@@ -114,7 +114,7 @@ def reference_status(value: dict) -> str:
 
 def _add_reference(fields: dict, match: re.Match) -> None:
     tail = match.string[match.end() :].lstrip(" \t)]|,;")
-    if re.match(r"(?:(?:у|для)\s+|муж\w*|жен\w*|дет\w*|взросл\w*|[\[(]?\s*\d+(?:[.,]\d+)?\s*[-–—])", tail):
+    if re.match(r"(?::|<br\b|(?:у|для)\s+|муж\w*|жен\w*|дет\w*|взросл\w*|[\[(]?\s*\d+(?:[.,]\d+)?\s*[-–—])", tail):
         # Нельзя выбрать применимую группу из нескольких возрастных или половых норм.
         fields["reference_status"] = "unknown"
         return
@@ -163,6 +163,12 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
         return None
     if kind == "ecg":
         return {"qualitative": True}
+    if kind == "lab" and hit.start and clause[hit.start:hit.end] != term.label.casefold():
+        prefix = clause[:hit.start].rstrip()
+        # У показателя с уточнением нельзя терять само уточнение. Особенно
+        # опасно переносить обозначение общего анализа на отдельную фракцию.
+        if term.label.casefold().startswith("общий ") and re.search(r"\b(?:не)?прям\w*\.?$", prefix):
+            return None
     unit, text = _leading_unit(term, text)
     ref = None
     if (
@@ -190,13 +196,20 @@ def observation(hit: Match, clause: str, text: str) -> dict | None:
     if kind == "lab" and re.match(r"\s*\+", tail):
         # Градация вида «2+» не равна количественному результату 2.
         return None
-    after = term.unit_pattern.match(tail.lstrip(" |"))
+    suffix = tail.lstrip(" |")
+    enclosed = suffix.startswith("(") and term.unit_pattern.match(suffix, 1)
+    if enclosed and re.match(r"\s*\)", suffix[enclosed.end():]):
+        suffix = suffix[1:enclosed.end()] + suffix[suffix.index(")", enclosed.end()) + 1:]
+    after = term.unit_pattern.match(suffix)
     if after:
         if unit and unit != normalized_unit(after[0]):
             return None
         unit = normalized_unit(after[0])
-        tail = tail.lstrip(" |")[after.end() :]
+        tail = suffix[after.end() :]
     if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d)", tail):
+        return None
+    if kind == "lab" and not unit and re.match(r"\s*\|\s*[%а-яa-zµμ]", tail):
+        # В отдельной колонке напечатана единица другого показателя.
         return None
     if kind == "lab" and not ref:
         ref = _REFERENCE.match(tail)
@@ -372,7 +385,7 @@ def study_scopes(lines: list[str]) -> dict[int, StudyScope]:
             if owner == "other" or (_DISCARDED.search(lead) and (line.endswith(":") or lead == line)):
                 blocked, review = True, None
                 heading_span = (start, start + len(lead))
-            elif owner == "unclear" or (heading and _unclear_heading(lead, heading)):
+            elif heading and (owner == "unclear" or _unclear_heading(lead, heading)):
                 heading_span = (start, start + len(lead))
                 blocked, review = False, heading_span
             elif _RESET.match(line) or re.search(r"\b(?:пациент\w*|моя|мои|мое)\b", lead):

@@ -66,6 +66,47 @@ def test_lab_grade_is_not_a_number():
     assert lab["amount"] == 2
 
 
+def test_column_unit_fraction_and_age_groups_are_not_interchangeable():
+    rows = _facts(
+        "Тромбоциты | 25 | %\nПоказатель тромбоцитов | 12 | fL\n"
+        "PLT Тромбоциты | 250 | 10^9/л\nГемоглобин | 145 | г/л | 60-80 : 115-170<br>18-40 : 110-160"
+    )
+    assert [f["amount"] for f in rows] == [250, 145]
+    assert rows[-1]["reference_status"] == "unknown"
+    assert [f["amount"] for f in _facts("Непрямой билирубин 7,5; прям билирубин 3,5; общий билирубин 11.")] == [11]
+    assert [f["amount"] for f in _facts("Рост 1 66. Вес 55 кг.")] == [55]
+    (reading,) = _facts("Гемоглобин 133 (г/л) (120-151)")
+    assert reading["unit"] == "г/л" and reading["reference_status"] == "within"
+
+
+def test_prescription_strength_and_unknown_following_drug():
+    for mass in ("50", "■■■0"):
+        (drug,) = _facts(f"Сертралин [{mass} мг], 12.5 мг вечером.")
+        assert drug["dose"] == "12,5 мг"
+        assert drug.get("strength") == ("50 мг" if mass == "50" else None)
+    (drug,) = _facts("Флувоксамин 1т/вечер, синтетолин 250мг х 2р/д.")
+    assert not drug.get("dose") and not drug.get("frequency")
+    drugs = _facts("Добавить т. Сертралин 50 мг, отменить т.Метформин 25 мг.")
+    assert [(f["action"], f["dose"]) for f in drugs] == [("start", "50 мг"), ("stop", "25 мг")]
+
+
+def test_wrapped_denials_plans_and_subject():
+    (symptom,) = _facts("Тревогу на\nмомент осмотра отрицает.")
+    assert symptom["negated"]
+    assert _facts("Я не госпитализировался.")[0]["negated"]
+    assert _facts("Госпитализация не проводилась.")[0]["negated"]
+    assert not _facts("Лечение без эффекта Бронхиальная астма.")[0]["negated"]
+    assert _facts("Сертралин 50 мг при бессоннице.")[-1]["quality_issue"] == "condition"
+    assert all(f.get("review_reason") != "subject" for f in _facts("Жалобы: страх людей, бессонница."))
+    assert not extract("Была тревога,\nверно?", None, "interview_transcript")
+    assert _facts("Может быть, сейчас обострение.")[0]["uncertain"]
+    assert _facts("Бронхиальная астма — отриц.")[0]["negated"]
+    assert not _facts("Я не определяю сроки госпитализации.")[0]["negated"]
+    assert _facts("На госпитализацию настроена.")[0]["intent"] == "mention"
+    assert _facts("Госпитализация состоялась.")[0].get("intent") != "mention"
+    assert not _facts("Тревога, на сон жалоб нет.")[0]["negated"]
+
+
 @pytest.mark.parametrize("phrase,code", [
     ("Дневная сонливость", "sleepiness"),
     ("Постоянно хочется спать", "sleepiness"),

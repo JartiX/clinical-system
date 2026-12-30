@@ -105,6 +105,8 @@ def _dependent_noun(text: str, word: re.Match) -> bool:
     # В «переживает за брата» форма винительного совпадает с родительным.
     if re.search(r"(?<!-)\bза\s+$", before) and any(p.tag.case == "accs" for p in forms):
         return True
+    if re.search(r"\b(?:страх|боязнь)\s+$", before) and any(p.tag.case == "gent" for p in forms):
+        return True
     # «Отёки лица», «отёки рук и лица»: у второго существительного
     # есть неодушевлённый разбор в родительном падеже. «У третьего лица»
     # и «доверенные лица» сохраняют исходную проверку человека.
@@ -162,7 +164,7 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
 
 
 _STOP = re.compile(r"[!?;]+|\.(?!\d)|,\s*")
-_SHORT = re.compile(r"\b(?:таб|мл|мм|рт|уд|реф|ч|з|ед|изм|ч\.\s?с|с\.\s?с)$")
+_SHORT = re.compile(r"\b(?:табл?|мл|мм|рт|уд|реф|ч|з|ед|изм|ч\.\s?с|с\.\s?с)$")
 _AFTER_YEAR = re.compile(r"\s+(?:сегодня|вчера|назнач\w*|нача\w*|принима\w*|пациент\w*)\b")
 _NEXT = re.compile(
     r"(?:а|но|зато|однако|затем|потом|через|спустя|(?:на\s+)?(?:повторн\w*\s+)?экг|"
@@ -185,6 +187,10 @@ def boundaries(text: str):
         elif mark[0] == ".":
             prefix = text[max(0, mark.start() - 12) : mark.start()]
             if _SHORT.search(prefix):
+                continue
+            if re.search(r"(?<![а-яa-z])т$", prefix) and re.match(r"\s*[а-яa-z]", text[mark.end():]):
+                continue
+            if re.search(r"\bсут$", prefix) and re.match(r"\s*\d+\s*(?:р|раз)\b", text[mark.end():]):
                 continue
             if re.search(r"\bст$", prefix) and re.match(r"\s*,", text[mark.end() :]):
                 continue
