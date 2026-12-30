@@ -25,6 +25,7 @@ TEST_DATABASE_URL = os.environ.get(
 def isolate_model_routes(monkeypatch):
     """В тестах нет доступа к рабочим адресам и ключам модели из окружения."""
     monkeypatch.setattr(settings, "model_provider", "openrouter")
+    monkeypatch.setattr(settings, "model_review", False)
     for prefix in ("", "local_"):
         for field in ("url", "model", "key"):
             monkeypatch.setattr(settings, prefix + "litellm_" + field, None)

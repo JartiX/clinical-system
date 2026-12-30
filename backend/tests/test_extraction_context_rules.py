@@ -86,6 +86,8 @@ def test_prescription_strength_and_unknown_following_drug():
         assert drug.get("strength") == ("50 мг" if mass == "50" else None)
     (drug,) = _facts("Флувоксамин 1т/вечер, синтетолин 250мг х 2р/д.")
     assert not drug.get("dose") and not drug.get("frequency")
+    (known,) = _facts("Назначен метформин, в суточной дозе 500 мг.")
+    assert known["dose"] == "500 мг"
     drugs = _facts("Добавить т. Сертралин 50 мг, отменить т.Метформин 25 мг.")
     assert [(f["action"], f["dose"]) for f in drugs] == [("start", "50 мг"), ("stop", "25 мг")]
 

@@ -628,6 +628,9 @@ def _medication_fields(
         if re.match(r"(?:котор\w*|предпочита\w*|вместо)\b", tail):
             following_start = hit.end + mark.start()
             break
+        # Уточнение дозы после запятой остаётся у текущего препарата.
+        if re.match(r"(?:(?:в|по)\s+)?(?:\w+\s+)?доз(?:а|е|ой|ировку|ировка|ировке)\s*[:=–—-]?\s*\d", tail):
+            continue
         if re.match(r"(?:[а-яa-z-]+\.?\s+){1,3}(?:■|\d)", tail) and not re.match(
             r"(?:по|до|затем|далее|через|с|утром|вечером|днем)\b", tail
         ):
