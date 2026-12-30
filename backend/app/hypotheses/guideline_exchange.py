@@ -6,7 +6,7 @@ import re
 
 from pydantic import ValidationError
 
-from .import_guidelines import MAX_BYTES, EvidenceLevel, Guideline, Item, parse_document
+from .guideline_schema import MAX_BYTES, EvidenceLevel, Guideline, Item, parse_document
 
 HEADER = ("guideline_id", "title", "version", "source_file", "pages")
 COLUMNS = (

@@ -10,7 +10,7 @@ from ..hypotheses.checks import (
     projected_document,
 )
 from ..hypotheses.editions import basis
-from ..hypotheses.import_guidelines import Guideline, Item
+from ..hypotheses.guideline_schema import Guideline, Item
 from ..hypotheses.manual_splits import apply_moved_edit
 from ..hypotheses.review_plan import draft_findings
 from ..models import GuidelineCheck

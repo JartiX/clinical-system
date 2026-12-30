@@ -2,85 +2,41 @@
 
 import argparse
 import csv
-import hashlib
-import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal
 from zipfile import BadZipFile, ZipFile
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import SessionLocal
 from ..models import GuidelineEdition, GuidelinePublication
+from .guideline_exchange import parse_csv
+from .guideline_schema import (
+    MAX_BYTES,
+    EvidenceLevel,
+    Guideline,
+    Item,
+    edition_key,
+    parse_document,
+    read_document,
+)
+from .printed_pages import check_pdf
 
-MAX_BYTES = 16 * 1024 * 1024
-NonEmpty = Annotated[str, Field(pattern=r"\S")]
-# Явная отметка эксперта отличается и от пропущенного поля, и от ошибки чтения.
-EvidenceLevel = Annotated[int, Field(strict=True, ge=1, le=5)] | Literal["not_stated"]
-
-
-class Item(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-    id: str = Field(pattern=r"^K[0-9]{1,10}$")
-    continues: str | None = None
-    section_no: NonEmpty
-    section: NonEmpty
-    source_section: NonEmpty | None = None
-    page: int = Field(gt=0)
-    uur: Literal["A", "B", "C", "А", "В", "С"]
-    udd: EvidenceLevel
-    text: NonEmpty
-    comment: str
-
-
-class Guideline(BaseModel):
-    model_config = ConfigDict(strict=True)
-    id: str = Field(pattern=r"^KR[0-9]{1,12}$")
-    title: NonEmpty = Field(max_length=512)
-    version: NonEmpty = Field(max_length=128)
-    source_file: NonEmpty = Field(max_length=256)
-    pages: int = Field(gt=0)
-    items: list[Item] = Field(min_length=1, max_length=10000)
-
-
-def parse_document(raw: bytes, filename: str) -> Guideline:
-    if len(raw) > MAX_BYTES or filename.casefold() == "test_kb.json":
-        raise ValueError("Ожидается файл КР размером до 16 МиБ")
-    try:
-        doc = Guideline.model_validate_json(raw)
-    except (ValidationError, UnicodeError):
-        raise ValueError("Проверьте поля и формат КР") from None
-    code = re.match(r"KR[0-9]+", filename)
-    if filename.startswith("KR") and (not code or code[0] != doc.id):
-        raise ValueError("Код КР не совпадает с именем файла")
-    seen = set()
-    for item in doc.items:
-        if item.id in seen:
-            raise ValueError("Повторяется номер пункта КР")
-        if item.continues is not None and item.continues not in seen:
-            raise ValueError("Нет предшествующего пункта КР для продолжения")
-        seen.add(item.id)
-    if any(item.page > doc.pages for item in doc.items):
-        raise ValueError("Номер страницы превышает объём КР")
-    if "\\u0000" in doc.model_dump_json():
-        raise ValueError("Недопустимый символ в КР")
-    return doc
+__all__ = [
+    "MAX_BYTES", "EvidenceLevel", "Guideline", "Item", "edition_key", "import_guidelines",
+    "initial_titles", "install", "parse_document", "read_guidelines", "seed_guidelines",
+]
 
 
 def read_guidelines(path: Path) -> list[Guideline]:
     if path.suffix.lower() == ".csv":
-        from .guideline_exchange import parse_csv
-
         with path.open("rb") as stream:
             return [parse_csv(stream.read(MAX_BYTES + 1))]
     if path.suffix.lower() == ".json":
-        with path.open("rb") as stream:
-            return [parse_document(stream.read(MAX_BYTES + 1), path.name)]
+        return [read_document(path)]
     docs = []
     with ZipFile(path) as archive:
         remaining = MAX_BYTES
@@ -123,8 +79,6 @@ def seed_guidelines(db: Session, directory: Path) -> int:
         edition = db.get(GuidelineEdition, edition_key(doc))
         if edition is None or edition.original_pdf is not None:
             continue
-        from .printed_pages import check_pdf
-
         with source.open("rb") as stream:
             pdf = stream.read(MAX_BYTES + 1)
         check_pdf(pdf, doc.pages)
@@ -154,11 +108,6 @@ def initial_titles(edition: GuidelineEdition) -> dict[str, str]:
         for item in edition.items
         if (item["section_no"], item["section"]) in titles
     }
-
-
-def edition_key(doc: Guideline) -> str:
-    canonical = json.dumps(doc.model_dump(exclude_none=True), sort_keys=True, ensure_ascii=False)
-    return f"{doc.id}:{hashlib.sha256(canonical.encode()).hexdigest()[:12]}"
 
 
 def install(db: Session, docs: list[Guideline], *, kind="import", reason: str | None = None) -> int:

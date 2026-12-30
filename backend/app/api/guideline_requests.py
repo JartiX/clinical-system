@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from ..hypotheses.import_guidelines import EvidenceLevel, Guideline
+from ..hypotheses.guideline_schema import EvidenceLevel, Guideline
 
 
 class PdfIssue(BaseModel):

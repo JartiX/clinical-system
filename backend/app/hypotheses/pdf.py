@@ -7,7 +7,7 @@ from io import BytesIO
 from pydantic import ValidationError
 from pypdf import PdfReader
 
-from .import_guidelines import MAX_BYTES, Guideline
+from .guideline_schema import MAX_BYTES, Guideline
 from .printed_pages import read_layers
 from .recognition import SUSPECT_WORD
 from .section_context import _contents, is_reference

@@ -14,7 +14,7 @@ from ..hypotheses.checks import (
     findings,
 )
 from ..hypotheses.finding_locations import finding_locations
-from ..hypotheses.import_guidelines import MAX_BYTES
+from ..hypotheses.guideline_schema import MAX_BYTES
 from ..hypotheses.printed_pages import render_page
 from .guideline_access import _check, _expert
 from .guideline_decisions import _apply_projection, _new_draft, record_decision

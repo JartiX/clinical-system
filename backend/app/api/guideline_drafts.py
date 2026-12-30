@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 
 from ..auth.access import Database
 from ..hypotheses.editions import basis, document
-from ..hypotheses.import_guidelines import Guideline, parse_document
+from ..hypotheses.guideline_schema import Guideline, parse_document
 from ..hypotheses.passage_sources import source_metadata
 from ..hypotheses.review_plan import passage_metadata
 from ..models import GuidelineCheck, GuidelineDraft

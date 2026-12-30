@@ -9,7 +9,7 @@ import pypdfium2 as pdfium
 from pypdf import PdfReader
 
 from ..config import settings
-from .import_guidelines import MAX_BYTES, edition_key, read_guidelines
+from .guideline_schema import MAX_BYTES, edition_key, read_document
 
 # PDFium не допускает одновременного вызова из нескольких потоков.
 _lock = threading.Lock()
@@ -28,7 +28,7 @@ def verified_original(pdf: bytes, edition_id: str | None) -> bool:
             continue
         if sha256(source.read_bytes()).digest() != sha256(pdf).digest():
             continue
-        if edition_key(read_guidelines(path)[0]) == edition_id:
+        if edition_key(read_document(path)) == edition_id:
             return True
     return False
 

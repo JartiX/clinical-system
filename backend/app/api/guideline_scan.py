@@ -12,7 +12,7 @@ from ..hypotheses.checks import (
 )
 from ..hypotheses.editions import basis, document
 from ..hypotheses.guideline_exchange import parse_csv
-from ..hypotheses.import_guidelines import (
+from ..hypotheses.guideline_schema import (
     MAX_BYTES,
     Guideline,
     parse_document,

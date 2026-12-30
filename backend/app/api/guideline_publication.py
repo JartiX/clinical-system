@@ -5,7 +5,7 @@ from sqlalchemy import select, text
 
 from ..auth.access import Database
 from ..hypotheses.editions import basis, document
-from ..hypotheses.import_guidelines import Guideline
+from ..hypotheses.guideline_schema import Guideline
 from ..hypotheses.review_plan import (
     awaiting_decision,
     draft_findings,

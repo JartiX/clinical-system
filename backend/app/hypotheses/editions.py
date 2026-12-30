@@ -8,7 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import GuidelineEdition, GuidelinePublication
-from .import_guidelines import Guideline, Item, initial_titles
+from .guideline_schema import Guideline, Item
+from .import_guidelines import initial_titles
 
 
 def display_items(edition: GuidelineEdition) -> Iterable[dict]:
