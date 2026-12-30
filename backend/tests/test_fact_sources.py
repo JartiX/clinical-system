@@ -194,7 +194,8 @@ def test_reclassified_mention_leaves_its_old_group_only_once(session, content, m
     assert extract_patient(session, patient)["unchanged"] == 2
 
 
-def test_local_repeat_keeps_reviewed_label_and_detects_new_intent(session, content, monkeypatch):
+@pytest.mark.parametrize("method", ["rules", "model"])
+def test_local_repeat_keeps_reviewed_label_and_detects_new_intent(session, content, monkeypatch, method):
     from app.facts.repository import save_version
     from app.models import IngestionRun
 
@@ -213,6 +214,7 @@ def test_local_repeat_keeps_reviewed_label_and_detects_new_intent(session, conte
     session.add(review)
     session.flush()
     value = {**original.value, "code": None, "label": "План события", "quality_issue": "action", "review_reason": "meaning"}
+    value["source_method"] = method
     updated = save_version(session, review, original.logical_key, patient.data_class, value, original.sources, original)
     session.flush()
     for mode in (None, "prescription"):
