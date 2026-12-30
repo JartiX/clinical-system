@@ -15,6 +15,16 @@ def candidate(kind="symptom", label="голова", **fields):
     return dict(fact_type=kind, label=label, author="patient", negated=False, precision="unknown", **fields)
 
 
+def test_same_subject_contract_in_both_passes():
+    for fields in ({"subject": "patient"}, {"person": "patient"}, {"subject": "patient", "person": "patient"}):
+        assert Observation.model_validate(dict(i=0, issue="subject", **fields)).person == "patient"
+    with pytest.raises(ValueError):
+        Observation.model_validate({"i": 0, "issue": "subject", "subject": "patient", "person": "other"})
+    assert Observation.model_validate({"i": 0, "issue": "intent", "intent": "mention"}).issue == "action"
+    with pytest.raises(ValueError):
+        Observation.model_validate({"i": 0, "issue": "intent", "intent": "unknown"})
+
+
 def test_proposal_requires_exact_evidence_and_never_approves():
     item = candidate()
     quote = "Утром тяжёлая голова."

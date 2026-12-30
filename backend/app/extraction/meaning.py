@@ -4,7 +4,7 @@ import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from ..facts.schema import corrected_value
 from ..model_gateway import GatewayError
@@ -22,7 +22,7 @@ meaning, subject, condition, denial, incomplete, action, author, dose или dat
 При уверенности предложи ТОЛЬКО изменяемые поля. Для события intent=actual|mention|prescription.
 Направление, назначение и явная рекомендация — prescription, даже если консультация ещё не состоялась.
 Для лекарства action=prescribed|taking|not_taking|mention. При отрицании самого факта negated=true,
-если отрицается другое — false. При неясности опусти поле. Для subject укажи person=other|patient|unclear.
+если отрицается другое — false. При неясности опусти поле. Для issue=subject верни subject=other|patient|unclear.
 Если название симптома или события само по себе бессмысленно, literal — короткая дословная подстрока
 его цитаты, сохраняющая смысл. Без чисел, имён и кодов. Новые факты не добавляй.
 """
@@ -32,11 +32,26 @@ class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     i: int = Field(ge=0)
     issue: Literal["meaning", "subject", "condition", "denial", "incomplete", "action", "author", "dose", "date"]
-    person: Literal["other", "patient", "unclear"] | None = None
+    person: Literal["other", "patient", "unclear"] | None = Field(
+        default=None, validation_alias=AliasChoices("subject", "person")
+    )
     negated: bool | None = None
     literal: str | None = Field(default=None, min_length=3, max_length=100)
     intent: Literal["actual", "mention", "prescription"] | None = None
     action: Literal["prescribed", "taking", "not_taking", "mention"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, raw):
+        """Принимаем обозначения из первого прохода без смешивания противоречивых ответов."""
+        if not isinstance(raw, dict):
+            return raw
+        data = raw.copy()
+        if "subject" in data and data.get("subject") == data.get("person"):
+            data.pop("person", None)
+        if data.get("issue") == "intent" and data.get("intent") is not None:
+            data["issue"] = "action"
+        return data
 
 
 def annotate(item, note, quote):
