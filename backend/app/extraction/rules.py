@@ -941,6 +941,14 @@ def _read_clause(
                 # Бланк с несколькими альтернативами не подтверждает выбор одной из них.
                 continue
             if outcome:
+                # В одной строке формы бывает несколько полей с названием
+                # события. Цитата у них общая, второго утверждения нет.
+                if any(
+                    entry["code"] == term.code and entry["start"] == quote_start and entry["end"] == end
+                    and entry.get("intent") in {None, "mention"} and entry["negated"] == negated
+                    for entry in facts
+                ):
+                    continue
                 fields.update(review_reason="meaning", quality_issue="action", _outcome=True)
                 if term.code == "consultation":
                     fields["intent"] = "mention"

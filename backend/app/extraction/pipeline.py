@@ -312,6 +312,9 @@ def _keep_reviewed_proposals(session, patient, values, evidence_map, previous):
             for name in ("model_subject", "model_suggestion"):
                 if name in value:
                     reviewed[name] = value[name]
+            if value.get("quality_issue") and not reviewed.get("quality_issue"):
+                reviewed["quality_issue"] = value["quality_issue"]
+                reviewed.setdefault("review_reason", "meaning")
             values[old] = reviewed
             evidence_map[old] = evidence_map.pop(key)
 
