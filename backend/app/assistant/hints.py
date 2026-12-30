@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from ..extraction.catalog import active_catalog, term_key, terms
@@ -154,7 +154,11 @@ def _resolve(hint, doc, catalog, previous):
 def _new_information(item: dict, fact: Fact) -> bool:
     if (item["fact_type"], item.get("code")) != (fact.fact_type, fact.code):
         return True
-    if _unclear(item) and fact.value.get("subject", "patient") != item.get("subject", "unclear"):
+    if fact.value.get("subject", "patient") != item.get("subject", "unclear" if _unclear(item) else "patient"):
+        return True
+    if item.get("negation_scope") in {"other", "frequency", "unclear"} and (
+        item["negation_scope"] != fact.value.get("negation_scope")
+    ):
         return True
     return any(
         item.get(k) is not None
@@ -172,6 +176,12 @@ def _new_information(item: dict, fact: Fact) -> bool:
             "reason",
             "alias_candidate",
             "author",
+            "quality_issue",
+            "strength",
+            "prior_dose",
+            "end_date",
+            "comparator",
+            "qualitative",
         )
     )
 
@@ -295,23 +305,51 @@ def _query(patient: Patient, *, restoring=False):
     )
 
 
-def pending_count(db: Session, patient: Patient) -> int:
-    return db.scalar(_query(patient).with_only_columns(func.count(AssistantHint.id)).order_by(None))
+def _covered(doc: Document, item: dict, fact: Fact) -> bool:
+    """Полный разбор мог сохранить утверждение после постановки подсказки в очередь."""
+    if _new_information(item, fact) or term_key(item["label"]) != term_key(fact.value["label"]):
+        return False
+    if _unclear(item) != _unclear(fact.value):
+        return False
+    if any(
+        item.get(field) is not None and item[field] != fact.value.get(field)
+        for field in ("term_position", "term_candidate", "term_literal", "date_approximate", "duration_days")
+    ):
+        return False
+    # Совпадения ключа или пересечения цитат недостаточно: возможна другая
+    # реплика о том же событии либо новая подсказка о принадлежности.
+    fragments = {part.id for part in doc.fragments}
+    spans = {(s.quote_start, s.quote_end) for s in fact.sources if s.fragment_id in fragments}
+    return all(
+        (span["start"], span["end"]) in spans
+        for span in (item, item.get("_subject_evidence")) if span
+    )
 
 
-def pending(db: Session, patient: Patient) -> dict:
-    hints = []
+def _visible_hints(db: Session, patient: Patient):
     rows = db.execute(_query(patient)).all()
     if not rows:
-        return {"pending": 0, "hints": []}
+        return
     existing = latest_facts(db, patient)
     with active_catalog(db):
         catalog = terms()
     for hint, doc in rows:
         item, state, matches, action, revision = _resolve(hint, doc, catalog, existing)
+        if not state and len(matches) == 1 and _covered(doc, item, matches[0]):
+            continue
         sources = evidence(doc, item)
         if not sources:
             continue
+        yield hint, doc, item, state, matches, action, revision, sources
+
+
+def pending_count(db: Session, patient: Patient) -> int:
+    return sum(1 for _ in _visible_hints(db, patient))
+
+
+def pending(db: Session, patient: Patient) -> dict:
+    hints = []
+    for hint, doc, item, state, matches, action, revision, sources in _visible_hints(db, patient):
         start, end = item["start"], item["end"]
         before, after = _context(doc.text, start, end)
         if prior := item.get("_subject_evidence"):
