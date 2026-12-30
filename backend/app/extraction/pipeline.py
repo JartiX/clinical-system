@@ -677,15 +677,20 @@ def _extract_patient(
                 if (
                     prior.id in reviewed and prior.value.get("subject") == "patient"
                     and candidate.get("review_reason") == "subject" and not candidate.get("model_subject")
-                    and candidate.get("evidence") and candidate.get("source_method", "rules") == "rules"
+                    and candidate.get("source_method", "rules") == "rules"
                 ):
                     # Локальная ссылка на предыдущую реплику не должна вытеснять
                     # уже уточнённую принадлежность. Новые высказывания сохраняем.
-                    primary = [span for span in candidate["evidence"] if span["end"] > candidate["start"]]
-                    if primary and {source_key(src) for src in evidence(doc, {"evidence": primary})} == {
+                    assertion_spans = [
+                        span for span in (candidate.get("evidence") or [
+                            {"start": candidate["start"], "end": candidate["end"]}
+                        ]) if span["end"] > candidate["start"]
+                    ]
+                    if assertion_spans and {source_key(src) for src in evidence(doc, {"evidence": assertion_spans})} == {
                         source_key(src) for src in prior.sources
                     }:
-                        candidate["evidence"] = primary
+                        candidate["evidence"] = assertion_spans
+                        candidate.update(subject="patient", review_reason="meaning")
         measurements = _measurements_with_decisions(doc, candidates, previous, restored, restored_sources)
         candidates.extend(derive_bmi(measurements))
         for calculation in derive_qtc(measurements):
