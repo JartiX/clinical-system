@@ -190,7 +190,7 @@ function Review({ row, report, busy, ready, decide, edit, follow }: {
       </Badge>
       <Text fw={600} size="sm">{row.id && row.id + " · "}с. {row.page}{row.end_page && "–" + row.end_page}</Text>
     </Group>
-    {row.visual && <Alert color="orange">Текст не удалось подтвердить автоматически. Сверьте его с изображением страницы.</Alert>}
+    {row.visual && !row.observation && <Alert color="orange">Текст не удалось подтвердить автоматически. Сверьте его с изображением страницы.</Alert>}
     {split && <>
       <Text size="sm">В комментарий {row.id} попали самостоятельные рекомендации. У каждой свои уровни.
         Предлагаем оставить исходный номер и вынести следующие фрагменты в отдельные пункты.</Text>
