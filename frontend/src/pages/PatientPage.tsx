@@ -1,5 +1,7 @@
 import { ActionIcon, Badge, Button, Group, Menu, Stack, Text, Title } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { useMutation } from "@tanstack/react-query";
+import { useSingleAction } from "../lib/useSingleAction";
+import { useScopedNotice } from "../lib/useScopedNotice";
 import {
   IconClipboardList,
   IconChecklist,
@@ -14,7 +16,6 @@ import {
   IconBulb,
   IconCompass,
 } from "@tabler/icons-react";
-import { useState } from "react";
 import { Link, NavLink, Outlet, useParams } from "react-router-dom";
 import { useUser } from "../features/access/session";
 import { usePatients, validatePatient } from "../api/queries";
@@ -34,32 +35,33 @@ const TABS = [
 
 export function PatientPage() {
   const { code = "" } = useParams();
+  return <PatientWorkspace key={code} code={code} />;
+}
+
+function PatientWorkspace({ code }: { code: string }) {
   const { data: patients } = usePatients();
   const patient = patients?.find((p) => p.code === code);
   const mobile = useIsMobile();
   const canAssist = useUser().role !== "admin";
-  const [checking, setChecking] = useState(false);
+  const { notify, dismiss } = useScopedNotice(code);
 
   const base = `/patients/${encodeURIComponent(code)}`;
   const exportUrl = `/api/patients/${encodeURIComponent(code)}/export.ttl`;
-  const checkShacl = async () => {
-    setChecking(true);
-    try {
-      const r = await validatePatient(code);
-      notifications.show(
-        r.conforms
-          ? { color: "green", title: "Граф целостен", message: `Нарушений SHACL нет, троек: ${r.triples}` }
-          : {
-              color: "red",
-              title: `Нарушений SHACL: ${r.violations.length}`,
-              message: r.violations.slice(0, 3).map((v) => v.message).join("; "),
-            },
-      );
-    } catch (e) {
-      notifications.show({ color: "red", message: String((e as Error).message) });
-    } finally {
-      setChecking(false);
-    }
+  const check = useMutation({ mutationFn: () => validatePatient(code) });
+  const checkOnce = useSingleAction(check, code);
+  const checkShacl = () => {
+    if (check.isPending) return;
+    dismiss();
+    checkOnce(undefined, {
+      onSuccess: r => notify(r.conforms
+        ? { color: "green", title: "Граф целостен", message: `Нарушений SHACL нет, троек: ${r.triples}` }
+        : {
+            color: "red",
+            title: `Нарушений SHACL: ${r.violations.length}`,
+            message: r.violations.slice(0, 3).map(v => v.message).join("; "),
+          }),
+      onError: error => notify({ color: "red", message: error.message }),
+    });
   };
 
   return (
@@ -85,11 +87,11 @@ export function PatientPage() {
             <Menu position="bottom-end" withinPortal>
               <Menu.Target>
                 {mobile ? (
-                  <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={checking}>
+                  <ActionIcon variant="default" size="lg" aria-label="Действия с пациентом" loading={check.isPending}>
                     <IconDotsVertical size={18} />
                   </ActionIcon>
                 ) : (
-                  <Button variant="default" rightSection={<IconChevronDown size={16} />} loading={checking}>
+                  <Button variant="default" rightSection={<IconChevronDown size={16} />} loading={check.isPending}>
                     Действия с картой
                   </Button>
                 )}

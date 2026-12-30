@@ -1,32 +1,20 @@
-import {
-  Alert,
-  Autocomplete,
-  Button,
-  CloseButton,
-  Group,
-  Modal,
-  Radio,
-  Select,
-  Stack,
-  Text,
-} from "@mantine/core";
+import { Alert, Button, CloseButton, Group, Modal, Stack, Text } from "@mantine/core";
 import { Dropzone } from "@mantine/dropzone";
-import { IconAlertTriangle, IconFile, IconUpload, IconX } from "@tabler/icons-react";
-import { useEffect, useMemo, useState } from "react";
+import { IconFile, IconUpload, IconX } from "@tabler/icons-react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
-import { checkFiles, previewTableNames, usePatients, useUploadFiles } from "../../api/queries";
-import type { TableNames, UploadResult } from "../../api/types";
-import { DATA_CLASS_OPTIONS, dataClassLabel, formatDateTime, nameKey, plural, sha256 } from "../../lib/format";
+import { checkFiles, previewTableNames } from "../../api/queries";
+import type { UploadResult } from "../../api/types";
+import { sha256 } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
-import { useUser } from "../access/session";
-import { AliasPicker, mergeNames } from "./AliasPicker";
+import { PatientPicker, usePatientSelection } from "./PatientPicker";
+import { FileConflicts } from "./FileConflicts";
+import { AliasPicker } from "./AliasPicker";
 import { IngestReportView } from "./IngestReportView";
-
-type Choice = "version" | "separate";
-
-// Заранее читаем имена только из файлов, похожих на таблицы; вид файла окончательно определяет сервер.
-const looksLikeTable = (f: File) => /\.(xlsx|xls|csv)$/i.test(f.name);
+import { selectedNames } from "./tableNames";
+import { uploadSelection, looksLikeTable, type Choice, type Preview } from "./uploadSelection";
+import { useUploadFiles } from "./useUploadFiles";
 
 interface Props {
   initialCode: string;
@@ -38,87 +26,15 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const navigate = useNavigate();
   const upload = useUploadFiles();
   const mobile = useIsMobile();
-  const { data: patients, isError, refetch } = usePatients();
-  const [code, setCode] = useState(initialCode);
-  const [searching, setSearching] = useState(false);
-  const [newCode, setNewCode] = useState<string>();
-  const expert = useUser().role === "expert";
-  const [dataClass, setDataClass] = useState<string | null>(null);
-  const [aliases, setAliases] = useState<string[]>([]);
-  const query = code.trim().toLowerCase();
-  const suggestions = useMemo(() => {
-    const filtered = patients?.filter((p) => p.code.toLowerCase().includes(query)) ?? [];
-    if (!query) return filtered;
-    const rank = (value: string) => value === query ? 0 : value.startsWith(query) ? 1 : 2;
-    return filtered.sort((a, b) => rank(a.code.toLowerCase()) - rank(b.code.toLowerCase()));
-  }, [patients, query]);
-  const byCode = useMemo(() => new Map(suggestions.map(patient => [patient.code, patient])), [suggestions]);
-  const matches = suggestions.filter((p) => p.code.toLowerCase() === query);
-  const existing = matches.length === 1 ? matches[0] : matches.find((p) => p.code === code.trim());
-  const ambiguous = matches.length > 1 && !existing;
-  const patientCode = existing?.code ?? code.trim();
-  const invalidCode = [".", ".."].includes(patientCode) || [...patientCode].length > 128 ||
-    [...patientCode].some(char => char === "/" || char === "\\" || char.charCodeAt(0) < 32);
-  const partial = !!query && !!suggestions.length && !existing && !ambiguous && !invalidCode &&
-    !isError && newCode !== patientCode;
-  const effectiveClass = !patients || isError || ambiguous || invalidCode || partial ? null :
-    existing?.data_class ?? (expert ? "synthetic" : dataClass);
-  const synthetic = effectiveClass === "synthetic";
-  const prepared = effectiveClass === "deidentified" && !expert;
+  const patient = usePatientSelection(initialCode);
+  const { existing, partial, refetch, expert, destination, bound, setBound } = patient;
+  const { code: patientCode, kind: effectiveClass, existing: isExisting, aliasesRevision } = destination;
   const knownAliases = existing?.aliases ?? [];
-  const existingCode = existing?.code;
+  const [aliases, setAliases] = useState<string[]>([]);
   const [files, setFiles] = useState<File[]>([]);
-  // Файлы можно выбрать до кода. Запоминаем назначение, когда оно определено.
-  const destination = { code: patientCode, kind: effectiveClass, existing: !!existing, aliasesRevision: existing?.aliases_revision };
-  const [bound, setBound] = useState<typeof destination | null>(null);
-  const aliasesChanged = !!bound && bound.existing && bound.code === patientCode && synthetic &&
-    bound.aliasesRevision !== destination.aliasesRevision && files.some(looksLikeTable);
-  const createdElsewhere = bound && !bound.existing && bound.code === patientCode && existing;
-  const changed = !!bound && (
-    (!!bound.code && (bound.code !== patientCode || bound.existing !== !!existing)) ||
-    (!!bound.kind && bound.kind !== effectiveClass) || aliasesChanged
-  );
-  const hasPackage = files.some((file) => /\.deidentified\.json$/i.test(file.name));
-  const packageMismatch = prepared && files.length > 0 && (files.length !== 1 || !hasPackage);
-  const incompatible = (synthetic && hasPackage) || packageMismatch;
   const [previewAllowed, setPreviewAllowed] = useState(false);
-  const needsPreview = synthetic && !incompatible && !changed && !previewAllowed && files.some(looksLikeTable);
-  const [tables, setTables] = useState<TableNames[] | null>(null);
-  const [readingNames, setReadingNames] = useState(false);
-  const [previewError, setPreviewError] = useState(false);
-
-  // Если файлы выбраны до карты или класса, перед отправкой таблиц нужно подтверждение.
-  const previewEnabled = synthetic && !incompatible && !changed && previewAllowed && !!patientCode;
-  const tableFiles = useMemo(() => previewEnabled ? files.filter(looksLikeTable) : [], [files, previewEnabled]);
-  useEffect(() => {
-    setPreviewError(false);
-    setTables(null);
-    if (!tableFiles.length) {
-      if (!files.some(looksLikeTable)) setAliases([]);
-      setReadingNames(false);
-      return;
-    }
-    let cancelled = false;
-    setReadingNames(true);
-    previewTableNames(tableFiles, "synthetic")
-      .then(({ tables: found }) => {
-        if (cancelled) return;
-        setTables(found);
-        const available = new Set(mergeNames(found).map((n) => nameKey(n.name)));
-        setAliases((prev) => {
-          const kept = prev.filter((a) => available.has(nameKey(a)));
-          if (kept.length || existingCode) return kept;
-          // единственный человек во всех таблицах — скорее всего, это и есть пациент
-          const all = mergeNames(found);
-          return all.length === 1 ? [all[0].name] : [];
-        });
-      })
-      .catch(() => !cancelled && setPreviewError(true))
-      .finally(() => !cancelled && setReadingNames(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [tableFiles, files, existingCode]);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const inFlight = useRef(false);
   const [fileCheck, setFileCheck] = useState<Awaited<ReturnType<typeof checkFiles>> | null>(null);
   const conflicts = fileCheck?.conflicts;
   const [choices, setChoices] = useState(new Map<string, Choice>());
@@ -127,17 +43,49 @@ export function UploadModal({ initialCode, onClose }: Props) {
   const [result, setResult] = useState<UploadResult | null>(null);
 
   const busy = checking || upload.isPending;
-  const canAdd = !busy && !changed && (!effectiveClass || prepared || synthetic);
-  const resetChecks = () => {
-    setAliases([]);
-    setTables(null);
+  const selection = uploadSelection({
+    files, destination, bound, expert, busy, previewAllowed, preview, knownAliases, aliases, conflicts, choices,
+  });
+
+  const {
+    synthetic, prepared, hasTables, aliasesChanged, createdElsewhere, changed, packageMismatch, incompatible,
+    canAdd, needsPreview, previewEnabled, tables, previewError, readingNames, canSubmit,
+  } = selection;
+
+  useEffect(() => {
+    if (!previewEnabled) {
+      setPreview(null);
+      if (!hasTables) setAliases([]);
+      return;
+    }
+    let cancelled = false;
+    const target = { code: patientCode, kind: effectiveClass, existing: isExisting, aliasesRevision };
+    previewTableNames(files.filter(looksLikeTable), "synthetic")
+      .then(({ tables: found }) => {
+        if (cancelled) return;
+        setPreview({ files, destination: target, tables: found });
+        setAliases(previous => selectedNames(found, previous, isExisting));
+      })
+      .catch(() => {
+        if (!cancelled) setPreview({ files, destination: target, tables: null });
+      });
+    return () => { cancelled = true; };
+  }, [files, hasTables, previewEnabled, patientCode, effectiveClass, isExisting, aliasesRevision]);
+
+  const resetConflicts = () => {
     setFileCheck(null);
     setChoices(new Map());
     setError(null);
   };
 
+  const resetChecks = () => {
+    setAliases([]);
+    setPreview(null);
+    resetConflicts();
+  };
+
   const addFiles = (added: File[]) => {
-    if (!added.length || !canAdd) return;
+    if (!added.length || !canAdd || inFlight.current) return;
     const names = [...files, ...added].map(item => item.name);
     if (new Set(names).size !== names.length) {
       setError("Среди выбранных файлов есть одинаковые имена. Новые файлы не добавлены. Загрузите их по очереди или переименуйте.");
@@ -148,22 +96,22 @@ export function UploadModal({ initialCode, onClose }: Props) {
       return;
     }
     setBound(partial ? { ...destination, code: "" } : destination);
-    setError(null);
-    if (!files.some(looksLikeTable)) setPreviewAllowed(synthetic && !!patientCode);
+    resetConflicts();
+    if (!hasTables) setPreviewAllowed(synthetic && !!patientCode);
     setFiles((prev) => [...prev, ...added]);
-    setFileCheck(null);
-    setChoices(new Map());
   };
 
   const submit = async () => {
-    if (busy || changed || partial || !effectiveClass || (!prepared && !synthetic)) return;
+    if (!canSubmit || !effectiveClass || inFlight.current) return;
+    inFlight.current = true;
+    setBound(destination);
     setChecking(true);
     setError(null);
     try {
       let verified = fileCheck;
       if (synthetic && !verified) {
         const fingerprints = await Promise.all(files.map(async f => ({ name: f.name, sha256: await sha256(f) })));
-        verified = await checkFiles(patientCode, fingerprints, !!existing);
+        verified = await checkFiles(patientCode, fingerprints, isExisting);
         if (verified.conflicts.length) {
           setFileCheck(verified);
           return;
@@ -171,24 +119,25 @@ export function UploadModal({ initialCode, onClose }: Props) {
       }
       const separate = verified?.conflicts.filter(c => choices.get(c.file) === "separate").map(c => c.file) ?? [];
       setResult(await upload.mutateAsync({
-        code: patientCode, files, dataClass: effectiveClass, aliases, separate, existing: !!existing,
+        code: patientCode, files, dataClass: effectiveClass, aliases: hasTables ? aliases : [], separate, existing: isExisting,
         revision: verified?.revision,
-        aliasesRevision: files.some(looksLikeTable) ? destination.aliasesRevision : undefined,
+        aliasesRevision: hasTables ? aliasesRevision : undefined,
       }));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        setFileCheck(null);
-        setChoices(new Map());
+        resetConflicts();
         await refetch();
       }
       setError(String((e as Error).message));
     } finally {
+      inFlight.current = false;
       setChecking(false);
     }
   };
 
-  const unresolved = conflicts?.some((c) => !choices.has(c.file)) ?? false;
-  const needsName = synthetic && !knownAliases.length && !aliases.length && tables?.some(t => t.names.length);
+  const cancel = () => {
+    if (!busy && !inFlight.current) onClose();
+  };
 
   if (result) {
     return (
@@ -213,7 +162,7 @@ export function UploadModal({ initialCode, onClose }: Props) {
 
   return (
     <Modal
-      opened onClose={() => { if (!busy) onClose(); }} title="Загрузка файлов пациента" size="lg" fullScreen={mobile}
+      opened onClose={cancel} title="Загрузка файлов пациента" size="lg" fullScreen={mobile}
       closeButtonProps={{ disabled: busy, "aria-label": "Закрыть загрузку" }}
       closeOnClickOutside={!files.length}
       onPaste={(event) => {
@@ -225,118 +174,9 @@ export function UploadModal({ initialCode, onClose }: Props) {
       }}
     >
       <Stack>
-        <Autocomplete
-          label="Код пациента"
-          description={
-            <span role="status" style={{ overflowWrap: "anywhere" }}>
-              {isError ? "Список карт недоступен." :
-                !patients ? "Загрузка списка карт…" :
-                ambiguous ? "Совпадает несколько кодов. Выберите точный код из списка." :
-                invalidCode ? "Проверьте код пациента." :
-                !patientCode ? "Выберите карту или введите новый код." :
-                partial ? "Найдено " + plural(suggestions.length, "совпадение", "совпадения", "совпадений") + ". Выберите карту из списка." :
-                <>{existing ? "Выбрана карта" : "Будет создана новая карта"} <strong>{patientCode}</strong></>}
-            </span>
-          }
-          placeholder="Поиск по части кода или новый код"
-          error={invalidCode ? "Код до 128 символов. Уберите разделители пути и служебные символы." : undefined}
-          data={isError ? [] : suggestions.map(p => p.code)}
-          filter={({ options }) => options}
-          renderOption={({ option }) => {
-            const patient = byCode.get(option.value);
-            return <Stack gap={2} miw={0}>
-              <Text fw={600} size="sm">{option.value}</Text>
-              {patient && <Text size="xs" c="dimmed">
-                {dataClassLabel(patient.data_class)} · {plural(patient.documents, "документ", "документа", "документов")}
-              </Text>}
-            </Stack>;
-          }}
-          maxDropdownHeight={mobile ? 195 : 245}
-          styles={{ option: { overflowWrap: "anywhere", whiteSpace: "normal" } }}
-          clearable
-          clearButtonProps={{ "aria-label": "Очистить код пациента" }}
-          spellCheck={false}
-          value={code}
-          onDropdownOpen={() => setSearching(true)}
-          onDropdownClose={() => setSearching(false)}
-          onOptionSubmit={value => {
-            const card = byCode.get(value);
-            if (card && files.length && !bound?.code && (!bound?.kind || bound.kind === card.data_class)) {
-              setBound({ code: card.code, kind: card.data_class, existing: true, aliasesRevision: card.aliases_revision });
-            }
-          }}
-          onChange={(value) => {
-            if (existing) setDataClass(null);
-            setNewCode(undefined);
-            setCode(value);
-            setError(null);
-          }}
-          onBlur={() => {
-            if (existing) setCode(existing.code);
-            if (files.length && !changed && patientCode && patients && !ambiguous && !invalidCode && !partial) setBound(destination);
-          }}
-          disabled={busy}
-          required
-        />
-        {isError && <Button variant="default" onClick={() => refetch()}>Повторить загрузку списка карт</Button>}
-        {partial ? (
-          <Group style={{ visibility: searching ? "hidden" : "visible" }}>
-            <Button size="xs" variant="default" disabled={searching} onClick={() => {
-              setNewCode(patientCode);
-              if (files.length && !bound?.code) setBound({ ...destination, kind: expert ? "synthetic" : dataClass });
-            }}>Использовать «{patientCode}» как новый код</Button>
-          </Group>
-        ) : existing ? (
-          <Group gap="xs">
-            <Text size="sm" fw={550}>{dataClassLabel(existing.data_class)}</Text>
-            <Text size="sm" c="dimmed">{plural(existing.documents, "документ", "документа", "документов")} в карте</Text>
-          </Group>
-        ) : expert ? (
-          <Text size="sm" fw={500}>Психиатр-эксперт может загружать только синтетические данные.</Text>
-        ) : (
-          <Select
-            label="Класс данных"
-            description="Для новой карты укажите класс данных."
-            data={DATA_CLASS_OPTIONS}
-            value={effectiveClass}
-            placeholder="Выберите класс данных"
-            onChange={(v) => {
-              setDataClass(v);
-              if (files.length && !changed && !bound?.kind) setBound({ ...destination, kind: v });
-            }}
-            allowDeselect={false}
-            disabled={!patients || isError || ambiguous || busy}
-          />
-        )}
-
-        {bound && changed && (
-          <Alert color="orange" title={aliasesChanged ? "Имена в карте изменились" :
-            createdElsewhere ? "Карта с этим кодом уже создана" : "Изменилось назначение файлов"}>
-            <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-              {aliasesChanged ? "Сверьте заново, чьи ответы брать из таблицы. Файлы ещё не загружены."
-                : createdElsewhere ? <>Вы собирались создать новую карту. Проверьте, относятся ли файлы к карте <strong>{patientCode}</strong>, или введите другой код.</>
-                : <>Вы выбрали файлы {bound.code ? <>для карты <strong>{bound.code}</strong></> : "до ввода кода"}
-                  {bound.kind && <> (класс «{dataClassLabel(bound.kind)}»)</>}. Отправка приостановлена.</>}
-            </Text>
-            <Group gap="xs" mt="xs">
-              {!createdElsewhere && (bound.code !== patientCode || bound.kind !== effectiveClass) ? <Button size="xs" variant="default" onClick={() => {
-                setCode(bound.code);
-                setDataClass(bound.kind);
-              }}>Вернуть выбор</Button> : null}
-              {patientCode && (synthetic || prepared) && !incompatible && (!bound.kind || bound.kind === effectiveClass) && (
-                <Button size="xs" onClick={() => {
-                  resetChecks();
-                  setBound(destination);
-                }}>{aliasesChanged ? "Проверить имена" : bound.code === patientCode && existing ? "Добавить в эту карту" : "Перенести файлы"}</Button>
-              )}
-              <Button size="xs" variant="subtle" color="red" onClick={() => {
-                resetChecks();
-                setFiles([]);
-                setBound(null);
-              }}>Убрать все файлы</Button>
-            </Group>
-          </Alert>
-        )}
+        <PatientPicker patient={patient} selection={selection} busy={busy} clearError={() => setError(null)}
+          transfer={() => { resetChecks(); setBound(destination); }}
+          clearFiles={() => { resetChecks(); setFiles([]); setBound(null); }} />
         {effectiveClass === "personal" && (
           <Alert color="orange" title="Персональные данные остаются на вашем компьютере">
             Перед загрузкой подготовьте обезличенную копию на своём компьютере и проверьте отчёт.
@@ -397,11 +237,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
                       if (files.length === 1) {
                         resetChecks();
                         setBound(null);
-                      }
+                      } else resetConflicts();
                       setFiles(files.filter((x) => x !== f));
-                      setFileCheck(null);
-                      setChoices(new Map());
-                      setError(null);
                     }}
                   />
                 </Group>
@@ -429,34 +266,8 @@ export function UploadModal({ initialCode, onClose }: Props) {
           onChange={setAliases}
         />}
 
-        {conflicts && !changed && (
-          <Alert color="yellow" icon={<IconAlertTriangle />} title="Файлы с такими именами уже загружены">
-            <Stack gap="sm">
-              <Text size="sm">
-                Содержимое отличается. Это исправленная версия прежнего файла или другой документ?
-              </Text>
-              {conflicts.map((c) => (
-                <Stack key={c.file} gap={4}>
-                  <Text size="sm" fw={500}>
-                    {c.file}{" "}
-                    <Text span size="xs" c="dimmed">
-                      (прежний загружен {formatDateTime(c.existing_received_at)})
-                    </Text>
-                  </Text>
-                  <Radio.Group
-                    value={choices.get(c.file) ?? null}
-                    onChange={(v) => setChoices(new Map(choices).set(c.file, v as Choice))}
-                  >
-                    <Group gap="lg" mt={4}>
-                      <Radio size="sm" disabled={busy} value="version" label="Исправленная версия прежнего" />
-                      <Radio size="sm" disabled={busy} value="separate" label="Другой документ, сохранить отдельно" />
-                    </Group>
-                  </Radio.Group>
-                </Stack>
-              ))}
-            </Stack>
-          </Alert>
-        )}
+        {conflicts && !changed && <FileConflicts conflicts={conflicts} choices={choices} busy={busy}
+          onChoice={(file, value) => setChoices(previous => new Map(previous).set(file, value))} />}
 
         {error && !createdElsewhere && !aliasesChanged && (
           <Alert color="red" title="Не удалось загрузить">
@@ -465,16 +276,15 @@ export function UploadModal({ initialCode, onClose }: Props) {
         )}
 
         <Group justify="flex-end" mt="xs">
-          <Button variant="default" disabled={busy} onClick={onClose}>
+          <Button variant="default" disabled={busy} onClick={cancel}>
             Отмена
           </Button>
           <Button
             onClick={submit}
-            loading={checking || upload.isPending}
-            disabled={changed || incompatible || needsPreview || (!synthetic && !prepared) || !patientCode || files.length === 0 || unresolved || readingNames ||
-              !!needsName || (tableFiles.length > 0 && !tables)}
+            loading={busy}
+            disabled={!canSubmit}
           >
-            {patientCode && !partial && !existing && !ambiguous && !invalidCode && patients && !isError ? "Создать карту и загрузить" : "Загрузить"}
+            {patient.ready && !existing ? "Создать карту и загрузить" : "Загрузить"}
           </Button>
         </Group>
       </Stack>

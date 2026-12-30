@@ -2,6 +2,7 @@ import { Alert, Checkbox, Loader, Group, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import type { TableNames } from "../../api/types";
 import { nameKey, plural } from "../../lib/format";
+import { mergeNames } from "./tableNames";
 
 interface Props {
   disabled?: boolean;
@@ -11,26 +12,6 @@ interface Props {
   known: string[];
   selected: string[];
   onChange: (names: string[]) => void;
-}
-
-interface FoundName {
-  name: string;
-  rows: number;
-  files: string[];
-}
-
-/** Имена из всех таблиц, совпадающие по ключу сравнения, — одно имя. */
-export function mergeNames(tables: TableNames[]): FoundName[] {
-  const byKey = new Map<string, FoundName>();
-  for (const t of tables) {
-    for (const n of t.names) {
-      const item = byKey.get(nameKey(n.name)) ?? { name: n.name, rows: 0, files: [] };
-      item.rows += n.rows;
-      item.files.push(t.file);
-      byKey.set(nameKey(n.name), item);
-    }
-  }
-  return [...byKey.values()];
 }
 
 const rowsText = (n: number) => plural(n, "строка", "строки", "строк");

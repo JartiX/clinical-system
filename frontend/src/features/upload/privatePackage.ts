@@ -1,11 +1,13 @@
 import { sha256 } from "../../lib/format";
 
+export const isPrivatePackage = (file: File) => /\.deidentified\.json$/i.test(file.name);
+
 const safeName = /^(?:выписка|беседа родственника|беседа|консультация|осмотр психиатра|документ|анкета) [a-f0-9]{16}(?: \d{4}-\d\d-\d\d)?\.(?:csv|txt)$/;
 
 /** До любого запроса собираем новые файлы только из подтверждённых полей. */
 export async function readPrivatePackage(code: string, selected: File[]) {
   const invalid = new Error("Выберите неизменённый approved.deidentified.json для указанного кода пациента.");
-  if (selected.length !== 1 || !selected[0].name.endsWith(".deidentified.json")) throw invalid;
+  if (selected.length !== 1 || !isPrivatePackage(selected[0])) throw invalid;
   let packet;
   try {
     packet = JSON.parse(await selected[0].text());

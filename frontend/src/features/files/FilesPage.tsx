@@ -2,6 +2,7 @@ import { Alert, Badge, Button, Card, Group, Loader, Paper, Stack, Table, Text, T
 import { IconArrowBackUp, IconFileOff, IconInfoCircle, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useParams } from "react-router-dom";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { useFiles } from "../../api/queries";
 import type { SourceFileRow } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
@@ -71,6 +72,16 @@ export function FilesPage() {
   const { data, isLoading, error } = useFiles(code);
   const compact = useIsCompact();
   const [action, setAction] = useState<Action>(null);
+  const { notify, dismiss } = useScopedNotice(code);
+  const openAction = (next: Action) => {
+    dismiss();
+    setAction(next);
+  };
+  const closeAction = () => setAction(null);
+  const saved = (message: string) => {
+    closeAction();
+    notify({ color: "green", message });
+  };
 
   if (isLoading) return <Loader />;
   if (error) return <Text c="red">{error.message}</Text>;
@@ -101,7 +112,7 @@ export function FilesPage() {
                   {formatDateTime(f.received_at)} · {formatSize(f.size)} · {outcome(f)}
                 </Text>
                 {f.status_reason && <Text size="sm">Причина отзыва: {f.status_reason}</Text>}
-                <Actions f={f} onAction={setAction} />
+                <Actions f={f} onAction={openAction} />
               </Stack>
             </Card>
           ))}
@@ -141,7 +152,7 @@ export function FilesPage() {
                       )}
                     </Table.Td>
                     <Table.Td>
-                      <Actions f={f} onAction={setAction} />
+                      <Actions f={f} onAction={openAction} />
                     </Table.Td>
                   </Table.Tr>
                 ))}
@@ -151,9 +162,9 @@ export function FilesPage() {
         )
       )}
 
-      {action?.kind === "retract" && <RetractFileModal file={action.file} onClose={() => setAction(null)} />}
-      {action?.kind === "restore" && <RestoreFileModal file={action.file} onClose={() => setAction(null)} />}
-      {action?.kind === "delete" && <DeleteFileModal file={action.file} onClose={() => setAction(null)} />}
+      {action?.kind === "retract" && <RetractFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
+      {action?.kind === "restore" && <RestoreFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
+      {action?.kind === "delete" && <DeleteFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
     </Stack>
   );
 }

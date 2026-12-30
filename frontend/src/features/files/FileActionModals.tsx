@@ -1,42 +1,39 @@
 import { Alert, Button, Code, Group, Modal, Stack, Text, TextInput, Textarea } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useState, type ReactNode } from "react";
 import { useDeleteFile, useRestoreFile, useRetractFile } from "../../api/queries";
 import type { SourceFileRow } from "../../api/types";
+import { useSingleAction } from "../../lib/useSingleAction";
 import { useIsMobile } from "../../lib/useIsMobile";
 
 interface Props {
   file: SourceFileRow;
   onClose: () => void;
+  saved: (message: string) => void;
 }
 
-function ActionModal(props: { title: string; onClose: () => void; children: ReactNode }) {
+function ActionModal(props: { title: string; onClose: () => void; pending: boolean; error: Error | null; children: ReactNode }) {
   const mobile = useIsMobile();
   return (
-    <Modal opened onClose={props.onClose} title={props.title} fullScreen={mobile} size="lg">
-      {props.children}
+    <Modal opened onClose={() => !props.pending && props.onClose()} title={props.title} fullScreen={mobile} size="lg"
+      closeButtonProps={{ disabled: props.pending }}>
+      {props.error && <Alert mb="sm" color="red" title="Не получилось">{props.error.message}</Alert>}
+      <fieldset disabled={props.pending} inert={props.pending} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {props.children}
+      </fieldset>
     </Modal>
   );
 }
 
-const fail = (e: unknown) =>
-  notifications.show({ color: "red", title: "Не получилось", message: String((e as Error).message) });
-
-export function RetractFileModal({ file, onClose }: Props) {
+export function RetractFileModal({ file, onClose, saved }: Props) {
   const retract = useRetractFile();
   const [reason, setReason] = useState("");
-  const submit = async () => {
-    try {
-      await retract.mutateAsync({ id: file.id, reason });
-      notifications.show({ color: "green", message: `Файл «${file.file_name}» отозван` });
-      onClose();
-    } catch (e) {
-      fail(e);
-    }
-  };
+  const run = useSingleAction(retract, file.id);
+  const submit = () => run({ id: file.id, reason }, {
+    onSuccess: () => saved(`Файл «${file.file_name}» отозван`),
+  });
   return (
-    <ActionModal title="Отозвать файл" onClose={onClose}>
+    <ActionModal title="Отозвать файл" onClose={onClose} pending={retract.isPending} error={retract.error}>
       <Stack>
         <Text>
           Из системы уберётся всё, что получено из файла <b>«{file.file_name}»</b>: документов —{" "}
@@ -67,19 +64,14 @@ export function RetractFileModal({ file, onClose }: Props) {
   );
 }
 
-export function RestoreFileModal({ file, onClose }: Props) {
+export function RestoreFileModal({ file, onClose, saved }: Props) {
   const restore = useRestoreFile();
-  const submit = async () => {
-    try {
-      await restore.mutateAsync(file.id);
-      notifications.show({ color: "green", message: `Файл «${file.file_name}» снова используется` });
-      onClose();
-    } catch (e) {
-      fail(e);
-    }
-  };
+  const run = useSingleAction(restore, file.id);
+  const submit = () => run(file.id, {
+    onSuccess: () => saved(`Файл «${file.file_name}» снова используется`),
+  });
   return (
-    <ActionModal title="Вернуть файл" onClose={onClose}>
+    <ActionModal title="Вернуть файл" onClose={onClose} pending={restore.isPending} error={restore.error}>
       <Stack>
         <Text>
           Документы и измерения из файла <b>«{file.file_name}»</b> снова станут текущими. Если за это время появилась
@@ -98,21 +90,16 @@ export function RestoreFileModal({ file, onClose }: Props) {
   );
 }
 
-export function DeleteFileModal({ file, onClose }: Props) {
+export function DeleteFileModal({ file, onClose, saved }: Props) {
   const remove = useDeleteFile();
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState("");
-  const submit = async () => {
-    try {
-      await remove.mutateAsync({ id: file.id, reason, confirmName: confirm });
-      notifications.show({ color: "green", message: `Файл «${file.file_name}» удалён` });
-      onClose();
-    } catch (e) {
-      fail(e);
-    }
-  };
+  const run = useSingleAction(remove, file.id);
+  const submit = () => run({ id: file.id, reason, confirmName: confirm }, {
+    onSuccess: () => saved(`Файл «${file.file_name}» удалён`),
+  });
   return (
-    <ActionModal title="Удалить файл безвозвратно" onClose={onClose}>
+    <ActionModal title="Удалить файл безвозвратно" onClose={onClose} pending={remove.isPending} error={remove.error}>
       <Stack>
         <Alert color="red" variant="light" icon={<IconAlertTriangle />}>
           Файл и всё, что из него получено, будут стёрты без возможности восстановления. В истории останется только
