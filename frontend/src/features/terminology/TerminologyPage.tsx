@@ -1,12 +1,12 @@
 import {
   Alert, Badge, Button, Group, Loader, Modal, Paper, Select, Stack, Tabs, Text, TextInput, Title,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { DecisionDialog, type Decision } from "./DecisionDialog";
+import { TermNotice } from "./notice";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { IconChevronRight, IconPlus, IconSearch, IconVocabulary } from "@tabler/icons-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
-import { ApiError, enc, http } from "../../api/client";
 import { formatDateTime, nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
@@ -16,18 +16,10 @@ import { CsvWorkspace } from "./CsvWorkspace";
 import { BaseVersions } from "./BaseVersions";
 import { DictionaryVersions } from "./DictionaryVersions";
 import {
-  conceptKey, conceptMatches, factTypeLabel, factTypeOptions, icd10Pattern, normalizeIcd10, refreshTerminology,
-  statuses, terminologyUrl, useTerminology, type Concept, type DecisionStatus, type Proposal,
+  conceptKey, conceptMatches, factTypeLabel, factTypeOptions, generatedCode,
+  statuses, useTerminology, type Concept, type Proposal,
 } from "./terminology";
 import styles from "./Terminology.module.css";
-
-type Decision = { proposal: Proposal; status: DecisionStatus };
-
-const decisionActions: Record<DecisionStatus, { label: string; color: string; success: string }> = {
-  approved: { label: "Утвердить", color: "teal", success: "Предложение утверждено" },
-  rejected: { label: "Отклонить", color: "red", success: "Предложение отклонено" },
-  revoked: { label: "Отозвать", color: "red", success: "Запись отозвана из словаря" },
-};
 
 const pageSize = 12;
 
@@ -35,22 +27,25 @@ export function TerminologyPage() {
   const { role } = useUser();
   const glossary = useTerminology();
   const [tab, setTab] = useState<string | null>("concepts");
+  const notice = useScopedNotice(tab ?? "");
   const [proposalStatus, setProposalStatus] = useState<string | null>(role === "expert" ? "pending" : null);
   const [proposalPage, setProposalPage] = useState(1);
+  const [proposalSearch, setProposalSearch] = useState("");
   const [form, setForm] = useState<{ concept?: Concept } | null>(null);
   const [decision, setDecision] = useState<Decision | null>(null);
   const pending = glossary.data?.proposals.filter(item => item.status === "pending").length ?? 0;
   const [batchId, setBatchId] = useState<string | null>(null);
 
   return (
-    <Stack className={styles.page} gap="md">
+    <TermNotice.Provider value={notice.notify}>
+    <Stack className={styles.page} gap="md" onClickCapture={notice.dismiss} onChangeCapture={notice.dismiss}>
       <Group justify="space-between">
         <Group gap="xs" wrap="nowrap" className={styles.heading}>
           <IconVocabulary size={24} aria-hidden />
           <Title order={1} size="h2">Клинический словарь</Title>
         </Group>
         {(role === "doctor" || role === "expert") && (
-          <Button leftSection={<IconPlus size={16} />} onClick={() => setForm({})}>Предложить термин</Button>
+          <Button leftSection={<IconPlus size={16} />} onClick={() => setForm({})}>{role === "expert" ? "Добавить в словарь" : "Предложить термин"}</Button>
         )}
       </Group>
       <Text size="sm" c="dimmed">
@@ -85,7 +80,7 @@ export function TerminologyPage() {
             </Tabs.Panel>
             <Tabs.Panel value="proposals" pt="md">
               <ProposalList proposals={glossary.data.proposals} status={proposalStatus} setStatus={setProposalStatus}
-                page={proposalPage} setPage={setProposalPage}
+                page={proposalPage} setPage={setProposalPage} search={proposalSearch} setSearch={setProposalSearch}
                 openBatch={id => { setBatchId(id); setTab("csv"); }}
                 decide={role === "expert" ? setDecision : undefined} />
             </Tabs.Panel>
@@ -102,13 +97,19 @@ export function TerminologyPage() {
       </Tabs>
       {form && (
         <ProposalForm concept={form.concept} close={() => setForm(null)} onSubmitted={() => {
+          if (role === "expert") {
+            setTab("concepts");
+            return;
+          }
           setProposalStatus("pending");
+          setProposalSearch("");
           setProposalPage(1);
           setTab("proposals");
         }} />
       )}
       {decision && <DecisionDialog decision={decision} close={() => setDecision(null)} />}
     </Stack>
+    </TermNotice.Provider>
   );
 }
 
@@ -166,7 +167,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
                   </Text>}
                 </span>
                 <span className={styles.kind}>{factTypeLabel(item.fact_type)}</span>
-                <span className={styles.code}>{[item.code, item.unit].filter(Boolean).join(" · ") || "—"}</span>
+                <span className={styles.code}>{[!generatedCode(item.code) && item.code, item.unit].filter(Boolean).join(" · ") || "—"}</span>
                 <IconChevronRight size={17} aria-hidden />
               </button>
             </div>
@@ -179,7 +180,7 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
         {current ? <Stack style={{ overflowWrap: "anywhere" }}>
           <Stack gap={4}>
             <Title order={4}>{current.label}</Title>
-            <Text size="sm">{[factTypeLabel(current.fact_type), current.code, current.unit].filter(Boolean).join(" · ")}</Text>
+            <Text size="sm">{[factTypeLabel(current.fact_type), !generatedCode(current.code) && current.code, current.unit].filter(Boolean).join(" · ")}</Text>
             <Text size="sm" c="dimmed">{current.extension
               ? "Дополнение к базовому словарю. Эксперт может изменить формулировку или отозвать запись."
               : "Базовое понятие. Код, единица измерения и расчёты защищены."}</Text>
@@ -204,15 +205,17 @@ function ConceptList({ concepts, entries, proposeAlias, revoke }: {
             </Paper>
           ))}
           {!current.aliases.length && <Text size="sm" c="dimmed">Дополнительных синонимов пока нет.</Text>}
-          {proposeAlias && <Button variant="light" onClick={() => { setDetail(null); proposeAlias(current); }}>Предложить синоним</Button>}
+          {proposeAlias && <Button variant="light" onClick={() => { setDetail(null); proposeAlias(current); }}>{revoke ? "Добавить синоним" : "Предложить синоним"}</Button>}
         </Stack> : <Alert color="orange">Эта запись больше не действует. История сохранена в предложениях.</Alert>}
       </Modal>}
     </Stack>
   );
 }
 
-function ProposalList({ proposals, status, setStatus, page, setPage, decide, openBatch }: {
+function ProposalList({ proposals, status, setStatus, page, setPage, search, setSearch, decide, openBatch }: {
   proposals: Proposal[];
+  search: string;
+  setSearch: (value: string) => void;
   status: string | null;
   setStatus: (value: string | null) => void;
   page: number;
@@ -220,7 +223,6 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
   decide?: (decision: Decision) => void;
   openBatch: (id: string) => void;
 }) {
-  const [search, setSearch] = useState("");
   const listTop = useRef<HTMLDivElement>(null);
   const matching = proposals.filter(item => (!status || item.status === status) &&
     nameKey([item.label, item.alias, item.code, item.created_by, item.reviewed_by, item.updated_by].join(" ")).includes(nameKey(search)));
@@ -241,6 +243,7 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
       <Text size="sm" c="dimmed" role="status">
         {matching.length
           ? plural(matching.length, "предложение", "предложения", "предложений")
+          : search.trim() ? "Нет совпадений. Измените условия поиска."
           : status === "pending" ? "Предложений на проверке нет."
           : status ? "Предложений с выбранным статусом нет." : "Предложений пока нет."}
       </Text>
@@ -256,7 +259,7 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
                 <Text fw={600}>{item.alias ?? item.label}</Text>
                 {item.alias && <Text size="sm">Понятие — {item.label}</Text>}
                 <Text size="sm" c="dimmed">
-                  {[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}
+                  {[factTypeLabel(item.fact_type), !generatedCode(item.code) && item.code, item.unit].filter(Boolean).join(" · ")}
                 </Text>
                 <Text size="xs" c="dimmed">Автор — {item.created_by} · {formatDateTime(item.created_at)}</Text>
                 <EditTerm entry={item} />
@@ -288,62 +291,5 @@ function ProposalList({ proposals, status, setStatus, page, setPage, decide, ope
       )}
       {totalPages > 1 && <PageNavigation returnTo={listTop} total={totalPages} value={currentPage} onChange={setPage} />}
     </Stack>
-  );
-}
-
-function DecisionDialog({ decision: { proposal, status }, close }: { decision: Decision; close: () => void }) {
-  const mobile = useIsMobile();
-  const client = useQueryClient();
-  const action = decisionActions[status];
-  const requiresCode = status === "approved" && proposal.fact_type === "diagnosis" && !proposal.alias;
-  const [code, setCode] = useState(proposal.code ?? "");
-  const diagnosisCode = normalizeIcd10(code);
-  const invalidCode = requiresCode && !icd10Pattern.test(diagnosisCode);
-  const decide = useMutation({
-    mutationFn: () => http.post(terminologyUrl + "/" + enc(proposal.id) + "/decision", {
-      status,
-      version: proposal.version,
-      code: requiresCode ? diagnosisCode : undefined,
-    }),
-    onSuccess: () => {
-      void refreshTerminology(client);
-      notifications.show({ color: "teal", message: action.success });
-      close();
-    },
-    onError: error => {
-      if (error instanceof ApiError && error.status === 409) void refreshTerminology(client);
-    },
-  });
-  return (
-    <Modal opened fullScreen={mobile} title={action.label + " предложение"}
-      onClose={() => !decide.isPending && close()} closeButtonProps={{ "aria-label": "Закрыть" }}>
-      <form onSubmit={event => {
-        event.preventDefault();
-        if (!invalidCode && !decide.isPending) decide.mutate();
-      }}>
-        <Stack>
-          <Text fw={600}>{proposal.alias ?? proposal.label}</Text>
-          {proposal.alias && <Text size="sm">Синоним понятия «{proposal.label}»</Text>}
-          {status === "approved" && <Text size="sm">После утверждения запись будет использоваться при извлечении фактов.</Text>}
-          {status === "revoked" && (
-            <Alert color="orange">
-              {proposal.alias
-                ? "Синоним перестанет использоваться при новых запусках извлечения."
-                : "Понятие и его синонимы перестанут использоваться при новых запусках извлечения. Ожидающие синонимы этого источника будут отклонены."}
-            </Alert>
-          )}
-          {requiresCode && (
-            <TextInput label="Код МКБ-10" required placeholder="Например, F41.1" maxLength={6} value={code}
-              error={!!diagnosisCode && invalidCode && "Введите код в формате F41 или F41.1."}
-              disabled={decide.isPending} onChange={event => setCode(event.currentTarget.value)} />
-          )}
-          {decide.error && <Alert color="red" title="Не удалось сохранить решение">{decide.error.message}</Alert>}
-          <Group justify="flex-end">
-            <Button variant="default" disabled={decide.isPending} onClick={close}>Отмена</Button>
-            <Button type="submit" color={action.color} loading={decide.isPending} disabled={invalidCode}>{action.label}</Button>
-          </Group>
-        </Stack>
-      </form>
-    </Modal>
   );
 }

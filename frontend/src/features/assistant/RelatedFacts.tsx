@@ -6,7 +6,7 @@ import { enc } from "../../api/client";
 import { PageNavigation } from "../../components/PageNavigation";
 import { nameKey, plural } from "../../lib/format";
 import {
-  actions, authors, colors, factDate, needsComparison, statuses, types, type Fact, type RelatedGroup,
+  actionLabel, actions, authors, colors, factDate, needsComparison, statuses, types, type Fact, type RelatedGroup,
 } from "../facts/facts";
 import type { AssistantProps } from "./common";
 import type { ReviewSelection } from "./FactReview";
@@ -28,7 +28,7 @@ function statement(item: Fact) {
   if (item.missing) return "Значение отсутствует";
   const flags = [item.uncertain && "Под вопросом", item.negated && item.action !== "not_taking" && "Отрицание"];
   if (item.fact_type === "medication") {
-    const action = actions[item.action ?? "mention"];
+    const action = actionLabel(item) ?? actions.mention;
     const basis = item.intent === "prescription" && item.action !== "prescribed" ? "Назначение"
       : item.intent === "actual" && !["taking", "not_taking"].includes(item.action ?? "") ? "Фактический приём" : "";
     return [...flags, basis, action, item.dose, item.frequency].filter(Boolean).join(" · ");
@@ -45,8 +45,9 @@ function transition(change: RelatedGroup["changes"][number], byId: Map<string, F
   const label = change.kind === "frequency" ? "Частота" : change.kind === "dose" ? "Доза" : "";
   const basis = before.intent === "prescription" ? "по назначению" : "по сообщению о приёме";
   const value = (item: Fact) => {
-    if (change.kind === "dose") return item.dose;
-    if (change.kind === "frequency") return item.frequency;
+    if (change.kind === "dose" || change.kind === "frequency") {
+      return [actionLabel(item), item[change.kind] || "Не указано"].filter(Boolean).join(" · ");
+    }
     return statement(item);
   };
   return (label ? label + " " + basis + " · " : "") +

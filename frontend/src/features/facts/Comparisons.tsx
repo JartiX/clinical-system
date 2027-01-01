@@ -15,11 +15,14 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useSingleAction } from "../../lib/useSingleAction";
 import { enc, http } from "../../api/client";
 import { formatDate, formatDateTime, plural } from "../../lib/format";
 import {
+  afterComparison,
   authors,
   colors,
+  comparisonKey,
   comparisonLabels,
   factDate,
   needsComparison,
@@ -51,7 +54,6 @@ type Props = {
 
 export function Comparisons({ groups, active, select, ...props }: Props) {
   const [archive, setArchive] = useState(false);
-  const [notice, setNotice] = useState<string>();
   const focused = groups.find(g => g.id === active);
   const completed = focused ? !needsComparison(focused) : archive;
   const rows = groups.filter(g => needsComparison(g) !== completed);
@@ -59,23 +61,13 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
   const count = groups.filter(needsComparison).length;
   const visited = groups.length - count;
   const switchList = (next: boolean) => {
-    setNotice(undefined);
     setArchive(next);
     select();
   };
   const finish = (decision: ComparisonDecision) => {
-    const pending = decision === "unresolved";
-    const outcome = pending ? "Группа остаётся на сверке." :
-      completed ? "Решение обновлено." : "Группа перенесена в «Сверенные».";
-    setNotice("Сохранено · " + comparisonLabels[decision] + ". " + outcome);
-    if (pending) {
-      setArchive(false);
-      select(current.id);
-    } else {
-      setArchive(completed);
-      const index = rows.indexOf(current);
-      select(completed ? current.id : rows[index + 1]?.id ?? rows[index - 1]?.id);
-    }
+    const next = afterComparison(rows, current, decision);
+    setArchive(next.archive);
+    select(next.id);
   };
   return (
     <Stack gap="sm">
@@ -94,7 +86,6 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
               Сверенные · {visited}
             </Button>
           </Group>
-          {notice && <Text size="sm" role="status" c="var(--accent)">{notice}</Text>}
           {current ? (
             <div className={rows.length > 1 ? styles.comparisonGrid : undefined}>
               {rows.length > 1 && <Stack gap={4} style={{ maxHeight: "45vh", overflowY: "auto", minWidth: 0 }}>
@@ -111,7 +102,7 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
                       aria-pressed={g === current}
                       bg={g === current ? "var(--mantine-primary-color-light)" : undefined}
                       style={{ cursor: "pointer", color: "inherit", overflowWrap: "anywhere" }}
-                      onClick={() => { setNotice(undefined); select(g.id); }}
+                      onClick={() => select(g.id)}
                     >
                       <Text fw={600} size="sm">
                         {item.label} · {g.entries.length}
@@ -128,7 +119,7 @@ export function Comparisons({ groups, active, select, ...props }: Props) {
                   );
                 })}
               </Stack>}
-              <ComparisonDetail key={current.id + (current.revision ?? "")} group={current} finish={finish} {...props} />
+              <ComparisonDetail key={comparisonKey(current)} group={current} finish={finish} {...props} />
             </div>
           ) : (
             <Paper withBorder p="md" role="status">
@@ -178,7 +169,9 @@ function ComparisonDetail({
     mutationFn: () => http.post<Advice>(base + "/comparisons/assist", { ...target, left, right }),
     onSettled: () => client.invalidateQueries({ queryKey: ["patient", code, "history"] }),
   });
-  const disabled = save.isPending || busy || advice.isPending;
+  const disabled = save.isPending || save.isSuccess || busy || advice.isPending;
+  const saveOnce = useSingleAction(save);
+  const adviseOnce = useSingleAction(advice);
   const ids = Array.from(new Set(group.entries.map((r) => r.fact_id)));
   const [seen, setSeen] = useState(new Set([0, 1]));
   const showEntry = (i: number, side: number) => {
@@ -214,6 +207,7 @@ function ComparisonDetail({
             {authors[fact.author]} · {factDate(fact)}
             {fact.date_origin === "document" && " по документу"}
           </Text>
+          {fact.fact_type === "medication" && <Text size="sm">{summary(fact)}</Text>}
           <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
             {src.before}
             <Mark color="yellow">{src.quote}</Mark>
@@ -273,7 +267,7 @@ function ComparisonDetail({
               size="xs"
               loading={advice.isPending}
               disabled={disabled}
-              onClick={() => advice.mutate()}
+              onClick={() => adviseOnce()}
             >
               Сравнить с моделью
             </Button>
@@ -311,12 +305,16 @@ function ComparisonDetail({
             variant="default"
             size="sm"
             disabled={disabled || group.decision === d || (d !== "unresolved" && seen.size < count)}
-            onClick={() => save.mutate(d, { onSuccess: () => finish(d) })}
+            onClick={() => saveOnce(d, { onSuccess: () => finish(d) })}
           >
             {comparisonLabels[d]}
           </Button>
         ))}
-        {revising && <Button variant="subtle" size="sm" disabled={disabled} onClick={() => setRevising(false)}>Отмена</Button>}
+        {revising && <Button variant="subtle" size="sm" disabled={disabled} onClick={() => {
+          save.reset();
+          advice.reset();
+          setRevising(false);
+        }}>Отмена</Button>}
       </Group>
       </>}
       {save.error && (

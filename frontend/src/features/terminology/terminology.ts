@@ -56,10 +56,12 @@ export type Proposal = {
 
 type Terminology = { terms: Concept[]; proposals: Proposal[] };
 
-export const useTerminology = (enabled = true) => useQuery({
+export const useTerminology = (enabled = true, refetchOnMount = true) => useQuery({
   queryKey: terminologyKey,
   queryFn: () => http.get<Terminology>(terminologyUrl),
   enabled,
+  refetchOnMount,
+  refetchOnWindowFocus: true,
 });
 
 export function refreshTerminology(client: QueryClient) {
@@ -82,6 +84,17 @@ export function conceptKey(concept: Concept) {
 }
 
 export const icd10Pattern = /^[A-Z]\d{2}(?:\.\d{1,2})?$/;
+
+export const codeFields: Record<string, { label: string; example: string; limit: number; pattern: RegExp }> = {
+  diagnosis: { label: "Код МКБ-10", example: "F41.1", limit: 6, pattern: icd10Pattern },
+  medication: { label: "Код АТХ", example: "N06AB10", limit: 7, pattern: /^[A-Z]\d{2}[A-Z]{2}\d{2}$/ },
+  measurement: { label: "Код LOINC", example: "39156-5", limit: 7, pattern: /^\d{4,5}-\d$/ },
+};
+
+// Служебный идентификатор сохраняет связь с понятием при переименовании.
+export function generatedCode(code?: string | null) {
+  return /^local:[0-9a-f]{12}5[0-9a-f]{3}[89ab][0-9a-f]{15}$/i.test(code?.trim() ?? "");
+}
 
 export function normalizeIcd10(code: string) {
   const cyrillic = "АВСЕКМНОРТХУФ";

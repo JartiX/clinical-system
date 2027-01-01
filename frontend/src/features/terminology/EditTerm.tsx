@@ -1,5 +1,6 @@
+import { useSingleAction } from "../../lib/useSingleAction";
 import { Alert, Badge, Button, Checkbox, Group, Loader, Modal, Paper, Stack, Text, TextInput } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { useTermNotice } from "./notice";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, enc, http } from "../../api/client";
@@ -7,7 +8,9 @@ import { formatDateTime } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUser } from "../access/session";
 import { importsKey } from "./csv";
-import { type Proposal, factTypeLabel, refreshTerminology, statuses, terminologyUrl } from "./terminology";
+import {
+  type Proposal, codeFields, factTypeLabel, generatedCode, refreshTerminology, statuses, terminologyUrl,
+} from "./terminology";
 
 export function EditTerm({ entry, onSaved }: { entry: Proposal; onSaved?: () => void }) {
   const [dialog, open] = useState<"history" | "edit" | null>(null);
@@ -30,6 +33,7 @@ function Editor({ entry, history, close, onSaved }: {
 }) {
   const mobile = useIsMobile();
   const client = useQueryClient();
+  const notify = useTermNotice();
   const [snapshot] = useState(entry);
   const url = terminologyUrl + "/" + enc(snapshot.id);
   const versions = useQuery({
@@ -43,6 +47,10 @@ function Editor({ entry, history, close, onSaved }: {
   const [checked, setChecked] = useState(false);
   const draft = snapshot.status === "pending";
   const attributes = draft && !snapshot.alias;
+  const internal = generatedCode(snapshot.code);
+  const codeField = codeFields[snapshot.fact_type];
+  const editCode = attributes && !internal && (!!codeField || !!snapshot.code);
+  const editUnit = attributes && snapshot.fact_type === "measurement";
   const changed = label.trim() !== (snapshot.alias ?? snapshot.label) ||
     code.trim() !== (snapshot.code ?? "") || unit.trim() !== (snapshot.unit ?? "");
   const refresh = () => {
@@ -53,17 +61,23 @@ function Editor({ entry, history, close, onSaved }: {
     mutationFn: () => http.post(url + "/edit", {
       version: snapshot.version,
       label: label.trim(),
-      ...(attributes ? { code: code.trim() || null, unit: unit.trim() || null } : {}),
+      ...(editCode && code.trim() !== (snapshot.code ?? "") ? { code: code.trim() || null } : {}),
+      ...(editUnit && unit.trim() !== (snapshot.unit ?? "") ? { unit: unit.trim() || null } : {}),
     }),
     onSuccess: () => {
       refresh();
-      notifications.show({ color: "teal", message: draft ? "Предложение обновлено" : "Новая версия опубликована" });
+      notify({ color: "teal", message: draft ? "Предложение обновлено" : "Новая версия опубликована" });
       close();
       onSaved?.();
     },
     onError: (error) => { if (error instanceof ApiError && error.status === 409) refresh(); },
   });
+  const mutationOnce = useSingleAction(mutation);
   const stale = snapshot.version !== entry.version;
+  const changedInput = () => {
+    setChecked(false);
+    if (mutation.error instanceof ApiError && mutation.error.status === 422) mutation.reset();
+  };
   const canSubmit = checked && changed && !!label.trim() && !stale && !mutation.isPending;
   return (
     <Modal opened fullScreen={mobile} size="lg" closeButtonProps={{ "aria-label": "Закрыть" }}
@@ -83,7 +97,7 @@ function Editor({ entry, history, close, onSaved }: {
                 </Group>
                 <Text fw={600}>{item.alias ?? item.label}</Text>
                 {item.alias && <Text size="sm">Синоним понятия «{item.label}»</Text>}
-                <Text size="sm">{[factTypeLabel(item.fact_type), item.code, item.unit].filter(Boolean).join(" · ")}</Text>
+                <Text size="sm">{[factTypeLabel(item.fact_type), !generatedCode(item.code) && item.code, item.unit].filter(Boolean).join(" · ")}</Text>
                 <Text c="dimmed" size="xs">
                   {item.updated_by || item.reviewed_by || item.created_by} · {formatDateTime(item.updated_at || item.reviewed_at || item.created_at)}
                 </Text>
@@ -92,9 +106,12 @@ function Editor({ entry, history, close, onSaved }: {
           ))}
         </Stack>
       ) : (
-        <form autoComplete="off" onSubmit={(event) => { event.preventDefault(); if (canSubmit) mutation.mutate(); }}>
+        <form autoComplete="off" onSubmit={(event) => { event.preventDefault(); if (canSubmit) mutationOnce(); }}>
           <Stack style={{ overflowWrap: "anywhere" }}>
-            <Text size="sm" c="dimmed">Версия {snapshot.version} · {factTypeLabel(snapshot.fact_type)}</Text>
+            <Text size="sm" c="dimmed">
+              {[factTypeLabel(snapshot.fact_type), !attributes && !internal && snapshot.code, !attributes && snapshot.unit]
+                .filter(Boolean).join(" · ")}
+            </Text>
             <Text fw={600}>{snapshot.alias ?? snapshot.label}</Text>
             {snapshot.alias && <Text size="sm">Синоним понятия «{snapshot.label}»</Text>}
             {!draft && <Alert color="orange" title="Изменение общего словаря">
@@ -103,18 +120,16 @@ function Editor({ entry, history, close, onSaved }: {
               {" "}Проверенные записи в картах сохранятся.
             </Alert>}
             <TextInput label={snapshot.alias ? "Формулировка синонима" : "Название понятия"} value={label}
-              required maxLength={120} onChange={(e) => { setLabel(e.currentTarget.value); setChecked(false); }} />
-            {attributes ? (
-              <>
-                <TextInput label="Код" value={code} maxLength={128} placeholder="Необязательно"
-                  onChange={(e) => { setCode(e.currentTarget.value); setChecked(false); }} />
-                {snapshot.fact_type === "measurement" && <TextInput label="Единица измерения" value={unit} maxLength={32}
-                  onChange={(e) => { setUnit(e.currentTarget.value); setChecked(false); }} />}
-                <Text size="xs" c="dimmed">Изменения затронут и ожидающие синонимы этого понятия.</Text>
-              </>
-            ) : <Text size="sm">{[snapshot.code, snapshot.unit].filter(Boolean).join(" · ")}</Text>}
-            <Checkbox label={draft ? "Проверил формулировку и отсутствие персональных данных" : "Проверил смысл, код и отсутствие персональных данных"}
-              checked={checked} onChange={(e) => setChecked(e.currentTarget.checked)} />
+              required maxLength={120} disabled={mutation.isPending}
+              onChange={(e) => { setLabel(e.currentTarget.value); changedInput(); }} />
+            {editCode && <TextInput label={snapshot.code?.startsWith("local:") ? "Локальный код" : codeField?.label ?? "Код"}
+              value={code} maxLength={128} placeholder="Необязательно"
+              disabled={mutation.isPending} onChange={(e) => { setCode(e.currentTarget.value); changedInput(); }} />}
+            {editUnit && <TextInput label="Единица измерения" value={unit} maxLength={32}
+              disabled={mutation.isPending} onChange={(e) => { setUnit(e.currentTarget.value); changedInput(); }} />}
+            {attributes && <Text size="xs" c="dimmed">Изменения относятся и к ожидающим проверки синонимам этого понятия.</Text>}
+            <Checkbox label={code.trim() && !internal ? "Проверил смысл, код и отсутствие персональных данных" : "Проверил смысл и отсутствие персональных данных"}
+              disabled={mutation.isPending} checked={checked} onChange={(e) => setChecked(e.currentTarget.checked)} />
             {stale && <Alert color="orange">Запись уже изменилась. Откройте актуальную версию.</Alert>}
             {mutation.error && <Alert color="red">{mutation.error.message}</Alert>}
             <Group justify="flex-end">

@@ -36,10 +36,11 @@ export const importsUrl = terminologyUrl + "/imports";
 export const importsKey = ["terminology-imports"] as const;
 export const batchKey = (id: string) => [...importsKey, id] as const;
 export const batchUrl = (id: string) => importsUrl + "/" + enc(id);
+export const csvMaxSize = 2 * 1024 * 1024;
 export const csvRowsPerPage = 12;
 
 export const previewStatus: Record<PreviewStatus, { label: string; color: string }> = {
-  new: { label: "Новое предложение", color: "blue" },
+  new: { label: "Новая запись", color: "blue" },
   duplicate: { label: "Дубль", color: "gray" },
   conflict: { label: "Конфликт", color: "orange" },
   invalid: { label: "Ошибка", color: "red" },
@@ -65,6 +66,8 @@ export async function downloadFile(path: string, filename: string) {
 }
 
 export function updateBatch(client: QueryClient, batch: BatchDetail) {
+  // Запущенное до решения чтение не должно вернуть старый состав очереди.
+  void client.cancelQueries({ queryKey: batchKey(batch.id), exact: true });
   client.setQueryData(batchKey(batch.id), batch);
   void client.invalidateQueries({ queryKey: importsKey, exact: true });
   void refreshTerminology(client);

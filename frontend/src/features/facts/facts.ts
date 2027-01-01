@@ -27,13 +27,24 @@ export const actions: Record<string, string> = {
   start: "Начало приёма",
   change: "Смена дозы",
   stop: "Отмена",
-  taking: "Принимает",
+  taking: "Приём",
   prescribed: "Назначено",
   mention: "Упоминание",
-  not_taking: "Не принимает",
+  not_taking: "Отсутствие приёма",
 };
 export const methods = { rules: "Правила", model: "Модель", manual: "Вручную" };
 export const eventIntents = { prescription: "План или направление", actual: "Событие состоялось", mention: "Только упоминание" };
+export const medicationIntents = { actual: "Фактический приём", prescription: "Назначение", mention: "Упоминание" };
+export const reviewReasons = {
+  question: "В цитате задан вопрос. Ответ, подтверждающий сведения о пациенте, не найден.",
+  condition: "В цитате описано условие рекомендации. Оно само по себе не подтверждает, что событие произошло.",
+  heading: "Это заголовок или поле формы. Для отдельной записи нужно заполненное значение или описание события.",
+  example: "В цитате приведён пример или общее пояснение. Проверьте, относится ли оно к пациенту.",
+  normal: "В источнике описано обычное состояние. Проверьте, нужно ли выделять его как самостоятельный факт.",
+  unrelated: "Фрагмент может относиться к другому человеку или к соседнему утверждению.",
+  unsupported: "В цитате недостаточно сведений, чтобы подтвердить это утверждение.",
+} as const;
+export type ReviewAdvice = keyof typeof reviewReasons;
 export const qualityIssues = {
   not_repeated: ["Сверить повторно", "При новом разборе факт или часть его цитат не нашлись. Прежняя запись сохранена. Проверьте её по источнику."],
   condition: ["Условие", "В тексте может быть условие рекомендации. Проверьте, описано ли само событие."],
@@ -50,6 +61,7 @@ export type Decision = Exclude<keyof typeof statuses, "unconfirmed">;
 
 export interface Fields {
   qualitative?: boolean;
+  term_literal?: string;
   calculation?: string;
   fact_type: string;
   label: string;
@@ -59,7 +71,9 @@ export interface Fields {
   author: string;
   dose?: string | null;
   strength?: string | null;
+  duration_text?: string | null;
   action?: string | null;
+  intake_period?: "past" | "current" | null;
   amount?: number | null;
   unit?: string | null;
   reason?: string | null;
@@ -69,6 +83,25 @@ export interface Fields {
   comparator?: string | null;
   end_date?: string | null;
   precision: string;
+}
+
+export const intakePeriods = { past: "В прошлом", current: "На момент записи", unknown: "Период не уточнён" };
+
+export function allowsIntakePeriod(f: Partial<Fields>) {
+  return f.fact_type === "medication" && f.intent === "actual" && (f.action === "taking" || f.action === "not_taking");
+}
+
+export function intakePeriodLabel(f: Partial<Fields>) {
+  return allowsIntakePeriod(f) ? intakePeriods[f.intake_period ?? "unknown"] : undefined;
+}
+
+export function actionLabel(f: Partial<Fields>) {
+  if (!f.action) return undefined;
+  if (!allowsIntakePeriod(f)) return actions[f.action];
+  const negative = f.action === "not_taking";
+  if (f.intake_period === "past") return negative ? "В прошлом не принимал(а)" : "Приём в прошлом";
+  if (f.intake_period === "current") return negative ? "Не принимает на момент записи" : "Принимает на момент записи";
+  return actions[f.action] + " · период не уточнён";
 }
 
 export interface Fact extends Fields {
@@ -85,6 +118,7 @@ export interface Fact extends Fields {
   dictionary_match?: boolean;
   negation_scope?: "affirmed" | "denied" | "frequency" | "other" | "unclear";
   model_suggestion?: Partial<Fields>;
+  review_advice?: ReviewAdvice;
   model_subject?: "patient" | "other" | "unclear";
   date_origin?: string;
   batch_eligible?: boolean;
@@ -115,6 +149,9 @@ export interface Fact extends Fields {
     end: number;
   }[];
 }
+
+export const isLiteralObservation = (fact: Partial<Fields>) =>
+  fact.fact_type === "measurement" && fact.qualitative === true && !!fact.term_literal && !fact.code;
 
 export interface Draft {
   id: string;
@@ -225,6 +262,19 @@ export function needsComparison(group: { decision?: ComparisonDecision | null })
   return !group.decision || group.decision === "unresolved";
 }
 
+/** Несверенные группы образуют очередь. В архиве после пересмотра остаёмся на той же группе. */
+export function afterComparison(rows: Comparison[], current: Comparison, decision: ComparisonDecision) {
+  const archive = decision !== "unresolved" && !needsComparison(current);
+  if (archive || decision === "unresolved") return { archive, id: current.id };
+  const index = rows.indexOf(current);
+  return { archive, id: rows[index + 1]?.id ?? rows[index - 1]?.id };
+}
+
+/** Сохранённое решение меняется и без изменения самих цитат. */
+export function comparisonKey(group: Comparison) {
+  return JSON.stringify([group.id, group.revision, group.decision, group.reviewed_at]);
+}
+
 export function dateLabel(date?: string | null, precision?: string | null) {
   if (!date || !precision || precision === "unknown") return "Без даты";
   if (precision === "year") return date.slice(0, 4);
@@ -239,7 +289,13 @@ export function factDate(f: Fact) {
 }
 
 export function periodLabel(p: Period, byId: Map<string, Fact>) {
-  if (!p.start && !p.end) return "Даты начала и окончания не указаны";
+  // Общая подпись допустима только при согласии всех оснований этого отрезка.
+  const periods = p.fact_ids.map(id => {
+    const fact = byId.get(id);
+    return fact?.action === "taking" ? intakePeriodLabel(fact) : undefined;
+  });
+  const prefix = periods[0] && periods.every(value => value === periods[0]) ? periods[0] + " · " : "";
+  if (!p.start && !p.end) return prefix + "Даты начала и окончания не указаны";
   const boundary = (date: string | null, precision: string, fallback: string) => {
     const value = dateLabel(date, precision);
     if (value === "Без даты") return fallback;
@@ -250,27 +306,32 @@ export function periodLabel(p: Period, byId: Map<string, Fact>) {
     return approx && !value.startsWith("около") ? "около " + value : value;
   };
   return (
-    boundary(p.start, p.start_precision, "Начало неизвестно") +
+    prefix + boundary(p.start, p.start_precision, "Начало неизвестно") +
     " — " +
     boundary(p.end, p.end_precision, "окончание неизвестно")
   );
 }
 
+export function durationLabel(f: Pick<Fact, "duration_text" | "duration_days">) {
+  if (f.duration_text !== undefined) return f.duration_text;
+  return f.duration_days ? plural(f.duration_days, "день", "дня", "дней") : undefined;
+}
+
 export function summary(f: Fact) {
   return [
     ["diagnosis", "medication"].includes(f.fact_type) && f.code,
-      f.fact_type === "event" && f.intent && eventIntents[f.intent],
-      f.fact_type === "medication" && f.intent === "prescription" && f.action !== "prescribed" && "Назначение",
+    f.fact_type === "event" && f.intent && eventIntents[f.intent],
+    f.fact_type === "medication" && f.intent === "prescription" && f.action !== "prescribed" && "Назначение",
     f.fact_type === "medication" &&
       f.intent === "actual" &&
       !["taking", "not_taking"].includes(f.action ?? "") &&
       "Фактический приём",
-    f.action && actions[f.action],
+    actionLabel(f),
     f.dose,
-      f.strength && f.strength !== f.dose && `Дозировка препарата — ${f.strength}`,
+    f.strength && f.strength !== f.dose && `Дозировка препарата — ${f.strength}`,
     f.frequency,
-    f.duration_days && plural(f.duration_days, "день", "дня", "дней"),
-    f.missing
+    durationLabel(f),
+    isLiteralObservation(f) ? "Качественное наблюдение" : f.missing
       ? "Значение отсутствует"
       : f.amount != null &&
         [

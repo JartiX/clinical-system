@@ -184,7 +184,7 @@ export function extent(entries: Entry[]) {
 export function caption(e: Entry) {
   return [
     e.date,
-    e.fact?.negated && "Отрицание",
+    e.fact?.negated && e.fact.action !== "not_taking" && "Отрицание",
     e.fact?.uncertain && "Под вопросом",
     e.label,
     e.verified === false && "На проверке",

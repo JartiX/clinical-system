@@ -1,6 +1,8 @@
 import { Alert, Button, Checkbox, FileButton, Group, Modal, Paper, Stack, Text } from "@mantine/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useLocation } from "react-router-dom";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { enc, http } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { factDate, statuses, summary, types, type Draft, type Fact, type useDrafts } from "./facts";
@@ -22,7 +24,7 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
   const client = useQueryClient();
   const [dialog, setDialog] = useState<"accept" | "transfer">();
   const [selected, setSelected] = useState<string[]>([]);
-  const [message, setMessage] = useState("");
+  const { notify, dismiss } = useScopedNotice(useLocation().key);
   const [includeSaved, setIncludeSaved] = useState(true);
   const candidates = visible.filter((f) => f.batch_eligible && !drafts.data[f.id]);
   const chosen = candidates.filter((f) => selected.includes(f.id));
@@ -36,7 +38,7 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
         facts: chosen.map(({ id, version }) => ({ id, version })),
       }),
     onSuccess: ({ accepted }) => {
-      setMessage("Принято фактов: " + accepted);
+      notify({ color: "green", message: "Принято фактов: " + accepted });
       setDialog(undefined);
     },
     onSettled: refresh,
@@ -91,8 +93,9 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
         <Button
           size="xs"
           variant="light"
-          disabled={disabled || !candidates.length}
+          disabled={disabled || loading || !candidates.length}
           onClick={() => {
+            dismiss();
             accept.reset();
             setSelected(candidates.map((f) => f.id));
             setDialog("accept");
@@ -103,8 +106,9 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
         <Button
           size="xs"
           variant="default"
-          disabled={disabled}
+          disabled={disabled || loading}
           onClick={() => {
+            dismiss();
             upload.reset();
             download.reset();
             setIncludeSaved(hasSaved);
@@ -114,11 +118,6 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
           Обмен решениями
         </Button>
       </Group>
-      {message && (
-        <Alert color="teal" withCloseButton onClose={() => setMessage("")}>
-          {message}
-        </Alert>
-      )}
       {!!obsolete && (
         <Alert color="orange">
           Черновики к прежним версиям недоступны для применения и экспорта ({obsolete}).
@@ -156,9 +155,10 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
                 checked={selected.includes(f.id)}
                 disabled={loading}
                 label={f.label}
-                onChange={() =>
-                  setSelected((ids) => (ids.includes(f.id) ? ids.filter((id) => id !== f.id) : [...ids, f.id]))
-                }
+                onChange={() => {
+                  accept.reset();
+                  setSelected(ids => ids.includes(f.id) ? ids.filter(id => id !== f.id) : [...ids, f.id]);
+                }}
               />
               <Text size="sm" mt={4}>
                 {types[f.fact_type]} · {factDate(f)}
@@ -206,7 +206,11 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
             <Checkbox
               label="Добавить решения врача по текущим версиям"
               checked={includeSaved}
-              onChange={(e) => setIncludeSaved(e.currentTarget.checked)}
+              disabled={loading}
+              onChange={e => {
+                download.reset();
+                setIncludeSaved(e.currentTarget.checked);
+              }}
             />
           )}
           <Button
@@ -252,7 +256,7 @@ export function ReviewTools({ code, facts, visible, drafts, disabled, showDrafts
                       onClick={() => {
                         drafts.update(incoming);
                         showDrafts();
-                        setMessage("Добавлено черновиков: " + incoming.length);
+                        notify({ color: "green", message: "Добавлено черновиков: " + incoming.length });
                         setDialog(undefined);
                       }}
                     >

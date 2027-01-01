@@ -1,5 +1,6 @@
+import { useSingleAction } from "../../lib/useSingleAction";
 import { Alert, Button, Checkbox, Group, Modal, Paper, Stack, Text, TextInput } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { useTermNotice } from "./notice";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
@@ -16,7 +17,7 @@ import styles from "./Terminology.module.css";
 type Props = {
   batch: BatchDetail;
   close: () => void;
-  onSaved: () => void;
+  onSaved: (result: BatchDetail) => void;
 };
 
 function isConflict(error: Error | null) {
@@ -30,6 +31,7 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
 }) {
   const mobile = useIsMobile();
   const client = useQueryClient();
+  const notify = useTermNotice();
   const [snapshot] = useState({ id: batch.id, revision: batch.revision, rows, hiddenCount });
   const approving = status === "approved";
   const title = approving ? "Утвердить выбранные строки" : "Отклонить выбранные строки";
@@ -55,8 +57,8 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
     }),
     onSuccess: data => {
       updateBatch(client, data);
-      notifications.show({ color: "teal", message: approving ? "Выбранные строки утверждены" : "Выбранные строки отклонены" });
-      onSaved();
+      notify({ color: "teal", message: approving ? "Выбранные строки утверждены" : "Выбранные строки отклонены" });
+      onSaved(data);
     },
     onError: error => {
       if (isConflict(error)) {
@@ -65,15 +67,17 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
       }
     },
   });
+  const decisionOnce = useSingleAction(decision);
   const stale = snapshot.revision !== batch.revision || isConflict(decision.error);
-  const ready = snapshot.rows.length > 0 && !unchecked.length && confirmed && !stale && !decision.isPending;
+  const acrossPages = snapshot.hiddenCount > 0 || reviewTotal > 1;
+  const ready = snapshot.rows.length > 0 && !unchecked.length && (!acrossPages || confirmed) && !stale && !decision.isPending;
 
   return (
     <Modal opened fullScreen={mobile} size="lg" title={title} onClose={() => !decision.isPending && close()}
       closeButtonProps={{ "aria-label": "Закрыть" }}>
       <form onSubmit={event => {
         event.preventDefault();
-        if (ready) decision.mutate();
+        if (ready) decisionOnce();
       }}>
         <Stack>
           <Text size="sm">
@@ -117,6 +121,7 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
                         const value = event.currentTarget.value;
                         setCodes(previous => ({ ...previous, [row.id]: value }));
                         setVerified(previous => ({ ...previous, [row.id]: false }));
+                        setConfirmed(false);
                       }} />
                     <Checkbox label="Код диагноза сверен" checked={!!verified[row.id]}
                       disabled={!valid || decision.isPending || stale}
@@ -130,8 +135,9 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
             </Paper>
             {total > 1 && <PageNavigation returnTo={listTop} total={total} value={page} onChange={setPage} />}
           </>}
-          <Checkbox label="Подтверждаю решение по всем выбранным строкам" checked={confirmed}
-            disabled={decision.isPending || stale} onChange={event => setConfirmed(event.currentTarget.checked)} />
+          {acrossPages && <Checkbox label="Проверены все выбранные строки, включая строки на других страницах"
+            checked={confirmed} disabled={decision.isPending || stale || !!unchecked.length}
+            onChange={event => setConfirmed(event.currentTarget.checked)} />}
           {decision.error && <Alert color={stale ? "orange" : "red"} title="Не удалось сохранить решение">
             {decision.error.message}
           </Alert>}
@@ -139,7 +145,7 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
           <Group justify="flex-end">
             <Button variant="default" disabled={decision.isPending} onClick={close}>Отмена</Button>
             <Button type="submit" color={approving ? "teal" : "red"} disabled={!ready} loading={decision.isPending}>
-              {approving ? "Утвердить" : "Отклонить"}
+              {approving ? "Утвердить" : "Отклонить"} {plural(snapshot.rows.length, "строку", "строки", "строк")}
             </Button>
           </Group>
         </Stack>
@@ -151,14 +157,15 @@ export function BatchDecisionDialog({ batch, rows, status, hiddenCount, close, o
 export function RollbackDialog({ batch, close, onSaved }: Props) {
   const mobile = useIsMobile();
   const client = useQueryClient();
+  const notify = useTermNotice();
   const [snapshot] = useState(batch);
   const [confirmed, setConfirmed] = useState(false);
   const rollback = useMutation({
     mutationFn: () => http.post<BatchDetail>(batchUrl(snapshot.id) + "/rollback", { revision: snapshot.revision }),
     onSuccess: detail => {
       updateBatch(client, detail);
-      notifications.show({ color: "teal", message: "Откат партии выполнен" });
-      onSaved();
+      notify({ color: "teal", message: "Откат партии выполнен" });
+      onSaved(detail);
     },
     onError: error => {
       if (isConflict(error)) {
@@ -167,6 +174,7 @@ export function RollbackDialog({ batch, close, onSaved }: Props) {
       }
     },
   });
+  const rollbackOnce = useSingleAction(rollback);
   const stale = snapshot.revision !== batch.revision || isConflict(rollback.error);
 
   return (
@@ -190,7 +198,7 @@ export function RollbackDialog({ batch, close, onSaved }: Props) {
         <Group justify="flex-end">
           <Button variant="default" disabled={rollback.isPending} onClick={close}>Отмена</Button>
           <Button color="red" loading={rollback.isPending} disabled={!confirmed || stale || batch.blockers > 0}
-            onClick={() => rollback.mutate()}>Откатить всю партию</Button>
+            onClick={() => rollbackOnce()}>Откатить всю партию</Button>
         </Group>
       </Stack>
     </Modal>

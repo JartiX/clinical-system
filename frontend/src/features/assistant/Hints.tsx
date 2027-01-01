@@ -1,15 +1,18 @@
 import { Alert, Anchor, Badge, Button, Checkbox, Group, Loader, Mark, Stack, Text, Title } from "@mantine/core";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { enc, http } from "../../api/client";
-import { keys, useDocument } from "../../api/queries";
+import { Link } from "react-router-dom";
+import { enc } from "../../api/client";
+import { useDocument } from "../../api/queries";
 import { FragmentAssistant } from "../documents/FragmentAssistant";
-import { actions, authors, dateLabel, eventIntents, statuses, types, type Fact } from "../facts/facts";
+import { actionLabel, allowsIntakePeriod, authors, dateLabel, eventIntents, isLiteralObservation, medicationIntents, statuses, types } from "../facts/facts";
+import { ReviewGuidance } from "../facts/ReviewGuidance";
+import { TermProposal } from "../terminology/Proposal";
 import { factTitle, type AssistantProps } from "./common";
+import { useHintQueue, type Hint } from "./useHintQueue";
 import styles from "./Assistance.module.css";
 
 const kinds = {
+  term: "Термин для словаря",
   context: "Уточнить, о ком речь",
   proposal: "Возможный факт",
   revision: "Сравнить с записью в карте",
@@ -22,33 +25,16 @@ const catalogNotes = {
   conflict: "Для фразы изменилось соответствие в словаре. Уточните понятие в карточке факта.",
   unit: "Единица из цитаты отличается от словарной. Сверьте значение и единицу вручную.",
 };
-type Decision = "add" | "patient" | "other" | "dismiss" | "manual" | "restore";
-type Hint = {
-  id: string;
-  doc_id: string;
-  fragment_id: string;
-  title: string;
-  quote: string;
-  before: string;
-  after: string;
-  start: number;
-  end: number;
-  kind: keyof typeof kinds;
-  proposal: Partial<Fact> & { fact_type: string; label: string };
-  related_ids: string[];
-  action: "add" | "manual" | "patient" | null;
-  revision: string;
-  original_label: string;
-  catalog_state: keyof typeof catalogNotes | null;
-};
-
 function describe(p: Hint["proposal"]) {
+  const literal = isLiteralObservation(p);
   return [
-    types[p.fact_type] ?? p.fact_type, p.code, p.negated && "отрицание", p.uncertain && "под вопросом",
+    literal ? "Качественное наблюдение" : types[p.fact_type] ?? p.fact_type,
+    p.code, !literal && p.negated && p.action !== "not_taking" && "отрицание", p.uncertain && "под вопросом",
     p.date && dateLabel(p.date, p.precision ?? "day"),
     p.fact_type === "event" && p.intent && eventIntents[p.intent],
-    p.action && actions[p.action], p.dose, p.strength && `Дозировка препарата — ${p.strength}`,
-    p.frequency, p.missing && "нет значения",
+    p.fact_type === "medication" && p.intent && !allowsIntakePeriod(p) && medicationIntents[p.intent],
+    actionLabel(p), p.dose, p.strength && `Дозировка препарата — ${p.strength}`,
+    p.frequency, p.duration_text, !literal && p.missing && "нет значения",
     p.amount != null && [p.comparator, p.amount, p.unit].filter(v => v != null).join(" "),
     p.reason,
   ].filter(Boolean).join(" · ");
@@ -72,76 +58,39 @@ function Recheck({ hint, code, overview, close }: {
   }} />;
 }
 
-export function Hints({ code, overview, busy, show }: AssistantProps) {
-  const client = useQueryClient();
-  const [params, setParams] = useSearchParams();
+export function Hints({ code, overview, busy, show, inactive }: AssistantProps & { inactive: boolean }) {
+  const { query, hints, index, current, locked, navigate, select, submit: decide, afterProposal, saving } =
+    useHintQueue({ code, busy, show, inactive });
   const [confirmed, setConfirmed] = useState<string>();
-  const [recheck, setRecheck] = useState<Hint>();
-  const selected = params.get("hint");
-  const base = "/patients/" + enc(code);
-  const url = "/api" + base + "/assistant/hints";
-  const query = useQuery({
-    queryKey: [...keys.patient(code), "assistant", "hints"],
-    queryFn: () => http.get<{ pending: number; hints: Hint[] }>(url),
-    enabled: !busy,
-  });
-  const hints = query.data?.hints ?? [];
-  const index = selected ? hints.findIndex(item => item.id === selected) : 0;
-  const current = hints[index];
-  const p = current?.proposal;
-  const linked = current ? overview.facts.filter(f => current.related_ids.includes(f.id)) : [];
-  const decide = useMutation({
-    retry: false,
-    mutationFn: ({ id, decision, revision }: { id: string; decision: Decision; revision?: string }) =>
-      http.post<{ fact_id: string | null }>(url + "/" + enc(id), { decision, revision }),
-    onSettled: () => client.invalidateQueries({ queryKey: keys.patient(code) }),
-  });
-  const select = (hint?: Hint) => {
+  const submit = (decision: Parameters<typeof decide>[0]) => {
     setConfirmed(undefined);
-    setParams({ view: "assistance", ...(hint && { hint: hint.id }) }, { replace: true });
+    decide(decision);
   };
-  const submit = (decision: Decision) => {
-    decide.mutate({ id: current.id, decision, revision: current.revision }, {
-      onSuccess: () => select(hints[index + 1] ?? hints[index - 1]),
-    });
-  };
-  const locked = busy || decide.isPending || query.isFetching || !!query.error;
-  const added = decide.data?.fact_id;
-  const last = decide.variables;
-  const navigate = (step: number) => {
-    decide.reset();
-    select(hints[(index + step + hints.length) % hints.length]);
-  };
+  const [recheck, setRecheck] = useState<Hint>();
+  const base = "/patients/" + enc(code);
+  const p = current?.proposal;
+  const advice = p?.review_advice ?? current?.review_advice;
+  const linked = current ? overview.facts.filter(f => current.related_ids.includes(f.id)) : [];
   const unsure = current?.kind === "context";
+  const termOnly = current?.kind === "term";
+  const verifySource = current?.action === "patient" || (!!current?.not_repeated && !!current.action);
   return (
     <Stack gap="sm" className={styles.hint}>
       <Group justify="space-between" gap="xs">
         <Title order={4}>Подсказки из документов</Title>
         {current && <Group gap={5}>
           {hints.length > 1 && <Button variant="default" size="compact-sm" disabled={locked}
-            onClick={() => navigate(-1)}>Назад</Button>}
+            onClick={() => { setConfirmed(undefined); navigate(-1); }}>Назад</Button>}
           <Text size="sm" c="dimmed" aria-live="polite">{index + 1} из {hints.length}</Text>
           {hints.length > 1 && <Button variant="default" size="compact-sm" disabled={locked}
-            onClick={() => navigate(1)}>Далее</Button>}
+            onClick={() => { setConfirmed(undefined); navigate(1); }}>Далее</Button>}
         </Group>}
       </Group>
       {query.error && <Alert color="red">{query.error.message}{" "}
         <Anchor component="button" size="sm" onClick={() => query.refetch()}>Обновить</Anchor>
       </Alert>}
-      {decide.error && <Alert color="red">Решение не подтверждено. {decide.error.message}</Alert>}
-      {decide.isSuccess && last && <Text size="sm" role="status">
-        {added ? <>Факт ждёт проверки.{" "}
-          <Anchor inherit component="button" disabled={busy} onClick={() => show(added, [added])}>Открыть факт</Anchor>
-        </> : last.decision === "restore" ? "Подсказка возвращена." : <>
-          {last.decision === "other" ? "Сведения о другом человеке не добавлены." : "Подсказка снята. Факты в карте не изменились."}{" "}
-          <Anchor inherit component="button" disabled={locked}
-            onClick={() => decide.mutate({ id: last.id, decision: "restore" }, {
-              onSuccess: () => setParams({ view: "assistance", hint: last.id }, { replace: true }),
-            })}>Вернуть</Anchor>
-        </>}
-      </Text>}
       {busy || query.isLoading ? <Loader size="sm" /> : query.error ? null : <>
-        {index < 0 ? !decide.isPending && <Text size="sm" c="dimmed">
+        {index < 0 ? !saving && <Text size="sm" c="dimmed">
           Подсказка по ссылке уже рассмотрена или источник изменился.{" "}
           {!!hints.length && <Anchor component="button" size="sm" onClick={() => select()}>
             Осталось подсказок · {hints.length}
@@ -152,15 +101,23 @@ export function Hints({ code, overview, busy, show }: AssistantProps) {
         </Text> : <>
           <Stack gap={5}>
             <Badge color={unsure ? "orange" : "teal"} variant="light" tt="none">{kinds[current.kind]}</Badge>
+            {current.not_repeated && <Alert color="orange" title="Подсказка из предыдущего разбора">
+              При новой обработке эта формулировка не повторилась. Сверьте её с источником или снимите подсказку.
+            </Alert>}
             <Text fw={650} size="lg">{p.label}</Text>
             <Text size="sm">{describe(p)}</Text>
-            <Text size="sm" c="dimmed">Кто сообщил — {authors[p.author ?? "unknown"]?.toLowerCase() ?? "не указано"}</Text>
-            <Text size="sm">О ком речь — {p.subject === "other" ? "о другом человеке" :
-              unsure ? "нужно уточнить" : "о пациенте"}</Text>
-            {p.alias_candidate && <Text size="sm" c="dimmed">
-              Возможный синоним понятия «{p.alias_candidate.label}». Код пока не присвоен.
+            {!termOnly && <Text size="sm" c="dimmed">Кто сообщил — {authors[p.author ?? "unknown"]?.toLowerCase() ?? "не указано"}</Text>}
+            {!termOnly && <Text size="sm">О ком речь — {p.subject === "other" ? "о другом человеке" :
+              unsure ? "нужно уточнить" : "о пациенте"}</Text>}
+            {termOnly && <Text size="sm">
+              Название найдено в источнике. Остальные сведения требуют уточнения.
+              Изменения словаря не меняют сведения в карте.
             </Text>}
+            {!advice && !current.not_repeated && !isLiteralObservation(p) && p.term_candidate && !p.code &&
+              <TermProposal key={current.id} factType={p.fact_type} label={p.term_candidate}
+                unit={p.unit} aliasCandidate={p.alias_candidate} onSubmitted={afterProposal} />}
           </Stack>
+          {!termOnly && !current.not_repeated && <ReviewGuidance fact={{ ...p, review_advice: advice }} hint />}
           <Stack gap={6}>
             <Anchor size="sm" component={Link}
               to={base + "/documents/" + enc(current.doc_id) + "?start=" + current.start + "&end=" + current.end}>
@@ -180,36 +137,43 @@ export function Hints({ code, overview, busy, show }: AssistantProps) {
               {factTitle(f)} · {statuses[f.status]}
             </Anchor>)}
           </Stack>}
-          {current.action === "patient" ? <Checkbox checked={confirmed === current.revision}
-            disabled={locked} label={p.subject === "other"
+          {verifySource ? <Checkbox checked={confirmed === current.revision}
+            disabled={locked} label={current.not_repeated
+              ? "Проверил источник. Фраза относится к пациенту и её стоит добавить на проверку"
+              : advice
+              ? "Проверил источник. Вопреки рекомендации вижу самостоятельный факт о пациенте"
+              : p.subject === "other"
               ? "Проверил источник. Вопреки подсказке речь идёт о пациенте"
               : "Сверил цитату. Речь идёт о пациенте"}
             onChange={event => setConfirmed(event.currentTarget.checked ? current.revision : undefined)} /> :
             current.action ? <Text size="sm" c="dimmed">
-              Добавьте предложение в очередь, чтобы проверить или исправить его. Подтверждение факта выполняется отдельно.
+              {advice ? "Если не согласны с рекомендацией, добавьте запись на проверку. Она останется неподтверждённой."
+                : "Добавьте предложение в очередь, чтобы проверить или исправить его. Подтверждение факта выполняется отдельно."}
             </Text> : unsure && !linked.length && <Text size="sm" c="dimmed">
               Если речь о другом человеке, отметьте это. Сведения не попадут в карту пациента.
             </Text>}
           <Group gap="xs">
-            {current.action && <Button disabled={locked || (current.action === "patient" && confirmed !== current.revision)}
+            {advice && <Button disabled={locked} onClick={() => submit("dismiss")}>Снять подсказку</Button>}
+            {current.action && <Button variant={advice ? "default" : "filled"}
+              disabled={locked || (verifySource && confirmed !== current.revision)}
               onClick={() => submit(current.action!)}>
-              {current.action === "manual" ? "На ручную проверку" : "Добавить на проверку"}
+              {advice ? "Всё же добавить на проверку" : current.action === "manual" ? "На ручную проверку" : "Добавить на проверку"}
             </Button>}
             {unsure && <Button variant="default" disabled={locked || confirmed === current.revision}
               onClick={() => submit("other")}>О другом человеке</Button>}
-            {!unsure && <Button variant="default" disabled={locked} onClick={() => submit("dismiss")}>
+            {!advice && !unsure && <Button variant="default" disabled={locked} onClick={() => submit("dismiss")}>
               {linked.length ? "Завершить сверку" : "Снять подсказку"}
             </Button>}
           </Group>
           <Group gap="xs">
             {overview.model_available && <Anchor component="button" size="sm" disabled={locked}
               onClick={() => setRecheck(current)}>Разобрать фразу заново</Anchor>}
-            {unsure && <Anchor component="button" size="sm" c="dimmed" disabled={locked}
+            {!advice && unsure && <Anchor component="button" size="sm" c="dimmed" disabled={locked}
               onClick={() => submit("dismiss")}>Снять подсказку</Anchor>}
           </Group>
         </>}
       </>}
-      {recheck && <Recheck key={recheck.id} code={code} overview={overview} hint={recheck} close={() => setRecheck(undefined)} />}
+      {recheck && recheck.id === current?.id && recheck.revision === current.revision && <Recheck key={recheck.id} code={code} overview={overview} hint={recheck} close={() => setRecheck(undefined)} />}
     </Stack>
   );
 }

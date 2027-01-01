@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { factDate, periodLabel, statuses, summary, type Fact } from "../facts/facts";
-import { Evidence } from "../facts/Review";
+import { Evidence } from "../facts/FactEvidence";
 import { RelatedHypotheses } from "../hypotheses/RelatedHypotheses";
 import { MeasurementCard } from "../measurements/MeasurementCard";
 import { caption, lanes, type Entry } from "./entries";

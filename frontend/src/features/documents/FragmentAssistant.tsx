@@ -6,6 +6,7 @@ import { enc, http } from "../../api/client";
 import type { DocumentDetail } from "../../api/types";
 import { dataClassLabel } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
+import { useUser } from "../access/session";
 import type { Overview } from "../facts/facts";
 import { ProposalForm } from "../terminology/Proposal";
 import { selectedQuote, type Focus, type Quote } from "./fragmentSelection";
@@ -23,6 +24,7 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
   close: () => void;
 }) {
   const mobile = useIsMobile();
+  const expert = useUser().role === "expert";
   const client = useQueryClient();
   const [selected, setSelected] = useState(focus.selected);
   const [approved, setApproved] = useState(false);
@@ -78,7 +80,7 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
               {result.count > 0 ? "Сверьте подсказки с документом. Решение по каждому факту принимает врач."
                 : "Факты в карте не изменились."}
               {!result.error && !result.count && <Text size="sm" mt="xs">
-                Можно разобрать фрагмент целиком, если отдельной цитаты недостаточно, или предложить термин вручную.
+                Можно разобрать фрагмент целиком, если отдельной цитаты недостаточно, или внести термин вручную.
               </Text>}
             </Alert>
             {!!result.ids.length && <Button component={Link} to={review + "&hint=" + enc(result.ids[0])}>
@@ -147,12 +149,12 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
                 <Button loading={preview.isPending} disabled={!selected || !!tooLong}
                   onClick={() => selected && preview.mutate(selected)}>Проверить контекст</Button>
               </>
-            ) : <Alert color="gray">Для этих данных модель недоступна. Можно предложить пропущенный термин вручную.</Alert>}
+            ) : <Alert color="gray">Для этих данных модель недоступна. Можно указать пропущенный термин вручную.</Alert>}
           </>
         )}
         {(!plan || result) && <Stack gap={5}>
           <Text c="dimmed" size="sm">В общий словарь внесите только название термина. Цитата не копируется.</Text>
-          <Button variant="default" disabled={busy} onClick={() => setProposal(true)}>Предложить в словарь</Button>
+          <Button variant="default" disabled={busy} onClick={() => setProposal(true)}>{expert ? "Добавить в словарь" : "Предложить в словарь"}</Button>
         </Stack>}
       </Stack>
     </Modal>

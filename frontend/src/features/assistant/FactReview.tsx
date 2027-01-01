@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { enc, http } from "../../api/client";
 import { keys } from "../../api/queries";
 import { nameKey } from "../../lib/format";
-import { actions, authors, summary, types, type Fact, type Overview } from "../facts/facts";
+import { actions, authors, intakePeriods, summary, types, type Fact, type Overview } from "../facts/facts";
 import { factTitle, type AssistantProps } from "./common";
 import styles from "./Assistance.module.css";
 
@@ -95,6 +95,7 @@ export function FactReview({ code, eligible, route, initial, busy, show, close }
     submitted.current = false;
     preview.reset();
     send.reset();
+    setRaw(false);
     setApproved(false);
     setPicked(picked.filter(f => eligible.some(row => row.id === f.id && row.version === f.version)));
   };
@@ -149,14 +150,14 @@ export function FactReview({ code, eligible, route, initial, busy, show, close }
               : "Сверка в приложении"}</Text>
             {!finished && plan.route && <Button variant="default" size="xs" onClick={edit} disabled={locked}>Изменить выбор</Button>}
           </Group>
-          {!stale && !!plan.observations.length && <div className={styles.comparison}>
+          {!invalid && !!plan.observations.length && <div className={styles.comparison}>
             <Stack gap="xs" miw={0}>
               <Text size="sm" fw={600}>Основания</Text>
               {picked.map((row, i) => <Anchor key={row.id} component="button" size="sm" ta="left"
                 className={styles.basis} disabled={locked} onClick={() => show(row.id, picked.map(f => f.id))}>
                 F{i + 1} · {factTitle(row)}
                 <Text component="span" display="block" size="xs" c="dimmed">
-                  {[row.action && actions[row.action], authors[row.author], row.sources[0].title].filter(Boolean).join(" · ")}
+                  {[authors[row.author], row.sources[0].title].filter(Boolean).join(" · ")}
                 </Text>
               </Anchor>)}
             </Stack>
@@ -174,11 +175,13 @@ export function FactReview({ code, eligible, route, initial, busy, show, close }
               </Text>}
             </Stack>
           </div>}
-          {finished ? <>
+          {invalid ? <>
+            {finished && <Button variant="default" disabled={locked} onClick={edit}>К выбору фактов</Button>}
+          </> : finished ? <>
             {send.error || send.data?.error ? <Alert color="orange" title="Сопоставление не завершено">
               {send.data?.error || "Сервер не подтвердил результат."} Автоматического повтора нет.
               {plan.route === "synthetic" && " Запрос мог быть оплачен."}
-            </Alert> : send.data && !stale && <>
+            </Alert> : send.data && <>
               <Text size="sm" fw={600} role="status">{send.data.findings.length
                 ? "С чего начать сверку по предложению модели"
                 : "Модель не выделила приоритетных вопросов. Проверьте записи по ссылкам выше."}</Text>
@@ -253,7 +256,7 @@ function Picker({ eligible, picked, disabled, change }: {
           <input type="checkbox" checked={!!selected} disabled={disabled || (!selected && picked.length >= 12)}
             onChange={() => selected ? remove(selected) : change([...picked, f])} />
           <span>
-            <Text component="span" fw={600} size="sm">{factTitle(f)}</Text>
+            <Text component="span" fw={600} size="sm">{factTitle(f, false)}</Text>
             <Text component="span" display="block" size="sm">{description}</Text>
             <Text component="span" display="block" size="sm" c="dimmed">
               {f.sources[0].title} · «{f.sources[0].quote}»
@@ -281,20 +284,23 @@ function Picker({ eligible, picked, disabled, change }: {
 const labels: Record<string, string> = {
   type: "Тип", code: "Код", term: "Термин", day: "День", negated: "Отрицание", uncertain: "Под вопросом",
   missing: "Значение отсутствует", author: "Автор", intent: "Характер записи", action: "Действие", dose: "Доза",
-  has_dose: "Доза указана", times_per_day: "Приёмов в сутки",
+  intake_period: "Период приёма", has_dose: "Доза указана", times_per_day: "Приёмов в сутки",
   amount: "Значение", unit: "Единица", derived: "Расчётное", unit_inferred: "Единица определена косвенно",
   reference_status: "Относительно интервала", comparator: "Знак сравнения",
 };
 const meanings: Record<string, Record<string, string>> = {
-  type: types, author: authors, action: actions,
+  type: types, author: authors, action: actions, intake_period: intakePeriods,
   intent: { prescription: "Назначение", actual: "Фактический приём", mention: "Упоминание" },
   reference_status: { above: "Выше", below: "Ниже", within: "В пределах" },
 };
 function RecordFields({ row, raw }: { row: Preview["records"][number]; raw: boolean }) {
+  const { action, intent, intake_period } = row.fields;
+  const unspecified = !raw && intent === "actual" && (action === "taking" || action === "not_taking") && !intake_period;
+  const fields = unspecified ? { ...row.fields, intake_period: "unknown" } : row.fields;
   return <section className={styles.record}>
     <Text fw={600} size="sm">{row.id}</Text>
     <dl>
-      {Object.entries(row.fields).map(([key, value]) => {
+      {Object.entries(fields).map(([key, value]) => {
         const meaning = typeof value === "boolean" ? (value ? "Да" : "Нет") : meanings[key]?.[String(value)];
         return <div key={key}>
           <dt>{raw ? key : labels[key] ?? key}</dt>

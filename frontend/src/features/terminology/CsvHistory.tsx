@@ -257,9 +257,12 @@ function BatchContent({ batch, expert }: { batch: BatchDetail; expert: boolean }
       </Paper>}
       {total > 1 && <PageNavigation returnTo={listTop} total={total} value={currentPage} onChange={setPage} />}
       {decision && <BatchDecisionDialog batch={batch} rows={selected} status={decision} hiddenCount={hiddenCount}
-        close={() => setDecision(null)} onSaved={() => {
+        close={() => setDecision(null)} onSaved={result => {
           setSelectedIds([]);
-          if (selected.length === pending.length) setStatus(null);
+          if (status === "pending" && !result.counts.pending) {
+            setStatus(null);
+            setPage(1);
+          }
           setDecision(null);
         }} />}
       {rollback && <RollbackDialog batch={batch} close={() => setRollback(false)} onSaved={() => {

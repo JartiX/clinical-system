@@ -1,5 +1,6 @@
+import { useSingleAction } from "../../lib/useSingleAction";
 import { Alert, Badge, Button, Checkbox, Group, Loader, Modal, Paper, Stack, Text, TextInput } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
+import { useTermNotice } from "./notice";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, enc, http } from "../../api/client";
@@ -90,6 +91,7 @@ function Editor({ concept, id, restore, close }: {
   concept: Concept; id: string; restore: Version | null; close: () => void;
 }) {
   const client = useQueryClient();
+  const notify = useTermNotice();
   const url = terminologyUrl + "/base/" + enc(id);
   const [label, setLabel] = useState(restore?.label ?? concept.label);
   const [reason, setReason] = useState("");
@@ -109,7 +111,7 @@ function Editor({ concept, id, restore, close }: {
     mutationFn: () => http.post<Version>(url + "/edit", { ...change, token: plan?.token, reason: reason.trim(), verified: checked }),
     onSuccess: async result => {
       await refreshTerminology(client);
-      notifications.show({ color: "teal", message: "Опубликована версия названия № " + result.version });
+      notify({ color: "teal", message: "Опубликована версия названия № " + result.version });
       close();
     },
     onError: error => {
@@ -118,6 +120,7 @@ function Editor({ concept, id, restore, close }: {
       refreshOnConflict(error);
     },
   });
+  const publishOnce = useSingleAction(publish);
   const busy = preview.isPending || publish.isPending;
   const error = preview.error ?? publish.error;
   const changed = label.trim() && label.trim() !== concept.label;
@@ -168,7 +171,7 @@ function Editor({ concept, id, restore, close }: {
         <Button variant="default" disabled={busy} onClick={close}>Отмена</Button>
         {plan && !stale
           ? <Button disabled={!checked || reason.trim().length < 3 || !changed} loading={publish.isPending}
-            onClick={() => publish.mutate()}>Опубликовать версию</Button>
+            onClick={() => publishOnce()}>Опубликовать версию</Button>
           : <Button disabled={!changed || publish.isPending} loading={preview.isPending}
             onClick={() => { publish.reset(); setChecked(false); preview.mutate(); }}>Предпросмотр</Button>}
       </Group>

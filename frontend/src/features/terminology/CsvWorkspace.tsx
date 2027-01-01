@@ -1,23 +1,26 @@
 import {
   Accordion, Alert, Badge, Button, Checkbox, Code, Group, Modal, Paper, Select, Stack, Text,
-  Textarea, TextInput, Title,
+  TextInput, Title,
 } from "@mantine/core";
 import { Dropzone } from "@mantine/dropzone";
-import { notifications } from "@mantine/notifications";
+import { useTermNotice } from "./notice";
 import { IconDownload, IconFileTypeCsv, IconHistory, IconSearch, IconUpload } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
 import { ApiError, http } from "../../api/client";
 import { nameKey, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
+import { useSingleAction } from "../../lib/useSingleAction";
 import { CsvHistory } from "./CsvHistory";
+import { CsvPaste } from "./CsvPaste";
+import { CsvRowEditor } from "./CsvRowEditor";
 import { CsvTerm } from "./CsvTerm";
 import {
-  csvForm, csvRowsPerPage, downloadCsv, importsKey, importsUrl, previewStatus,
+  csvForm, csvMaxSize, csvRowsPerPage, downloadCsv, importsKey, importsUrl, previewStatus,
   type Batch, type CsvEdits, type CsvValues, type Preview, type PreviewRow, type PreviewStatus,
 } from "./csv";
-import { factTypeOptions, refreshTerminology } from "./terminology";
+import { refreshTerminology } from "./terminology";
 import styles from "./Terminology.module.css";
 
 type Props = {
@@ -27,14 +30,15 @@ type Props = {
   setBatchId: (value: string | null) => void;
 };
 
-const maxSize = 2 * 1024 * 1024;
 const csvTypes = { "text/csv": [".csv"] };
-const columnNames = ["fact_type", "label", "code", "unit", "alias"];
 
 export function CsvWorkspace({ active, expert, batchId, setBatchId }: Props) {
   const [view, setView] = useState<"import" | "history">("import");
   const section = batchId ? "history" : view;
-  const download = useMutation({ mutationFn: (kind: "export" | "template" | "parts") => downloadCsv(kind) });
+  const download = useMutation({
+    mutationKey: ["terminology-download", active, section, batchId],
+    mutationFn: (kind: "export" | "template" | "parts") => downloadCsv(kind),
+  });
   const openBatch = (id: string | null) => {
     setView("history");
     setBatchId(id);
@@ -61,8 +65,9 @@ export function CsvWorkspace({ active, expert, batchId, setBatchId }: Props) {
         <Stack gap="md">
           <Group justify="space-between" align="flex-start">
             <Stack gap={4} className={styles.csvIntro}>
-              <Title order={3} size="h4">Импорт предложений</Title>
-              <Text c="dimmed" size="sm">Проверьте строки перед отправкой на утверждение эксперту.</Text>
+              <Title order={3} size="h4">{expert ? "Добавление из CSV" : "Импорт предложений"}</Title>
+              <Text c="dimmed" size="sm">{expert ? "Проверьте строки перед добавлением в общий словарь."
+                : "Проверьте строки перед отправкой на утверждение эксперту."}</Text>
             </Stack>
             <Button size="sm" variant="default" leftSection={<IconDownload size={16} />}
               loading={download.isPending && download.variables === "template"} disabled={download.isPending}
@@ -79,17 +84,18 @@ export function CsvWorkspace({ active, expert, batchId, setBatchId }: Props) {
                     Можно заполнить по-английски — diagnosis, symptom, event, measurement, medication.</Text>
                   <Text size="sm"><b>label</b> — название понятия. Если заполнен <b>alias</b>, строка предлагает
                     синоним к понятию из словаря или из этого же CSV. Каждый синоним занимает отдельную строку.</Text>
-                  <Text size="sm"><b>code</b> — код понятия, <b>unit</b> — единица измерения. Оба поля можно оставить
-                    пустыми. Перед утверждением нового диагноза эксперт сверит код МКБ-10.</Text>
+                  <Text size="sm"><b>code</b> — код понятия, <b>unit</b> — единица измерения.
+                    {" "}{expert ? "Для публикации нового диагноза заполните код МКБ-10. Остальные коды необязательны."
+                      : "Оба поля можно оставить пустыми. Перед утверждением нового диагноза эксперт сверит код МКБ-10."}</Text>
                   <Text size="sm" c="dimmed">До 2 МиБ и 2 000 записей. Кодировка UTF-8 или Windows-1251.
                     Разделитель — точка с запятой, запятая или табуляция.</Text>
                   <Text size="sm">Для переноса большого словаря выберите «CSV по частям (ZIP)».
-                    Распакуйте архив и загружайте файлы по порядку, после проверки предыдущей части экспертом.</Text>
+                    Распакуйте архив и загружайте файлы по порядку, после публикации предыдущей части.</Text>
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>
           </Accordion>
-          <CsvImport active={active && section === "import"} onImported={openBatch} />
+          <CsvImport active={active && section === "import"} expert={expert} onImported={openBatch} />
         </Stack>
       </div>
       {section === "history" && <CsvHistory expert={expert} batchId={batchId} select={openBatch} />}
@@ -97,8 +103,14 @@ export function CsvWorkspace({ active, expert, batchId, setBatchId }: Props) {
   );
 }
 
-function CsvImport({ active, onImported }: { active: boolean; onImported: (id: string) => void }) {
+function CsvImport({ active, expert, onImported }: { active: boolean; expert: boolean; onImported: (id: string) => void }) {
   const client = useQueryClient();
+  const notify = useTermNotice();
+  const followImport = useRef(false);
+  useLayoutEffect(() => {
+    if (!active) followImport.current = false;
+    return () => { followImport.current = false; };
+  }, [active]);
   const [file, setFile] = useState<File | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -122,23 +134,20 @@ function CsvImport({ active, onImported }: { active: boolean; onImported: (id: s
       const body = csvForm(source, edits);
       body.append("token", token);
       body.append("confirmed", "true");
-      return http.postForm<Batch>(importsUrl, body);
+      return http.postForm<Batch>(expert ? importsUrl + "/publish" : importsUrl, body);
     },
     onSuccess: batch => {
-      setFile(null);
-      setConfirmed(false);
-      setValues({});
-      setExcluded({});
-      setRestored({});
-      setChecked(null);
-      preview.reset();
+      loadFile(null);
       void client.invalidateQueries({ queryKey: importsKey, exact: true });
       void refreshTerminology(client);
-      notifications.show({ color: "teal", message: "Партия отправлена на проверку" });
-      onImported(batch.id);
+      if (followImport.current) {
+        notify({ color: "teal", message: expert ? "Партия добавлена в словарь" : "Партия отправлена на проверку" });
+        onImported(batch.id);
+      }
     },
   });
   const busy = preview.isPending || submit.isPending;
+  const saveBatch = useSingleAction(submit);
   const resetPreview = preview.reset;
   const resetSubmit = submit.reset;
   const loadFile = useCallback((source: File | null) => {
@@ -159,7 +168,7 @@ function CsvImport({ active, onImported }: { active: boolean; onImported: (id: s
     if (source && !/\.csv$/i.test(source.name) && source.type !== "text/csv") {
       return setFileError("Выберите файл с расширением .csv.");
     }
-    if (source && (!source.size || source.size > maxSize)) {
+    if (source && (!source.size || source.size > csvMaxSize)) {
       return setFileError(source.size ? "Размер CSV превышает 2 МиБ." : "CSV-файл пуст.");
     }
     if (checked || Object.keys(values).length || Object.keys(excluded).length) {
@@ -189,6 +198,8 @@ function CsvImport({ active, onImported }: { active: boolean; onImported: (id: s
   const dirty = checked && JSON.stringify(checked.edits) !== JSON.stringify(edits);
   const rows = checked?.data.rows;
   const proposed = rows?.filter(row => row.status === "new").length ?? 0;
+  const missingCodes = expert ? rows?.filter(row => row.status === "new" &&
+    row.fact_type === "diagnosis" && !row.alias && !row.code) ?? [] : [];
   const blocked = rows?.some(row => row.status === "conflict" || row.status === "invalid");
 
   return (
@@ -239,7 +250,8 @@ function CsvImport({ active, onImported }: { active: boolean; onImported: (id: s
               </Group>
             </>
           )}
-          {preview.error && <Alert color="red" title="Не удалось проверить CSV">{preview.error.message}</Alert>}
+          {preview.error && JSON.stringify(preview.variables?.edits) === JSON.stringify(edits) &&
+            <Alert color="red" title="Не удалось проверить CSV">{preview.error.message}</Alert>}
         </Stack>
       </Paper>
       {rows && file && checked && (
@@ -262,21 +274,30 @@ function CsvImport({ active, onImported }: { active: boolean; onImported: (id: s
           {!dirty && blocked && <Alert color="orange" title="Исправьте ошибки перед импортом">
             Исправьте или исключите строки с ошибками и конфликтами, затем проверьте CSV заново. Небезопасные значения скрыты. Сверьте пустые поля с исходной таблицей.
           </Alert>}
-          {!dirty && !blocked && !proposed && <Alert color="blue">В файле нет новых предложений для отправки.</Alert>}
-          {submit.error && <Alert color={stale ? "orange" : "red"} title="Не удалось отправить партию">
+          {!dirty && !blocked && !proposed && <Alert color="blue">В файле нет новых записей.</Alert>}
+          {!dirty && missingCodes.length > 0 && <Alert color="orange" title="Для публикации нужен код МКБ-10">
+            Укажите код {missingCodes.length === 1 ? "в строке" : "в строках"} {missingCodes.slice(0, 10).map(row => row.line).join(", ")}
+            {missingCodes.length > 10 && " и ещё в " + (missingCodes.length - 10)}. Затем проверьте строки заново.
+          </Alert>}
+          {!dirty && submit.error && <Alert color={stale ? "orange" : "red"} title="Не удалось отправить партию">
             {submit.error.message} {stale && "Нажмите «Проверить заново» перед повторной отправкой."}
           </Alert>}
           <Group justify="space-between" align="center">
-            <Text size="sm" c="dimmed">Дубли будут пропущены. Новые строки появятся в очереди на проверку.</Text>
+            <Text size="sm" c="dimmed">Дубли будут пропущены. {expert
+              ? "Новые записи сразу станут доступны всем. Отменить публикацию можно в истории импорта."
+              : "Новые строки появятся в очереди на проверку."}</Text>
             <Button loading={submit.isPending}
-              disabled={busy || !!dirty || blocked || !proposed || stale || !confirmed || !preview.isSuccess}
-              onClick={() => submit.mutate({ source: file, token: checked.data.token, edits })}>
-              Отправить на проверку · {proposed}
+              disabled={busy || !!dirty || blocked || !proposed || !!missingCodes.length || stale || !confirmed || !preview.isSuccess}
+              onClick={() => {
+                followImport.current = true;
+                saveBatch({ source: file, token: checked.data.token, edits });
+              }}>
+              {expert ? "Добавить в словарь" : "Отправить на проверку"} · {proposed}
             </Button>
           </Group>
         </Stack>
       )}
-      {editing && <CsvRowEditor line={editing.line} values={editing.values} close={() => setEditing(null)}
+      {editing && <CsvRowEditor expert={expert} line={editing.line} values={editing.values} close={() => setEditing(null)}
         save={row => {
           setValues(previous => ({ ...previous, [editing.line]: row }));
           setConfirmed(false);
@@ -377,85 +398,5 @@ function PreviewList({ rows, values, restored, excluded, checkedEdits, busy, edi
       </Paper>}
       {pages > 1 && <PageNavigation returnTo={listTop} total={pages} value={currentPage} onChange={setPage} />}
     </Stack>
-  );
-}
-
-function CsvPaste({ close, receive }: { close: () => void; receive: (source: File) => void }) {
-  const mobile = useIsMobile();
-  const [text, setText] = useState("");
-  const [addHeader, setAddHeader] = useState(false);
-  const [tooLarge, setTooLarge] = useState(false);
-
-  return (
-    <Modal opened fullScreen={mobile} size="lg" title="Вставить данные из таблицы" onClose={close}
-      closeButtonProps={{ "aria-label": "Закрыть" }}>
-      <form onSubmit={event => {
-        event.preventDefault();
-        if (!text.trim()) return;
-        const content = addHeader ? columnNames.join("\t") + "\n" + text : text;
-        const source = new File([content], "Вставленные строки.csv", { type: "text/csv" });
-        if (source.size > maxSize) setTooLarge(true);
-        else receive(source);
-      }}>
-        <Stack>
-          <Textarea label="Строки таблицы" description="Скопируйте ячейки из таблицы и вставьте сюда. Колонки разделяются табуляцией."
-            value={text} onChange={event => { setText(event.currentTarget.value); setTooLarge(false); }}
-            error={tooLarge && "Объём строк превышает 2 МиБ."} autoComplete="off" minRows={6} />
-          <Checkbox label="Добавить заголовки из шаблона" checked={addHeader}
-            description="Порядок столбцов — fact_type, label, code, unit, alias."
-            onChange={event => setAddHeader(event.currentTarget.checked)} />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={close}>Отмена</Button>
-            <Button type="submit" disabled={!text.trim()}>Использовать строки</Button>
-          </Group>
-        </Stack>
-      </form>
-    </Modal>
-  );
-}
-
-function CsvRowEditor({ line, values, close, save }: {
-  line: number;
-  values: CsvValues;
-  close: () => void;
-  save: (values: CsvValues) => void;
-}) {
-  const mobile = useIsMobile();
-  const [type, setType] = useState<string | null>(
-    factTypeOptions.some(option => option.value === values.fact_type) ? values.fact_type : null,
-  );
-  const [label, setLabel] = useState(values.label);
-  const [code, setCode] = useState(values.code ?? "");
-  const [unit, setUnit] = useState(values.unit ?? "");
-  const [alias, setAlias] = useState(values.alias ?? "");
-
-  return (
-    <Modal opened fullScreen={mobile} title={`Исправить строку ${line}`} onClose={close}
-      closeButtonProps={{ "aria-label": "Закрыть" }}>
-      <form autoComplete="off" onSubmit={event => {
-        event.preventDefault();
-        if (type && label.trim()) {
-          save({
-            fact_type: type, label: label.trim(), code: code.trim() || null,
-            unit: unit.trim() || null, alias: alias.trim() || null,
-          });
-        }
-      }}>
-        <Stack>
-          <Select label="Тип понятия" data={factTypeOptions} value={type} onChange={setType} required />
-          <Textarea label="Название понятия" value={label} onChange={event => setLabel(event.currentTarget.value)}
-            required maxLength={120} autosize />
-          <TextInput label="Код понятия" value={code} onChange={event => setCode(event.currentTarget.value)} />
-          <TextInput label="Единица измерения" value={unit} onChange={event => setUnit(event.currentTarget.value)} />
-          <Textarea label="Синоним" value={alias} onChange={event => setAlias(event.currentTarget.value)}
-            maxLength={120} autosize />
-          <Text size="sm" c="dimmed">Используйте только термины и синонимы без сведений о пациентах.</Text>
-          <Group justify="flex-end">
-            <Button variant="default" onClick={close}>Отмена</Button>
-            <Button type="submit" disabled={!type || !label.trim()}>Сохранить правку</Button>
-          </Group>
-        </Stack>
-      </form>
-    </Modal>
   );
 }

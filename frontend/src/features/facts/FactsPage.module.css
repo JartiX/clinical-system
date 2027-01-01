@@ -33,6 +33,16 @@
 .row:focus-visible { outline-offset: -2px; }
 .row svg { color: var(--mantine-color-dimmed); }
 .status { justify-self: start; }
+.decisions > button {
+  min-height: var(--button-height);
+  height: auto;
+  padding-block: 8px;
+}
+.decisions :global(.mantine-Button-label) {
+  white-space: normal;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
 .info {
   display: grid;
   gap: 4px;

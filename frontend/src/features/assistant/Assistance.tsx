@@ -47,7 +47,7 @@ export function Assistance(props: AssistantProps) {
       {review && <FactReview {...props} route={route} eligible={eligible} initial={review} close={close} />}
       <div className={styles.layout} hidden={!!review}>
         <Stack gap="md" miw={0}>
-          {!!overview.documents && <Paper withBorder p="md"><Hints {...props} /></Paper>}
+          {!!overview.documents && <Paper withBorder p="md"><Hints {...props} inactive={!!review} /></Paper>}
           {onlyScales ? <QuestionnaireHistory code={code} data={measurements} primary /> :
             <RelatedFacts {...props} eligible={eligible} start={start} />}
         </Stack>
