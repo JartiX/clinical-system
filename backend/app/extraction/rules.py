@@ -211,6 +211,14 @@ class _DocumentReader:
         ):
             for item in self.previous:
                 item.update(review_reason="meaning", quality_issue="author", author="unknown")
+                if (
+                    item["fact_type"] == "symptom" and not item.get("negated")
+                    and re.match(r"\s*нет\b", row.following)
+                    and not self.text[start + len(clause):row.end].strip(".?! \t\r\n")
+                ):
+                    # Отдельное «нет» не доказывает ни вопрос, ни отрицание именно этого признака.
+                    item.setdefault("review_advice", "question")
+                    item["uncertain"] = True
                 if item["fact_type"] == "event" and item.get("intent") in {None, "actual"}:
                     item["intent"] = "mention"
         if (

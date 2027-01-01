@@ -71,6 +71,25 @@ def test_local_review_preserves_previous_subject_before_binding_key(
 TEXT = "Тревога. Вечером тревога. Ночью тревога. По утрам тревога."
 
 
+def test_local_group_warning_cannot_hide_unresolved_subject():
+    from app.facts.reconciliation import _review_value
+
+    previous = {"review_reason": "subject", "subject": "unclear", "quality_issue": "subject"}
+    local = {**previous, "quality_issue": "incomplete"}
+    assert _review_value(previous, local, missing=False, complete=False) == previous
+    assert _review_value(previous, local, missing=True, complete=False) == previous
+    assert _review_value(previous, local, missing=False, complete=True) == local
+
+
+def test_distinct_statements_about_symptom_evolution_keep_separate_sources(session, content):
+    text = "При поступлении отмечает тревогу. После беседы тревога прошла."
+    patient = _patient(session, content, text)
+    before = _snapshot(session, patient)
+    assert len(before) == 2 and all(len(row[-1]) == 1 for row in before.values())
+    pipeline.extract_patient(session, patient)
+    assert _snapshot(session, patient) == before
+
+
 def test_new_header_evidence_revises_the_same_unconfirmed_fact(session, content, monkeypatch):
     original = pipeline.extract
 

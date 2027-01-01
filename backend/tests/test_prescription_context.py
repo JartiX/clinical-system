@@ -34,3 +34,11 @@ def test_past_tense_of_intention_is_not_proof_of_action():
 def test_explicit_diagnostic_subcode_takes_precedence_over_catalog_parent():
     (item,) = _items("F32.11 - Депрессивный эпизод средней степени.")
     assert item["code"] == "F32.11"
+
+
+def test_interview_advice_and_possible_question_are_not_assertions():
+    (condition,) = extract("При тревоге обсудим с вами лечение.", None, "interview_transcript")
+    assert condition["uncertain"] and condition["review_advice"] == "condition"
+    (question,) = extract("Расскажите. Или сильная сонливость бывает.\r\nНет, такого нет.", None, "interview_transcript")
+    assert question["uncertain"] and question["review_advice"] == "question"
+    assert not question["negated"] and question["author"] == "unknown"

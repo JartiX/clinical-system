@@ -177,6 +177,13 @@ def _review_value(previous, value, *, missing, complete):
         if issue and issue != "not_repeated":
             updated["previous_quality_issue"] = issue
         return updated
+    if (
+        not complete and prior_issue == "subject" and value.get("review_reason") == "subject"
+        and value.get("quality_issue") == "incomplete" and value.get("subject") == previous.get("subject")
+    ):
+        # После сбора нескольких цитат сомнение в принадлежности остаётся
+        # важнее общего предупреждения о неполноте фразы.
+        return {**value, "quality_issue": prior_issue}
     if prior_issue and not value.get("quality_issue"):
         return {
             **value,

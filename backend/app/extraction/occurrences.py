@@ -6,6 +6,7 @@ from collections import defaultdict
 from ..facts.evidence import evidence, fact_key, nested_quotes, source_key
 from .catalog import term_key
 from .intake_period import distinct_periods
+from .language import CLINICAL_TYPES, has_predicate
 from .measurement_values import observation_codes
 from .proposals import add_span
 from .subject_context import patient_subject_supported
@@ -135,10 +136,20 @@ def _separate_events(doc, candidates, previous):
     """Разные реплики об одном виде события или признаке требуют отдельных оснований."""
     groups = defaultdict(list)
     for item in candidates:
-        dialogue = item["fact_type"] == "symptom" and doc.doc_type in {"interview_transcript", "informant_interview"}
-        if (item["fact_type"] == "event" or dialogue) and item.get("code") and "term_position" not in item:
+        symptom = item["fact_type"] == "symptom" and doc.doc_type in (
+            CLINICAL_TYPES | {"interview_transcript", "informant_interview"}
+        )
+        if (item["fact_type"] == "event" or symptom) and item.get("code") and "term_position" not in item:
             groups[fact_key(item, doc.logical_key)].append(item)
     for key, group in groups.items():
+        if group[0]["fact_type"] == "symptom" and doc.doc_type in CLINICAL_TYPES and (
+            len(group) < 2 or sum(
+                has_predicate(doc.text[part["start"]:part["end"]].casefold()) for part in group
+            ) < 2
+        ):
+            # Краткие повторные названия в списке остаются общей записью.
+            # Самостоятельные высказывания могут описывать разную динамику.
+            continue
         prior = previous.get(key)
         by_phrase = {}
         previous_end = None

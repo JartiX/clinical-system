@@ -51,7 +51,10 @@ def conditional_instruction(text: str) -> bool:
     for word in _WORD.finditer(text):
         form = analyzer().parse(word[0])[0]
         if form.tag.POS in {"VERB", "PRTS", "INFN"}:
-            return form.tag.POS == "INFN" or form.tag.mood == "impr" or form.normal_form in _PROPOSED
+            return (
+                form.tag.POS == "INFN" or form.tag.mood == "impr" or form.normal_form in _PROPOSED
+                or form.tag.tense == "futr" and form.tag.person == "1per" and form.tag.number == "plur"
+            )
     return False
 
 
