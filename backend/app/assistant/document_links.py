@@ -1,18 +1,22 @@
-"""Автоматическая сверка выбранных документов. Храним позиции, а не копии текста."""
+"""Подготовка разрешённых фрагментов и сохранение проверенных цепочек."""
 
 import hashlib
+import json
+from concurrent.futures import Future
 from datetime import UTC, datetime
+from threading import Lock
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from ..config import settings
 from ..facts.repository import load_facts, text_documents
 from ..model_gateway import Gateway, GatewayError, route_for, route_revision
 from ..model_privacy import require_safe_text, screened_synthetic_text, sources_match
 from ..models import Document, Fragment, IngestionRun
-from .context_pairs import _links, prompt
-from .fragment_selection import batches
+from .chain_protocol import _FACT_FIELDS
+from .chain_quality import check_explanations
 
 
 def _rows(db, patient, scope):
@@ -38,112 +42,171 @@ def _rows(db, patient, scope):
             body = text[start:end]
             if not body.strip():
                 continue
-            if (not 0 <= start < end <= len(text) or part.text != body or "■" in body or len(body) > 14000):
+            if (not 0 <= start < end <= len(text) or part.text != body or "■" in body):
                 skipped = True
                 continue
             rows[part.id] = {
                 "fragment_id": str(part.id), "doc_id": str(doc.id), "ordinal": part.ordinal,
-                "text": body, "start": start, "type": doc.doc_type, "date": doc.doc_date, "topics": set(), "intents": set(),
+                "text": body, "start": start, "type": doc.doc_type, "date": doc.doc_date, "facts": [],
             }
     for fact in load_facts(db, patient.id):
         if fact.confirmation_status == "rejected":
             continue
         for source in fact.sources:
-            if row := rows.get(source.fragment_id):
-                row["topics"].add(fact.fact_type + ":" + (fact.code or fact.value["label"].casefold()))
-                if intent := fact.value.get("intent"):
-                    row["intents"].add(intent)
+            row = rows.get(source.fragment_id)
+            if not row:
+                continue
+            fields = {k: v for k, v in fact.value.items() if v is not None and k in _FACT_FIELDS}
+            try:
+                require_safe_text(*(v for v in fields.values() if isinstance(v, str)),
+                                  patient_code=patient.code, aliases=patient.aliases)
+            except GatewayError:
+                continue
+            fields["status"] = fact.confirmation_status
+            if fields not in row["facts"]:
+                row["facts"].append(fields)
+    for row in rows.values():
+        row["facts"].sort(key=lambda value: json.dumps(value, sort_keys=True))
     return list(rows.values()), skipped
 
 
-def _reports(db, patient, limit=None):
+def _history(db, patient_id):
     return db.scalars(select(IngestionRun).where(
-        IngestionRun.patient_id == patient.id, IngestionRun.kind == "context_assist",
-        IngestionRun.report.has_key("context_batches"),
-    ).order_by(IngestionRun.started_at.desc(), IngestionRun.id.desc()).limit(limit))
+        IngestionRun.patient_id == patient_id, IngestionRun.kind == "context_assist",
+        IngestionRun.report.has_key("chain_cache") | IngestionRun.report.has_key("chain_result"),
+    ).order_by(IngestionRun.started_at))
 
 
-def _positions(pair):
-    return {"kind": pair["kind"], **{
-        side: {field: pair[side][field] for field in ("fragment_id", "start", "end")}
-        for side in ("first", "second")
-    }}
+def forget_documents(db, patient_id, doc_ids):
+    """Удалить производные тексты и ответы, в контекст которых входил удаляемый файл."""
+    deleted = set(map(str, doc_ids))
+    fragments = set(map(str, db.scalars(select(Fragment.id).where(Fragment.document_id.in_(doc_ids)))))
+    for run in _history(db, patient_id):
+        result = run.report.get("chain_result")
+        scope = result["document_ids"] if result else run.report.get("cache_documents", [])
+        if not deleted.intersection(scope):
+            continue
+        clean = {k: v for k, v in run.report.items() if k not in {"chain_cache", "cache_documents"}}
+        if result:
+            kept = [
+                {**link, "explanation": ""} for link in result["links"]
+                if all(src["fragment_id"] not in fragments for src in link["sources"])
+            ]
+            clean["chain_result"] = {
+                **result, "links": kept, "coverage": None, "status": "partial" if kept else "stale",
+                "document_ids": sorted(set(scope) - deleted),
+            }
+        run.report = clean
 
 
-def compare_documents(db, patient, scope, actor, revision):
-    """Вызывается под блокировкой карты после последней партии извлечения."""
+class BatchFull(Exception):
+    """Продолжить поиск в следующей транзакции фоновой очереди."""
+
+
+class ChainRequests:
+    """Сеанс обращений. В потоках нет доступа к сессии БД и изменяемым объектам карты."""
+
+    def __init__(self, route, patient, revision, previous, limit=None):
+        self.remaining = limit
+        self.route = route
+        self.data_class = patient.data_class
+        self.code = patient.code
+        self.aliases = tuple(patient.aliases or ())
+        self.revision = revision
+        self.previous = previous
+        self.saved = {}
+        self.calls = []
+        self.lock = Lock()
+        self.pending = {}
+
+    def screen(self, value):
+        require_safe_text(value, patient_code=self.code, aliases=self.aliases)
+
+    def __call__(self, prompt):
+        key = hashlib.sha256((self.revision + prompt).encode()).hexdigest()
+        with self.lock:
+            if key in self.previous:
+                return self.previous[key]
+            owner = key not in self.pending
+            if owner:
+                if self.remaining is not None:
+                    if not self.remaining:
+                        raise BatchFull()
+                    self.remaining -= 1
+                self.pending[key] = Future()
+            future = self.pending[key]
+        if not owner:
+            return future.result()
+        gateway = Gateway(self.route, self.data_class)
+        try:
+            response = gateway.complete(prompt, links=True)
+        except Exception as error:
+            future.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                self.calls.extend(gateway.calls)
+        with self.lock:
+            self.saved[key] = response
+        future.set_result(response)
+        return response
+
+
+def compare_documents(db, patient, scope, actor, revision, *, queued=False):
+    """После последней партии извлечения сверить материалы в пределах подтверждённого выбора."""
+    from .chain_analysis import analyze
+    from .chain_review import annotate
+
     route = route_for(patient.data_class)
     if not route or revision != route_revision(route):
         raise GatewayError("blocked")
     rows, skipped = _rows(db, patient, scope)
-    cache = {}
-    for previous in _reports(db, patient, limit=30):
-        for entry in previous.report["context_batches"]:
-            cache.setdefault(entry["key"], entry)
-    gateway = Gateway(route, patient.data_class)
-    saved = []
-    failed = 0
+    previous = {}
+    for run in _history(db, patient.id):
+        previous.update(run.report.get("chain_cache", {}))
+    requests = ChainRequests(route, patient, revision, previous, settings.model_max_calls if queued else None)
     started = datetime.now(UTC)
-    for group in batches(rows):
-        snapshot = {f"S{i}": row for i, row in enumerate(group, 1)}
-        try:
-            request = prompt(snapshot, patient)
-            ids = ",".join(row["fragment_id"] for row in group)
-            key = hashlib.sha256((revision + ids + request).encode()).hexdigest()
-            if key in cache:
-                saved.append(cache[key])
+    try:
+        result = analyze(rows, requests, workers=3)
+        safe = []
+        for link in result["links"]:
+            try:
+                require_safe_text(link["explanation"], patient_code=patient.code, aliases=patient.aliases)
+            except GatewayError:
+                result["discarded"] += 1
                 continue
-            result = _links(gateway.complete(request, links=True), snapshot)
-            saved.append({"key": key, "pairs": [_positions(pair) for pair in result["links"]],
-                              "discarded": result["discarded"]})
-        except (GatewayError, ValueError, KeyError, TypeError):
-            failed += 1
-    count = sum(len(entry["pairs"]) for entry in saved)
-    discarded = sum(entry["discarded"] for entry in saved)
-    status = "ready" if count else "empty"
-    if failed or skipped or discarded:
-        status = "failed" if failed and not saved else "partial"
-    db.add(IngestionRun(
+            safe.append(link)
+        links, failures = check_explanations(requests, rows, safe)
+        result["failed_batches"] += failures
+    except BatchFull:
+        if not requests.saved:
+            raise GatewayError("unavailable") from None
+        db.add(IngestionRun(
+            patient_id=patient.id, kind="context_assist", agent=actor, started_at=started,
+            finished_at=datetime.now(UTC), status="partial",
+            report={"chain_cache": requests.saved, "cache_documents": sorted(scope),
+                    "model_calls": requests.calls, "checkpoint": True},
+        ))
+        return None
+    discarded = result["discarded"]
+    annotate(db, patient, links)
+    discarded += sum("evidence" not in link for link in links)
+    links = [link for link in links if "evidence" in link]
+    failed = result["failed_batches"]
+    done = len(result["processed"])
+    status = "ready" if links else "empty"
+    if failed or skipped or discarded or done < len(rows):
+        status = "failed" if failed and not links else "partial"
+    payload = {
+        "document_ids": sorted(scope), "links": links, "status": status, "discarded": discarded,
+        "coverage": {"eligible": len(rows), "processed": done},
+        "skipped_fragments": skipped, "failed_batches": failed,
+    }
+    run = IngestionRun(
         patient_id=patient.id, kind="context_assist", agent=actor, started_at=started,
         finished_at=datetime.now(UTC), status="done" if status in {"ready", "empty"} else status,
-        report={"context_batches": saved, "document_ids": sorted(scope), "count": count,
-                    "context_status": status, "discarded": discarded, "model_calls": gateway.calls,
-                    "skipped_fragments": skipped, "failed_batches": failed},
-    ))
-
-
-def _restore(position, fragments):
-    part, doc = fragments[position["fragment_id"]]
-    start, end = position["start"], position["end"]
-    if not part.start_offset <= start < end <= part.end_offset:
-        raise ValueError()
-    return dict(**position, doc_id=str(doc.id), title=doc.title, date=doc.doc_date,
-                quote=doc.text[start:end], before=doc.text[max(start-120, part.start_offset):start],
-                after=doc.text[end:min(end+120, part.end_offset)])
-
-
-def current_links(db, patient):
-    """Не выдаём цитаты из отозванных, заменённых или чужих источников."""
-    last = _reports(db, patient, limit=1).first()
-    if not last:
-        return {"links": [], "status": "none", "documents": 0, "discarded": 0}
-    report = last.report
-    scope = {UUID(key) for key in report["document_ids"]}
-    empty = {"links": [], "status": "stale", "documents": len(scope), "discarded": 0}
-    if not sources_match(db, patient, scope):
-        return empty
-    pairs = [p for batch in report["context_batches"] for p in batch["pairs"]]
-    ids = {UUID(p[side]["fragment_id"]) for p in pairs for side in ("first", "second")}
-    records = db.execute(select(Fragment, Document).join(Document, Fragment.document_id == Document.id)
-                         .where(Fragment.id.in_(ids), Document.id.in_(scope)))
-    fragments = {str(f.id): (f, doc) for f, doc in records if f.text == doc.text[f.start_offset:f.end_offset]}
-    try:
-        links = [{"kind": p["kind"], "first": _restore(p["first"], fragments),
-                      "second": _restore(p["second"], fragments)} for p in pairs]
-    except (ValueError, KeyError):
-        return empty
-    return {
-        "links": links, "status": report["context_status"], "documents": len(scope),
-        "discarded": report["discarded"], "failed_batches": report.get("failed_batches", 0),
-        "skipped_fragments": report.get("skipped_fragments", last.status == "partial" and not report["discarded"]),
-    }
+        report={"chain_result": payload, "chain_cache": requests.saved, "count": len(links),
+                "discarded": discarded, "model_calls": requests.calls},
+    )
+    db.add(run)
+    return run

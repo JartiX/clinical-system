@@ -114,6 +114,7 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "model_available": bool(route),
         "model_review": bool(route and settings.model_review),
         "model_route": ("local" if route.local else "synthetic") if route else None,
+        "comparing_documents": bool(queued and queued.report.get("link_scope")),
         "model_progress": {
             "processed": sum(
                 call.get("status") == "ok" and not call.get("meaning_review")

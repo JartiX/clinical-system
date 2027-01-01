@@ -228,6 +228,9 @@ def delete_file(session: Session, file_id: uuid.UUID, reason: str, confirm_name:
         session.execute(update(Fact).where(Fact.supersedes_id.in_(orphan_facts)).values(supersedes_id=None))
         session.execute(delete(Fact).where(Fact.id.in_(orphan_facts)))
     if doc_ids:
+        from .assistant.document_links import forget_documents
+
+        forget_documents(session, sf.patient_id, doc_ids)
         session.execute(update(Document).where(Document.supersedes_id.in_(doc_ids)).values(supersedes_id=None))
         session.execute(delete(Fragment).where(Fragment.document_id.in_(doc_ids)))
         session.execute(delete(Document).where(Document.id.in_(doc_ids)))

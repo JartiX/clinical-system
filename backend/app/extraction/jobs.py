@@ -130,6 +130,20 @@ def _record_batch(run, options, report):
     return False
 
 
+def _compare_batch(session, patient, run, options, report, scope):
+    try:
+        with session.begin_nested():
+            saved = compare_documents(session, patient, scope, run.agent, options["route_revision"], queued=True)
+    except Exception as error:  # noqa: BLE001 — сбой сопоставления не отменяет извлечение
+        logger.warning("Сверка фрагментов не завершена (%s)", type(error).__name__)
+        run.report = {**report, "context_failed": True}
+        return
+    if saved is None:
+        run.status = "queued"
+        run.finished_at = None
+        run.report = {**options, "link_scope": sorted(scope), "extraction_report": report}
+
+
 def run_next(session: Session) -> bool:
     # Незавершённая транзакция откатится при остановке процесса. Задание останется в очереди.
     now = datetime.now(UTC)
@@ -164,6 +178,15 @@ def run_next(session: Session) -> bool:
                 }
                 session.flush()
                 return True
+            if options.get("link_scope"):
+                report = options["extraction_report"]
+                lock_patient(session, patient.id)
+                run.report = report
+                run.status = "partial" if report["failed_documents"] else "done"
+                run.finished_at = datetime.now(UTC)
+                _compare_batch(session, patient, run, options, report, set(options["link_scope"]))
+                session.flush()
+                return True
             report = extract_patient(
                 session,
                 patient,
@@ -184,12 +207,7 @@ def run_next(session: Session) -> bool:
                 omitted = {entry["id"] for entry in report["failed_documents"]}
                 scope = set(options.get("context_documents", options["document_ids"])) - omitted
                 if scope:
-                    try:
-                        with session.begin_nested():
-                            compare_documents(session, patient, scope, run.agent, options["route_revision"])
-                    except Exception as error:  # noqa: BLE001 — сбой сопоставления не отменяет извлечение
-                        logger.warning("Сверка фрагментов не завершена (%s)", type(error).__name__)
-                        run.report = {**run.report, "context_failed": True}
+                    _compare_batch(session, patient, run, options, run.report, scope)
     except Exception as exc:  # noqa: BLE001 — неисправное задание не должно останавливать очередь
         logger.error("Ошибка обработки задания %s (%s)", run.id, type(exc).__name__)
         run.status = "failed"

@@ -1,14 +1,16 @@
 """Дополнительная сверка выбранных фрагментов в пределах одной актуальной карты."""
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from ..assistant.chain_review import current_links, decide
 from ..assistant.context_pairs import _links, prompt
-from ..assistant.document_links import current_links
+from ..assistant.plans import Changed
 from ..auth.access import Database
 from ..facts.repository import lock_patient, text_documents
 from ..model_gateway import Gateway, GatewayError, route_for
@@ -23,6 +25,21 @@ router = APIRouter(prefix="/api/patients/{code}", tags=["Сверка конте
 @router.get("/context-links")
 def automatic_links(code: str, db: Database):
     return current_links(db, require_patient(db, code))
+
+
+class LinkDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["confirmed", "rejected"] | None
+    revision: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/context-links/{link_id}/decision")
+def review_link(code: str, link_id: str, body: LinkDecision, db: Database):
+    patient = require_patient(db, code)
+    try:
+        return decide(db, patient, link_id, body.revision, body.decision, db.info["actor"])
+    except Changed as exc:
+        raise HTTPException(409, "Связь или её основания изменились. Обновите список.") from exc
 
 
 class Selection(BaseModel):
