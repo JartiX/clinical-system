@@ -6,7 +6,7 @@ import { enc } from "../../api/client";
 import type { Measurement } from "../../api/types";
 import { PageNavigation } from "../../components/PageNavigation";
 import { formatDate } from "../../lib/format";
-import { comparisonLabels, factDate, summary, type Fact } from "../facts/facts";
+import { comparisonLabels, factDate, isHypothesisEvidence, summary, type Fact } from "../facts/facts";
 import { term, type Decision, type Hypothesis } from "./board";
 import styles from "./Workspace.module.css";
 import picker from "./EvidencePicker.module.css";
@@ -21,8 +21,7 @@ export interface Observation {
 export function observations(facts: Fact[], measurements: Measurement[]): Observation[] {
   return [
     ...facts
-      .filter((f) => (f.status === "confirmed" || f.status === "corrected") && !f.review_reason && f.sources.length > 0
-        && (!f.subject || f.subject === "patient"))
+      .filter(isHypothesisEvidence)
       .map((f) => ({
         id: f.id,
         fact: f,

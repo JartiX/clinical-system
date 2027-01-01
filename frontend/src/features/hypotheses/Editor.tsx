@@ -22,7 +22,7 @@ import { Attached, Library } from "./Guidelines";
 import { endpoint, hasChanges, statusLabels, values, type Decision, type Hypothesis, type Guideline, type Status } from "./board";
 import styles from "./Workspace.module.css";
 
-export type Draft = { base?: Hypothesis; value: Decision; requestId?: string };
+export type Draft = { base?: Hypothesis; value: Decision; requestId?: string; excludedContextFacts?: number };
 type Props = {
   code: string;
   evidence: Observation[];
@@ -105,6 +105,12 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
         <Stack className={styles.page} gap="sm">
           {value.origin === "model" && (
             <Alert color="blue">Предложение модели. Сверьте цитаты и доводы до принятия решения.</Alert>
+          )}
+          {draft.excludedContextFacts != null && (
+            <Alert color={draft.excludedContextFacts ? "orange" : "blue"}>
+              Проверенные факты из связи добавлены в доводы за. Вы можете изменить выбор.
+              {!!draft.excludedContextFacts && " Часть фактов требует повторной проверки и пропущена."}
+            </Alert>
           )}
           <TextInput
             label="Название гипотезы"

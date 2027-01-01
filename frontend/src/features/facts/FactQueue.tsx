@@ -1,5 +1,5 @@
 import { Anchor, Badge, Button, Group, Paper, Select, SimpleGrid, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
-import { IconChevronRight, IconSearch } from "@tabler/icons-react";
+import { IconChevronRight, IconLink, IconSearch } from "@tabler/icons-react";
 import { useMemo, useRef, useState } from "react";
 import { PageNavigation } from "../../components/PageNavigation";
 import { nameKey, plural } from "../../lib/format";
@@ -19,12 +19,16 @@ export function FactQueue({
   facts,
   show,
   disabled,
+  links,
+  openLinks,
 }: {
   code: string;
   drafts: ReturnType<typeof useDrafts>;
   facts: Fact[];
   show: (id: string, ids: string[]) => void;
   disabled: boolean;
+  links: Map<string, number>;
+  openLinks: (id: string) => void;
 }) {
   const [filters, setFilters] = useState(initial);
   const [page, setPage] = useState(1);
@@ -150,56 +154,67 @@ export function FactQueue({
             const suggestion = proposedFact(f);
             const displayed = suggestion ?? f;
             const details = summary(displayed);
+            const linkCount = links.get(f.id) ?? 0;
             return (
-              <UnstyledButton
-                key={f.id}
-                className={styles.row}
-                disabled={disabled}
-                onClick={() =>
-                  show(
-                    f.id,
-                    rows.map((item) => item.id),
-                  )
-                }
-              >
-                <span className={styles.info}>
-                  <Text size="xs" c="dimmed" component="span">
-                    {factDate(displayed)} · {types[f.fact_type] ?? f.fact_type}
-                  </Text>
-                  <Text fw={600} component="span">
-                    {displayed.label}
-                  </Text>
-                  {suggestion && <Text component="span" size="xs" fw={600} c="blue">Предложено моделью</Text>}
-                  {details && (
-                    <Text size="sm" component="span">
-                      {details}
+              <div key={f.id} className={styles.rowItem}>
+                <UnstyledButton
+                  className={styles.row}
+                  disabled={disabled}
+                  onClick={() =>
+                    show(
+                      f.id,
+                      rows.map((item) => item.id),
+                    )
+                  }
+                >
+                  <span className={styles.info}>
+                    <Text size="xs" c="dimmed" component="span">
+                      {factDate(displayed)} · {types[f.fact_type] ?? f.fact_type}
                     </Text>
-                  )}
-                  <Flags fact={displayed} outside={outside.has(f.id)} />
-                  {drafts.data[f.id] && (
-                    <Text component="span" size="xs" c="blue" fw={600}>
-                      Есть черновик
+                    <Text fw={600} component="span">
+                      {displayed.label}
                     </Text>
-                  )}
-                </span>
-                <span className={styles.quote}>
-                  {f.sources.slice(0, 2).map((src, i) => (
-                    <Text component="span" display="block" size="sm" key={i}>
-                      «{src.quote}»
-                    </Text>
-                  ))}
-                  {!f.sources.length && "Без цитаты"}
-                  {f.sources.length > 2 && (
-                    <Text size="xs" c="dimmed" component="span" display="block">
-                      Ещё {plural(f.sources.length - 2, "цитата", "цитаты", "цитат")}
-                    </Text>
-                  )}
-                </span>
-                <Badge className={styles.status} color={colors[f.status]} variant="light" tt="none" size="md">
-                  {statuses[f.status]}
-                </Badge>
-                <IconChevronRight size={16} />
-              </UnstyledButton>
+                    {suggestion && <Text component="span" size="xs" fw={600} c="blue">Предложено моделью</Text>}
+                    {details && (
+                      <Text size="sm" component="span">
+                        {details}
+                      </Text>
+                    )}
+                    <Flags fact={displayed} outside={outside.has(f.id)} />
+                    {drafts.data[f.id] && (
+                      <Text component="span" size="xs" c="blue" fw={600}>
+                        Есть черновик
+                      </Text>
+                    )}
+                  </span>
+                  <span className={styles.quote}>
+                    {f.sources.slice(0, 2).map((src, i) => (
+                      <Text component="span" display="block" size="sm" key={i}>
+                        «{src.quote}»
+                      </Text>
+                    ))}
+                    {!f.sources.length && "Без цитаты"}
+                    {f.sources.length > 2 && (
+                      <Text size="xs" c="dimmed" component="span" display="block">
+                        Ещё {plural(f.sources.length - 2, "цитата", "цитаты", "цитат")}
+                      </Text>
+                    )}
+                  </span>
+                  <Badge className={styles.status} color={colors[f.status]} variant="light" tt="none" size="md">
+                    {statuses[f.status]}
+                  </Badge>
+                  <IconChevronRight size={16} />
+                </UnstyledButton>
+                {linkCount > 0 && (
+                  <div className={styles.rowLinks}>
+                    <Button size="xs" variant="light" leftSection={<IconLink size={15} aria-hidden />}
+                      aria-label={"Связи факта " + displayed.label + " · " + linkCount} aria-haspopup="dialog"
+                      onClick={() => openLinks(f.id)}>
+                      Связи · {linkCount}
+                    </Button>
+                  </div>
+                )}
+              </div>
             );
           })}
         </Paper>

@@ -1,9 +1,8 @@
 import { Anchor, Group, Paper, Stack, Text, Title } from "@mantine/core";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements, usePatients } from "../../api/queries";
-import { ContextLinks } from "../facts/ContextLinks";
 import { methods, needsComparison, statuses } from "../facts/facts";
 import { factTitle, type AssistantProps } from "./common";
 import { Hints } from "./Hints";
@@ -12,7 +11,7 @@ import { QuestionnaireHistory } from "./QuestionnaireHistory";
 import { RelatedFacts } from "./RelatedFacts";
 import styles from "./Assistance.module.css";
 
-export function Assistance(props: AssistantProps) {
+export function Assistance(props: AssistantProps & { links: ReactNode }) {
   const { code, overview } = props;
   const [review, setReview] = useState<ReviewSelection>();
   const origin = useRef<{ button: HTMLElement | null; top: number } | null>(null);
@@ -50,7 +49,7 @@ export function Assistance(props: AssistantProps) {
         <Stack gap="md" miw={0}>
           {!!overview.documents && (
             <Group gap="xs">
-              <ContextLinks code={code} plan={overview.model_plan} modelAvailable={overview.model_available} busy={props.busy} />
+              {props.links}
             </Group>
           )}
           {!!overview.documents && <Paper withBorder p="md"><Hints {...props} inactive={!!review} /></Paper>}

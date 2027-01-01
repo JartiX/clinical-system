@@ -6,6 +6,7 @@ import { useIsMobile } from "../../lib/useIsMobile";
 import { useUpload } from "../upload/UploadContext";
 import { needsComparison, useDrafts, useFacts, type CourseMode } from "./facts";
 import { FactExtraction } from "./FactExtraction";
+import { ContextLinks, ContextLinksButton, contextLinkCounts, useContextLinks } from "./ContextLinks";
 import { FactQueue } from "./FactQueue";
 import { FactRelations } from "./FactRelations";
 import { Review } from "./Review";
@@ -47,6 +48,12 @@ function Workspace({ code }: { code: string }) {
   const setTab = (next: string | null) => setParams(next && next !== "facts" ? { view: next } : {}, { replace: true });
   const [queue, setQueue] = useState<string[]>([]);
   const data = overview.data;
+  const [linkFocus, setLinkFocus] = useState<{ factId?: string }>();
+  const links = useContextLinks(code, !!data?.documents);
+  const openLinks = (factId?: string) => {
+    setLinkFocus({ factId });
+    if (!links.isFetching) void links.refetch();
+  };
   const retry = useModelRetry(code, data);
   if (overview.isLoading) return <Loader />;
   if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
@@ -56,6 +63,7 @@ function Workspace({ code }: { code: string }) {
   const byId = new Map(facts.map((f) => [f.id, f]));
   const fact = selected ? byId.get(selected) : undefined;
   const busy = extract.isPending || data.queued;
+  const linkButton = <ContextLinksButton count={links.isError ? undefined : links.data?.links.length} open={() => openLinks()} />;
   const show = (id: string, ids: string[]) => {
     setQueue(ids);
     setSelected(id);
@@ -82,7 +90,7 @@ function Workspace({ code }: { code: string }) {
       {busy && (
         <Group role="status" gap="xs">
           <Loader size="sm" />
-          <Text size="sm">{data.model_progress
+          <Text size="sm">{data.comparing_documents ? "Идёт сверка связей между документами." : data.model_progress
             ? "Идёт разбор моделью. Обработано частей — " + data.model_progress.processed + " из " + data.model_progress.total + "."
             : "Идёт обработка документов."} Можно закрыть страницу, работа продолжится в фоне.</Text>
         </Group>
@@ -105,7 +113,7 @@ function Workspace({ code }: { code: string }) {
           ))}
         </Tabs.List>
         <Tabs.Panel value="facts">
-          {documents > 0 && <FactExtraction code={code} data={data} busy={busy} extract={extract} retry={retry} />}
+          {documents > 0 && <FactExtraction data={data} busy={busy} extract={extract} retry={retry} links={linkButton} />}
           {!facts.length ? (
             busy ? null : (
               <Paper withBorder p="xl">
@@ -123,11 +131,12 @@ function Workspace({ code }: { code: string }) {
               </Paper>
             )
           ) : (
-            <FactQueue code={code} drafts={drafts} facts={facts} show={show} disabled={busy} />
+            <FactQueue code={code} drafts={drafts} facts={facts} show={show} disabled={busy}
+              links={contextLinkCounts(links.isError ? undefined : links.data)} openLinks={openLinks} />
           )}
         </Tabs.Panel>
         <Tabs.Panel value="assistance">
-          {assisting && canAssist && <Assistance code={code} overview={data} busy={busy} show={show} />}
+          {assisting && canAssist && <Assistance code={code} overview={data} busy={busy} show={show} links={linkButton} />}
         </Tabs.Panel>
         <Tabs.Panel value="comparisons">
           {active && !comparisons.some((g) => g.id === active) && !overview.isFetching && (
@@ -167,6 +176,8 @@ function Workspace({ code }: { code: string }) {
         retry.close();
         return true;
       }} />}
+      <ContextLinks code={code} plan={data.model_plan} facts={facts} modelAvailable={data.model_available}
+        busy={busy} focus={linkFocus} reviewing={!!selected} close={() => setLinkFocus(undefined)} show={show} result={links} />
       <Modal
         opened={!!fact}
         transitionProps={{ duration: 0 }}
@@ -214,6 +225,7 @@ function Workspace({ code }: { code: string }) {
               saved={(id) => {
                 drafts.update([], [fact.id]);
                 setQueue(queue.map((item) => (item === fact.id ? id : item)));
+                if (linkFocus?.factId === fact.id) setLinkFocus({ factId: id });
                 setSelected(id);
               }}
             />

@@ -2,15 +2,56 @@
   overflow-wrap: anywhere;
 }
 
-.items {
-  list-style: none;
+.items, .sources {
   margin: 0;
   padding: 0;
+}
+
+.items { list-style: none; }
+
+.explanation, .quote { white-space: pre-wrap; }
+
+.sources {
+  list-style: none;
+  padding-inline-start: 16px;
+}
+
+.source {
+  position: relative;
+  padding: 0 0 var(--mantine-spacing-sm) var(--mantine-spacing-sm);
+}
+
+.source:last-child { padding-bottom: 0; }
+
+.source::before {
+  content: "";
+  position: absolute;
+  inset-block: 9px -9px;
+  inset-inline-start: -10px;
+  width: 1px;
+  background: var(--mantine-primary-color-light-color);
+  opacity: .35;
+}
+
+.source:last-child::before { display: none; }
+
+.source::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-start: -14px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--mantine-primary-color-light-color);
 }
 
 .quote {
   border-inline-start: 2px solid var(--mantine-color-default-border);
   margin: 0;
   padding-inline-start: var(--mantine-spacing-xs);
-  white-space: pre-wrap;
+}
+
+@media (width < 48em) {
+  .actions > * { flex: 1 1 145px; }
 }

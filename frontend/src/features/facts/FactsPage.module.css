@@ -28,10 +28,11 @@
   background: var(--soft);
   border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
 }
-.row { border-top: 1px solid var(--stroke); }
+.rowItem { border-top: 1px solid var(--stroke); }
 .row:hover { background: var(--soft); }
 .row:focus-visible { outline-offset: -2px; }
 .row svg { color: var(--mantine-color-dimmed); }
+.rowLinks { padding: 0 16px 10px; }
 .status { justify-self: start; }
 .decisions > button {
   min-height: var(--button-height);
@@ -61,7 +62,7 @@
 }
 @media (width < 62em) {
   .labels { display: none; }
-  .labels + .row { border-top: 0; }
+  .labels + .rowItem { border-top: 0; }
   .row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 6px;

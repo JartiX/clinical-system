@@ -13,9 +13,9 @@ import {
 } from "@mantine/core";
 import { IconBook2, IconBulb, IconPlus, IconSearch } from "@tabler/icons-react";
 import { useScopedNotice } from "../../lib/useScopedNotice";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements } from "../../api/queries";
 import { plural } from "../../lib/format";
@@ -45,6 +45,10 @@ export function HypothesesPage() {
 
 function Board({ code }: { code: string }) {
   const notice = useScopedNotice(code);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const handledContext = useRef<string>(undefined);
+  const [unavailableContext, setUnavailableContext] = useState(false);
   const [params, setParams] = useSearchParams();
   const client = useQueryClient();
   const board = useBoard(code);
@@ -62,12 +66,12 @@ function Board({ code }: { code: string }) {
   }, [editor]);
   const [suggest, setSuggest] = useState(false);
   const { data: pending } = useQuery<{ suggestions: Decision[] } | null>({
-    queryKey: ["suggestions", code], enabled: false, initialData: null, gcTime: Infinity,
+    queryKey: ["suggestions", code], queryFn: skipToken, initialData: null, gcTime: Infinity,
   });
   const key = ["hypothesisDrafts", code];
-  const { data: drafts } = useQuery<Record<string, Draft>>({
+  const { data: drafts = {} } = useQuery<Record<string, Draft>>({
     queryKey: key,
-    enabled: false,
+    queryFn: skipToken,
     initialData: {},
     gcTime: Infinity,
   });
@@ -84,7 +88,7 @@ function Board({ code }: { code: string }) {
   const data = board.data ?? [];
   const evidence = observations(overview.data?.facts ?? [], measurements.data ?? []);
   const selectedFact = evidence.find((i) => i.id === focus);
-  const open = (record?: Hypothesis, initial?: Decision) => {
+  const open = (record?: Hypothesis, initial?: Decision, excludedContextFacts?: number) => {
     const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) =>
       x.toString(16).padStart(2, "0"),
     ).join("");
@@ -93,6 +97,7 @@ function Board({ code }: { code: string }) {
       base: record,
       requestId,
       value: initial ?? (record ? values(record) : { ...initialDecision(), pro: selectedFact ? [selectedFact.id] : [] }),
+      excludedContextFacts,
     };
     if (!drafts[target] && hasChanges(draft.value, draft.base)) update(target, draft);
     edit({ id: target, initial: draft });
@@ -107,6 +112,16 @@ function Board({ code }: { code: string }) {
   const current = rows.find((row) => row.id === id) ?? rows[0];
   const draft = editor?.initial;
   const error = board.error || overview.error || library.error || measurements.error;
+  const ready = !!(board.data && overview.data && library.data && measurements.data);
+  useEffect(() => {
+    const incoming: unknown = location.state?.contextFactIds;
+    if (!Array.isArray(incoming) || handledContext.current === location.key || !ready || overview.isFetching || overview.isError) return;
+    handledContext.current = location.key;
+    const pro = incoming.filter((id): id is string => evidence.some(item => item.fact && item.id === id));
+    if (pro.length) open(undefined, { ...initialDecision(), pro }, incoming.length - pro.length);
+    setUnavailableContext(pro.length === 0);
+    void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true });
+  }, [evidence, location, navigate, open, overview.isError, overview.isFetching, ready]);
   const reload = () => {
     void board.refetch();
     void overview.refetch();
@@ -179,6 +194,10 @@ function Board({ code }: { code: string }) {
           </Button>
         </Alert>
       )}
+      {unavailableContext &&
+        <Alert color="orange" withCloseButton onClose={() => setUnavailableContext(false)}>
+          Связанные факты больше недоступны для гипотезы. Проверьте их актуальные версии.
+        </Alert>}
       {focus && (
         <Alert color={selectedFact ? "blue" : "orange"} withCloseButton onClose={() => setParams({})}>
           {selectedFact

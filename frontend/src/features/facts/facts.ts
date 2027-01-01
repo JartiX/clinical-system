@@ -155,6 +155,10 @@ export interface Fact extends Fields {
 export const isLiteralObservation = (fact: Partial<Fields>) =>
   fact.fact_type === "measurement" && fact.qualitative === true && !!fact.term_literal && !fact.code;
 
+export const isHypothesisEvidence = (fact: Fact) =>
+  (fact.status === "confirmed" || fact.status === "corrected") && !fact.review_reason &&
+  fact.sources.length > 0 && (!fact.subject || fact.subject === "patient");
+
 export interface Draft {
   id: string;
   version: number;
@@ -224,6 +228,7 @@ interface Report {
   model_failed: number;
 }
 export interface Overview {
+  comparing_documents?: boolean;
   facts: Fact[];
   related_groups: RelatedGroup[];
   comparisons: Comparison[];

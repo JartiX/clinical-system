@@ -63,6 +63,8 @@ const actions: Record<string, string> = {
   "POST /files/{}/restore": "Возврат файла",
   "POST /files/{}/delete": "Удаление файла",
   "POST /patients/{}/context-links": "Сопоставление фрагментов",
+  "GET /patients/{}/context-links": "Просмотр связей",
+  "POST /patients/{}/context-links/{}/decision": "Решение по связи",
   "GET /patients/{}/facts": "Просмотр фактов",
   "POST /patients/{}/facts/accept": "Принятие группы фактов",
   "POST /patients/{}/comparisons/review": "Сверка повторов",

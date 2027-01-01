@@ -17,6 +17,7 @@ const KINDS: Record<ActivityKind, { label: string; color: string }> = {
   suggestion: { label: "поиск гипотез", color: "grape" },
   comparison_review: { label: "сверка записей", color: "blue" },
   context_assist: { label: "связи фрагментов", color: "blue" },
+  context_review: { label: "проверка связи", color: "teal" },
   fragment_assist: { label: "разбор фрагмента", color: "blue" },
   fact_assist: { label: "сопоставление фактов", color: "blue" },
   hint_review: { label: "проверка подсказки", color: "teal" },
@@ -50,7 +51,10 @@ function describe(a: Activity, vocabulary: VocabularyEntry[]): string {
     case "comparison_review":
       return (comparisonLabels[a.report?.decision as ComparisonDecision] ?? "Сверено") + " · записей " + a.report?.count;
     case "context_assist":
+      if (a.report?.checkpoint) return "Сохранён промежуточный результат поиска связей";
       return a.status === "failed" ? "Не удалось сопоставить фразы" : "Предложено связей · " + a.report?.count;
+    case "context_review":
+      return "Решение по связи в документах";
     case "comparison_assist":
       return a.status === "failed" ? "Не удалось сверить контекст" : "Сопоставлены две цитаты";
     case "hypothesis":

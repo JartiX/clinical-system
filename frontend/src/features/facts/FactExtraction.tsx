@@ -1,19 +1,18 @@
 import { Alert, Anchor, Button, Checkbox, Group, MultiSelect, Paper, Stack, Text } from "@mantine/core";
 import { IconTextScan2 } from "@tabler/icons-react";
-import { useState } from "react";
-import { ContextLinks } from "./ContextLinks";
+import { useState, type ReactNode } from "react";
 import { runSummary, type Overview, type useFacts } from "./facts";
 import { RetryOptions, type useModelRetry } from "./ModelRetry";
 
 type Props = {
-  code: string;
   data: Overview;
   busy: boolean;
   extract: ReturnType<typeof useFacts>["extract"];
   retry: ReturnType<typeof useModelRetry>;
+  links: ReactNode;
 };
 
-export function FactExtraction({ code, data, busy, extract, retry }: Props) {
+export function FactExtraction({ data, busy, extract, retry, links }: Props) {
   const { failed, last_run } = data;
   const [model, setModel] = useState(false);
   const [selection, setSelection] = useState<string[]>([]);
@@ -49,7 +48,7 @@ export function FactExtraction({ code, data, busy, extract, retry }: Props) {
         >
           {last_run ? "Повторить извлечение" : "Извлечь факты"}
         </Button>
-        <ContextLinks code={code} plan={data.model_plan} modelAvailable={data.model_available} busy={busy} />
+        {links}
       </Group>
       {withModel && (
         <Paper withBorder p="sm">
@@ -68,7 +67,7 @@ export function FactExtraction({ code, data, busy, extract, retry }: Props) {
             <Text size="sm" c="dimmed">
               Модель обработает выбранные документы с начала. Частей текста — {parts}.
               {data.model_review && " Для каждой части предусмотрена сверка смысла. При сбое она может повториться один раз."}
-              {" Связи между фрагментами этих документов подбираются автоматически. Для этого может потребоваться до 3 дополнительных запросов."}
+              {" Поиск связей охватывает все доступные фрагменты выбранных документов. Число дополнительных запросов зависит от объёма текста. При повторном разборе система использует ответы на неизменившиеся запросы."}
               {data.model_route === "synthetic" && " Текст будет отправлен через OpenRouter. Запросы оплачиваются по тарифу модели."}
             </Text>
           </Stack>
