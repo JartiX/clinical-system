@@ -36,6 +36,7 @@ export function InstrumentsPage() {
   const list = useQuery({ queryKey: ["instruments"], queryFn: () => http.get<Summary[]>(url) });
   const rows = list.data?.filter(item => nameKey(item.name + " " + item.code).includes(nameKey(query)));
   const upload = useMutation({
+    mutationKey: ["instrument-upload", code],
     mutationFn: async (file: File): Promise<Draft> => {
       if (file.name.toLowerCase().endsWith(".json")) {
         const { form, version, reason } = await readWorkingCopy(file);
@@ -49,7 +50,6 @@ export function InstrumentsPage() {
       const base = list.data?.some(item => item.code === payload.code) ? await getDetail(payload.code) : undefined;
       return { payload, base, imported: true };
     },
-    onSuccess: setDraft,
   });
   const close = () => setParams({}, { replace: true });
   return <Stack gap="md" miw={0}>
@@ -59,12 +59,17 @@ export function InstrumentsPage() {
         <Title order={1} size="h2">Справочник опросников</Title>
       </Group>
       {expert && <Group gap="xs">
-        <FileButton accept=".csv,text/csv,.json,application/json" onChange={file => { if (file) upload.mutate(file); }}>
+        <FileButton accept=".csv,text/csv,.json,application/json" onChange={file => {
+          if (file) upload.mutate(file, { onSuccess: setDraft });
+        }}>
           {props => <Button {...props} variant="default" leftSection={<IconUpload size={16} />}
             loading={upload.isPending} disabled={!list.data}>Открыть CSV или черновик</Button>}
         </FileButton>
         <Button leftSection={<IconPlus size={16} />} disabled={upload.isPending || !list.data}
-          onClick={() => setDraft({ payload: { name: "", code: "", items: [""], answers: [], scoring: null } })}>
+          onClick={() => {
+            upload.reset();
+            setDraft({ payload: { name: "", code: "", items: [""], answers: [], scoring: null } });
+          }}>
           Создать опросник
         </Button>
       </Group>}
@@ -104,7 +109,7 @@ export function InstrumentsPage() {
       void client.invalidateQueries({ queryKey: ["instruments"] });
       setDraft(undefined);
       setParams({ code: detail.payload.code }, { replace: true });
-    }} /> : code && <InstrumentViewer code={code} key={code} requested={params.get("version")} close={close}
+    }} /> : code && <InstrumentViewer code={code} key={code + ":" + params.get("version")} requested={params.get("version")} close={close}
       edit={expert ? setDraft : undefined} />}
   </Stack>;
 }
@@ -125,15 +130,15 @@ function InstrumentViewer({ code, requested, close, edit }: {
   });
   const detail = archived ? previous.data : base;
   const download = useMutation({
+    mutationKey: ["instrument-download", code, detail?.version],
     mutationFn: (number: number) => downloadFile(detailUrl(code) + "/export?version=" + number, code + "-v" + number + ".csv"),
   });
   const error = current.error || (archived && previous.error);
   const openVersion = (number?: number) => {
     setParams(number === undefined ? { code } : { code, version: String(number) }, { replace: true });
     setTab("content");
-    download.reset();
   };
-  return <Modal key={requested} opened onClose={close} size="xl" fullScreen={mobile} title="Карточка опросника"
+  return <Modal opened onClose={close} size="xl" fullScreen={mobile} title="Карточка опросника"
     closeButtonProps={{ "aria-label": "Закрыть карточку" }}>
     {error ? <Alert color="red" title="Не удалось открыть опросник">{error.message}
       <Button display="block" mt="xs" size="xs" onClick={() => base && archived ? openVersion() : void current.refetch()}>

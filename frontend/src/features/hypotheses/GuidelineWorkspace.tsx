@@ -101,8 +101,9 @@ export function GuidelineWorkspace({ editor }: { editor: GuidelineEditorState })
           }}>Повторить проверку публикации</Button>
         </Alert>
       )}
-      {outdatedRange && <Alert color="orange" withCloseButton onClose={() => setOutdatedRange(false)}>
-        Комментарий изменился с момента сверки. Выберите границы вручную в актуальном тексте.
+      {outdatedRange && (active?.id === initialPoint || !doc.items.some(item => item.id === initialPoint)) &&
+        <Alert color="orange" withCloseButton onClose={() => setOutdatedRange(false)}>
+        {initialPoint && "Пункт " + initialPoint + ". "}Комментарий изменился с момента сверки. Выберите границы вручную в актуальном тексте.
       </Alert>}
       {draft && !stale && !draftConflict && <Group gap="xs">
         <Text size="xs" c={blockedByCheck || incomplete ? "orange" : "dimmed"}>{checkStatus(check)}</Text>

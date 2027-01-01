@@ -12,6 +12,15 @@ import styles from "./GuidelineCheckDialog.module.css";
 import { Review, findingLabel, type Decision } from "./GuidelineFinding";
 
 type Props = { id: string; point?: string; open: (request: GuidelineWorkspaceRequest) => void; onClose: () => void };
+
+function nextFinding(result: Report, previousKey: string, previousIndex: number) {
+  const pending = result.findings.filter(item => !item.decision && !item.observation);
+  const index = result.findings.findIndex(item => item.key === previousKey);
+  const next = index < 0 ? pending[previousIndex] :
+    result.findings.slice(index + 1).find(item => !item.decision && !item.observation);
+  return (next ?? pending[0])?.key;
+}
+
 const problems: Record<string, string> = {
   too_large: "Слишком много текста для одного запроса",
   no_layer: "Нет текстового слоя. Теперь можно досверить страницу по скану.",
@@ -49,8 +58,12 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
   const choices = tab === "notes" ? notes : report.findings.filter(row => !row.observation && Boolean(row.decision) === decided);
   const row = choices.find(item => item.key === key) ?? choices[0];
   useEffect(() => {
-    if (row && row.key !== key) setKey(row.key);
+    if (row?.key !== key) setKey(row?.key);
   }, [row?.key, key]);
+  useEffect(() => {
+    if (tab === "notes" && !notes.length) setTab("pending");
+    if (failure && !report.failures[String(failure)]) setFailure(undefined);
+  }, [tab, notes.length, failure, report.failures]);
   const index = choices.indexOf(row);
   const page = failure ?? row?.source_page ?? row?.page;
   const pointId = row?.id ?? row?.observation?.point;
@@ -69,12 +82,12 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
     void client.invalidateQueries({ queryKey: draftsKey });
   };
   const mutation = useMutation({
+    mutationKey: ["guideline-review", id, tab, failure, row?.key],
     mutationFn: async (change: Decision | "pause" | "resume" | { action: "draft"; point?: string; split?: SplitRange }) => {
       if (typeof change !== "string" && change.action === "draft") {
         const draft = await http.post<{ id: string }>(checkUrl(id) + "/draft", {});
         await client.invalidateQueries({ queryKey: checksKey });
-        open({ type: "draft", id: draft.id, point: change.point, page, split: change.split });
-        return;
+        return { type: "draft" as const, id: draft.id, point: change.point, page, split: change.split };
       }
       if (typeof change === "string") {
         await http.post(checkUrl(id) + "/control", {
@@ -93,12 +106,16 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
         setTab(result.findings.some(f => f.key === row.key && f.observation) ? "notes" : "pending");
         setKey(row.key);
       } else {
-        setKey(choices[index + 1]?.key ?? choices[0]?.key);
+        setKey(nextFinding(result, row.key, index));
       }
     },
     onSettled: refresh,
   });
   const busy = mutation.isPending;
+  const editDraft = (point?: string, split?: SplitRange) => {
+    // После закрытия отчёта ответ всё ещё обновит кэш, но редактор не откроется.
+    mutation.mutate({ action: "draft", point, split }, { onSuccess: draft => { if (draft) open(draft); } });
+  };
   const rejected = Object.entries(report.failures);
   const changeTab = (next: typeof tab) => {
     setTab(next);
@@ -142,7 +159,7 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
           <summary className={styles.summary}>Без результата · {rejected.length} стр.</summary>
           <div className={styles.failures}>
             {rejected.map(([n, code]) => <button key={n} type="button" disabled={!canRead || busy}
-              onClick={() => setFailure(Number(n))}>С. {n} · {problems[code] ?? "Нет результата"}</button>)}
+              onClick={() => { setLoaded(undefined); setFailure(Number(n)); }}>С. {n} · {problems[code] ?? "Нет результата"}</button>)}
           </div>
         </details>}
         {canResume && (config?.route && config.revision ? <>
@@ -199,13 +216,13 @@ function ReportBody({ id, point, open, onClose, report }: Props & { report: Repo
           <Text fw={600}>Страница {failure} не обработана</Text>
           <Text size="sm">{problems[report.failures[String(failure)]] || "Нет результата сверки."}</Text>
           {!report.readonly && <Button variant="default" disabled={busy}
-            onClick={() => mutation.mutate({ action: "draft" })}>Исправить в редакторе</Button>}
-          <Button variant="light" onClick={() => setFailure(undefined)}>К замечаниям</Button>
+            onClick={() => editDraft()}>Исправить в редакторе</Button>}
+          <Button variant="light" disabled={busy} onClick={() => setFailure(undefined)}>К замечаниям</Button>
         </Stack> : <Review key={row.key} row={row} report={report} busy={busy}
           follow={item => { changeTab(item.decision ? "decided" : "pending"); selectRow(item.key); }}
           ready={loaded?.key === row.key && Array.from({ length: (row.end_page ?? page) - page + 1 },
             (_, i) => page + i).every(n => loaded.pages.includes(n))}
-          decide={mutation.mutate} edit={(point, split) => mutation.mutate({ action: "draft", point, split })} />}
+          decide={mutation.mutate} edit={editDraft} />}
       </div> : <Paper p="md" withBorder>
         <Text fw={600}>{decided ? "Пока нет решений" : complete
           ? report.findings.length ? "Все замечания разобраны" : "Модель не нашла расхождений"

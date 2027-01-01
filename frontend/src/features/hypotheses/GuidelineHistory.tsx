@@ -11,8 +11,9 @@ type ExportProps = { editionId: string; code: string; format: "csv" | "json"; me
 
 export function ExportEdition({ editionId, code, format, menu = false }: ExportProps) {
   const download = useMutation({
+    mutationKey: ["guideline-export", editionId, format],
     mutationFn: () => downloadEdition(editionId, code, format),
-    onError: (error) => notifications.show({ color: "red", message: error.message }),
+    onError: (error) => notifications.show({ color: "red", title: code + " · " + format.toUpperCase(), message: error.message }),
   });
   if (menu) return (
     <Menu.Item leftSection={<IconDownload size={15} />} disabled={download.isPending} onClick={() => download.mutate()}>

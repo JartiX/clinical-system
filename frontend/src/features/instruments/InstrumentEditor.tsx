@@ -66,7 +66,8 @@ export function InstrumentEditor({ draft, close, published }: {
   const mobile = useIsMobile();
   const { base, restore } = draft;
   const [form, setForm] = useState(draft.payload);
-  const [reason, setReason] = useState(draft.workingCopy?.reason ?? (restore ? "Восстановление версии " + restore : ""));
+  const initialReason = draft.workingCopy?.reason ?? (restore ? "Восстановление версии " + restore : "");
+  const [reason, setReason] = useState(initialReason);
   const [checked, setChecked] = useState(false);
   const [tab, setTab] = useState<string | null>("description");
   const base_version = base?.version ?? 0;
@@ -89,7 +90,7 @@ export function InstrumentEditor({ draft, close, published }: {
       published(detail);
     },
   });
-  const dirty = form !== draft.payload || !!reason || !!draft.imported || !!draft.workingCopy;
+  const dirty = reason !== initialReason || (form !== draft.payload && JSON.stringify(form) !== JSON.stringify(draft.payload));
   const busy = preview.isPending || publish.isPending;
   const discard = () => !dirty || window.confirm("Закрыть редактор? Неопубликованные изменения будут потеряны.");
   useBlocker(() => !saved.current && (busy || !discard()));
@@ -137,7 +138,7 @@ export function InstrumentEditor({ draft, close, published }: {
           onClick={() => publish.mutate(review.payload)}>Опубликовать версию {review.version}</Button>}
       </Group>
     </Stack> : <Stack gap="sm">
-      {base && <Text size="sm" fw={600}>{base.payload.name} · версия {base.version}</Text>}
+      {base && <Text size="sm" fw={600}>{base.payload.name} · {base.payload.code} · версия {base.version}</Text>}
       {draft.workingCopy && <Alert color={draft.workingCopy.version === base_version ? "blue" : "orange"}>
         {draft.workingCopy.version === base_version
           ? "Черновик загружен из файла. Перед публикацией снова сверьте изменения."
@@ -156,11 +157,11 @@ export function InstrumentEditor({ draft, close, published }: {
           </Tabs.List>
           <Tabs.Panel value="description" pt="sm">
             <Stack gap="sm">
-              <TextInput label="Код опросника" required readOnly={!!base} maxLength={64} value={form.code}
-                description={base ? "Один код для всех версий." : "Начните с латинской буквы. Допустимы A–Z, цифры и подчёркивание. После публикации код постоянный."}
-                onChange={e => update({ code: e.currentTarget.value.toUpperCase() })} />
               <Textarea label="Название опросника" required autosize minRows={1} maxLength={200}
                 value={form.name} onChange={e => update({ name: e.currentTarget.value })} />
+              {!base && <TextInput label="Код опросника" required maxLength={64} value={form.code}
+                description="Начните с латинской буквы. Допустимы A–Z, цифры и подчёркивание. После публикации код постоянный."
+                onChange={e => update({ code: e.currentTarget.value.toUpperCase() })} />}
               <Text size="sm" c="dimmed">{itemCount(form.items.length)} · {scoringLabel(form.scoring)}.
                 {" "}Проверьте формулировки и варианты ответов на соседних вкладках.</Text>
             </Stack>

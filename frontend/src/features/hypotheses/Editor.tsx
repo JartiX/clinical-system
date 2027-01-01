@@ -31,7 +31,7 @@ type Props = {
   current?: Hypothesis;
   close: () => void;
   update: (next: Draft | null) => void;
-  saved: (item: Hypothesis) => void;
+  saved: (item: Hypothesis, submitted: Draft) => void;
 };
 
 export function Editor({ code, evidence, items, draft: initial, current, close, update, saved }: Props) {
@@ -53,7 +53,7 @@ export function Editor({ code, evidence, items, draft: initial, current, close, 
             endpoint(code) + (draft.requestId ? "?request_id=" + enc(draft.requestId) : ""),
             values(value),
           ),
-    onSuccess: saved,
+    onSuccess: item => saved(item, draft),
     onSettled: async () => {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["patient", code] }),

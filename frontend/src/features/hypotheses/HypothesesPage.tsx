@@ -12,9 +12,9 @@ import {
   Title,
 } from "@mantine/core";
 import { IconBook2, IconBulb, IconPlus, IconSearch } from "@tabler/icons-react";
-import { notifications } from "@mantine/notifications";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements } from "../../api/queries";
@@ -44,6 +44,7 @@ export function HypothesesPage() {
 }
 
 function Board({ code }: { code: string }) {
+  const notice = useScopedNotice(code);
   const [params, setParams] = useSearchParams();
   const client = useQueryClient();
   const board = useBoard(code);
@@ -54,6 +55,11 @@ function Board({ code }: { code: string }) {
   const [filter, setFilter] = useState<string | null>(null);
   const [editor, edit] = useState<{ id: string; initial: Draft } | null>(null);
   const editorId = editor?.id;
+  const activeEditor = useRef(editor);
+  useLayoutEffect(() => {
+    activeEditor.current = editor;
+    return () => { activeEditor.current = null; };
+  }, [editor]);
   const [suggest, setSuggest] = useState(false);
   const { data: pending } = useQuery<{ suggestions: Decision[] } | null>({
     queryKey: ["suggestions", code], enabled: false, initialData: null, gcTime: Infinity,
@@ -118,20 +124,26 @@ function Board({ code }: { code: string }) {
     );
   if (!board.data || !overview.data || !library.data || !measurements.data) return <Loader />;
   const items = library.data;
-  const save = (item: Hypothesis) => {
+  const save = (item: Hypothesis, submitted: Draft) => {
+    // После перехода в другую карту не меняем адрес и не стираем более поздние правки.
+    const stored = editorId && client.getQueryData<Record<string, Draft>>(key)?.[editorId];
+    if (editorId && stored && stored.requestId === submitted.requestId &&
+        stored.base?.version === submitted.base?.version && !hasChanges(stored.value, submitted.value)) {
+      update(editorId, null);
+    }
+    if (!editor || activeEditor.current !== editor) return;
     client.setQueryData<Hypothesis[]>(["patient", code, "hypotheses"], (prev) => [
       item,
       ...(prev ?? []).filter((x) => x.id !== item.id),
     ]);
-    if (editorId) update(editorId, null);
     edit(null);
     setFilter(null);
     setSearch("");
     setParams({ id: item.id }, { replace: true });
-    notifications.show({ color: "teal", message: "Гипотеза сохранена · версия " + item.version });
+    notice.notify({ color: "teal", message: "Гипотеза сохранена · версия " + item.version });
   };
   return (
-    <Stack gap="md" className={styles.page}>
+    <Stack gap="md" className={styles.page} onClickCapture={notice.dismiss} onChangeCapture={notice.dismiss}>
       <Group justify="space-between" gap="sm">
         <div>
           <Title order={3}>Гипотезы</Title>

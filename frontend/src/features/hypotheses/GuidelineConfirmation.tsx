@@ -83,10 +83,7 @@ export function GuidelineConfirmation({ editor }: { editor: GuidelineEditorState
         maxRows={6}
         maxLength={500}
         value={reason}
-        onChange={(event) => {
-          setReason(event.currentTarget.value);
-          setVerified(false);
-        }}
+        onChange={(event) => setReason(event.currentTarget.value)}
       />
       {visibleStage === "save" ? (
         <Checkbox disabled={pending} checked={consent} onChange={(event) => setConsent(event.currentTarget.checked)}

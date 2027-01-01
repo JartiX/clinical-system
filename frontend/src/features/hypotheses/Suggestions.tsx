@@ -36,6 +36,7 @@ export function Suggestions({
   const [selection, setLocal] = useState(previousSelection);
   const setSelection = (next: Decision) => {
     if (request.isPending) return;
+    request.reset();
     setLocal(next);
     client.setQueryData(selectionKey, next);
   };

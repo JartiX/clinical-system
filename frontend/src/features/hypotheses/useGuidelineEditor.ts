@@ -63,7 +63,7 @@ export function useGuidelineEditor({ seed: initial, originalPdf = null, initialP
   const active = doc.items.find((item) => item.id === pointId) ?? doc.items[0];
   const index = doc.items.indexOf(active);
   const publication = useGuidelinePublication({ seed, doc, reviewed, active, setStage, close });
-  const { dirty, pending, editing, errors, currentEdition, setVerified, setConfirmedNotStated, setConfirmedPdfIssues } = publication;
+  const { dirty, pending, editing, errors, currentEdition, invalidateValidation, setConfirmedNotStated, setConfirmedPdfIssues } = publication;
   const blocker = useBlocker(dirty || pending || !!splitRange);
   const navigationBlocked = blocker.state === "blocked";
   const visibleStage = navigationBlocked ? "leave" : stage;
@@ -117,7 +117,7 @@ export function useGuidelineEditor({ seed: initial, originalPdf = null, initialP
       setLastSplit(undefined);
     }
     setDoc((current) => ({ ...current, ...fields }));
-    setVerified(false);
+    invalidateValidation();
     setConfirmedNotStated(false);
     setConfirmedPdfIssues(false);
     if (affected.length) {

@@ -23,7 +23,7 @@ type PublicationOptions = {
 // Черновик и публикация сверяются с той редакцией, которую открыл эксперт.
 export function useGuidelinePublication({ seed, doc, reviewed, active, setStage, close }: PublicationOptions) {
   const [sourceInfo, setSourceInfo] = useState<PreviewDocument>(seed);
-  const [reason, setReason] = useState(seed.reason);
+  const [reason, updateReason] = useState(seed.reason);
   const [draft, setDraft] = useState(seed.draft);
   const checks = useGuidelineChecks(!!draft || !!seed.source_edition);
   const originalId = [draft?.id, seed.source_edition].find(id => id && checks.data?.originals?.includes(id));
@@ -162,9 +162,12 @@ export function useGuidelinePublication({ seed, doc, reviewed, active, setStage,
         color: "teal",
         message: !result.changed ? "Эта редакция уже действует" : restoring ? "Редакция восстановлена" : "Редакция опубликована",
       });
+      const { href } = window.location;
+      const entry = window.history.state?.key;
       close();
       // Навигация после закрытия редактора, когда блокировка несохранённых правок уже снята.
       void refreshed.then(() => {
+        if (window.location.href !== href || window.history.state?.key !== entry) return;
         const library = client.getQueryData<Guideline[]>(["guidelines"]) ?? [];
         const current = library.filter(item => item.guideline_id === doc.id && item.is_current);
         const next = current.find(item => item.item_id === active?.id) ?? current[0];
@@ -185,6 +188,19 @@ export function useGuidelinePublication({ seed, doc, reviewed, active, setStage,
     (seed.kind === "import" && Boolean(seed.previous) && !previous.data) || (seed.kind === "edit" && !hasChanges);
   const currentEdition = live ? live.previous : seed.previous;
 
+  function invalidateValidation() {
+    for (const action of [save, publish]) {
+      if (action.error instanceof ApiError && action.error.status === 422) action.reset();
+    }
+    setConsent(false);
+    setVerified(false);
+  }
+
+  function setReason(value: string) {
+    updateReason(value);
+    invalidateValidation();
+  }
+
   function startCopy() {
     setCopy(true);
     setDraft(undefined);
@@ -197,7 +213,7 @@ export function useGuidelinePublication({ seed, doc, reviewed, active, setStage,
   }
 
   return {
-    draft, sourceInfo, reason, setReason, checks, originalId, check, incomplete, pdfIssues, withoutLevel,
+    draft, sourceInfo, reason, setReason, invalidateValidation, checks, originalId, check, incomplete, pdfIssues, withoutLevel,
     editing, restoring, canEdit, original, differences, errors, errorIds, history, previous, lost,
     changedCount, reviewCount, reviewedCount, stale, dirty, changedSource, save, publish, pending,
     detached, draftConflict, publishConflict, canCopy, blockedByCheck, cannotPublish, currentEdition,
