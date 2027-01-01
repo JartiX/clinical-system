@@ -3,7 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ..auth.access import Database, clinical_report
 from ..extraction.jobs import enqueue
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api", tags=["Факты"])
 class Extraction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     use_model: bool = False
+    compare_fragments: StrictBool = False
     retry_only: bool = False
     document_ids: list[uuid.UUID] | None = Field(default=None, min_length=1)
 
@@ -79,6 +80,7 @@ def extract_facts(code: str, body: Extraction, db: Database):
             db,
             require_patient(db, code),
             use_model=body.use_model,
+            compare_fragments=body.compare_fragments,
             retry_only=body.retry_only,
             selected=[str(i) for i in body.document_ids] if body.document_ids else None,
             agent=db.info["actor"],

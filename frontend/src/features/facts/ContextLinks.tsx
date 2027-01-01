@@ -1,13 +1,13 @@
-import { Alert, Anchor, Badge, Button, Checkbox, Group, Mark, Modal, Paper, Select, Stack, Text, TextInput } from "@mantine/core";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { Alert, Anchor, Button, Group, Loader, Mark, Modal, Paper, SimpleGrid, Stack, Select, Text } from "@mantine/core";
+import { IconLink } from "@tabler/icons-react";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { enc, http } from "../../api/client";
-import { keys, useDocument } from "../../api/queries";
-import { PageNavigation } from "../../components/PageNavigation";
-import { formatDate, nameKey } from "../../lib/format";
+import { formatDate, plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import type { Overview } from "./facts";
+import styles from "./ContextLinks.module.css";
 
 const kinds = {
   reference: "Возможная отсылка",
@@ -16,119 +16,154 @@ const kinds = {
   subject: "Проверить, о ком речь",
   plan_actual: "Назначение и фактический приём",
 };
-type Source = { doc_id: string; fragment_id: string; start: number; end: number; before: string; quote: string; after: string };
-type Result = { links: { kind: keyof typeof kinds; first: Source; second: Source }[]; discarded: number; error?: string };
-type Props = { code: string; plan: Overview["model_plan"]; route: string; busy: boolean };
-type Pick = { id: string; text: string; doc: string; ordinal: number };
 
-export function ContextLinks(props: Props) {
+const notices: Partial<Record<Result["status"], string>> = {
+  none: "Подбор ещё не выполнялся.",
+  stale: "Документы изменились после подбора.",
+  failed: "Не удалось подобрать связи.",
+};
+
+type Kind = keyof typeof kinds;
+type Source = {
+  doc_id: string;
+  fragment_id: string;
+  start: number;
+  end: number;
+  before: string;
+  quote: string;
+  after: string;
+  title?: string;
+  date?: string | null;
+};
+type Result = {
+  links: { kind: Kind; first: Source; second: Source }[];
+  status: "none" | "ready" | "partial" | "failed" | "empty" | "stale";
+  documents: number;
+  discarded: number;
+  failed_batches?: number;
+  skipped_fragments?: boolean;
+};
+type Props = {
+  code: string;
+  plan: Overview["model_plan"];
+  modelAvailable: boolean;
+  busy: boolean;
+};
+
+export function ContextLinks({ code, plan, modelAvailable, busy }: Props) {
   const [opened, setOpened] = useState(false);
+  const mobile = useIsMobile();
+  const result = useQuery({
+    queryKey: ["patient", code, "context-links"],
+    queryFn: () => http.get<Result>("/api/patients/" + enc(code) + "/context-links"),
+  });
+  const data = result.isError ? undefined : result.data;
+  const open = () => {
+    setOpened(true);
+    if (!result.isFetching) void result.refetch();
+  };
   return (
-    <Group>
-      <Button size="xs" variant="light" disabled={props.busy} onClick={() => setOpened(true)}>
-        Сопоставить фрагменты
+    <>
+      <Button size="xs" variant="light" leftSection={<IconLink size={16} aria-hidden />}
+        aria-haspopup="dialog" onClick={open}>
+        Связи в документах{data && " · " + data.links.length}
       </Button>
-      <Text size="xs" c="dimmed">Связи между репликами и документами</Text>
-      {opened && <Workspace {...props} close={() => setOpened(false)} />}
-    </Group>
+      {opened && (
+        <Modal opened fullScreen={mobile} size="xl" title="Связи в документах"
+          closeButtonProps={{ "aria-label": "Закрыть" }} onClose={() => setOpened(false)}>
+          <Stack gap="sm" className={styles.content}>
+            {busy && <Text size="sm" c="dimmed" role="status">Идёт обработка документов. Список обновится после её завершения.</Text>}
+            {!data && result.isFetching && (
+              <Group gap="xs" role="status"><Loader size="xs" /><Text size="sm">Загружаем связи…</Text></Group>
+            )}
+            {result.isError && !result.isFetching && (
+              <Alert color="orange" title="Не удалось загрузить связи">
+                <Button size="xs" variant="default" onClick={() => void result.refetch()}>Повторить загрузку</Button>
+              </Alert>
+            )}
+            {data && <LinkResults code={code} plan={plan} modelAvailable={modelAvailable} data={data} />}
+          </Stack>
+        </Modal>
+      )}
+    </>
   );
 }
 
-function Workspace({ code, plan, route, busy, close }: Props & { close: () => void }) {
-  const mobile = useIsMobile();
-  const client = useQueryClient();
-  const [active, setActive] = useState<string | null>(plan[0]?.id ?? null);
-  const [search, setSearch] = useState("");
-  const [picked, setPicked] = useState<Pick[]>([]);
-  const [page, setPage] = useState(0);
-  const doc = useDocument(active ?? undefined, code);
-  const options = plan.map((item, index) => ({
-    value: item.id,
-    label: [index + 1 + ". " + item.title, item.date && formatDate(item.date)].filter(Boolean).join(" · "),
-  }));
-  const title = (id: string) => options.find((opt) => opt.value === id)?.label;
-  const assist = useMutation({
-    mutationFn: () => http.post<Result>("/api/patients/" + enc(code) + "/context-links", {
-      fragment_ids: picked.map((row) => row.id),
-    }),
-    onSettled: () => client.invalidateQueries({ queryKey: keys.history(code) }),
-  });
-  const pending = busy || assist.isPending;
-  const fragments = useMemo(() => {
-    const chars = Array.from(doc.data?.text ?? "");
-    return (doc.data?.fragments ?? []).map((row) => ({
-      ...row, text: chars.slice(row.start, row.end).join(""),
-    }));
-  }, [doc.data]);
-  const items = fragments.filter((row) => row.text.trim() && nameKey(row.text).includes(nameKey(search)));
-  const total = picked.reduce((sum, item) => sum + Array.from(item.text).length, 0);
-  const stale = picked.some((row) => !title(row.doc));
-  const toggle = (item: Pick) => {
-    assist.reset();
-    setPicked((current) => current.some((row) => row.id === item.id)
-      ? current.filter((row) => row.id !== item.id) : [...current, item]);
-  };
+function LinkResults({ code, plan, modelAvailable, data }: Omit<Props, "busy"> & { data: Result }) {
+  const [filter, setFilter] = useState<string>("all");
+  const { status, links, documents, discarded } = data;
+  const byId = new Map(plan.map(item => [item.id, item]));
+  const availableKinds = new Set(links.map(row => row.kind));
+  const options = [
+    { value: "all", label: "Все виды" },
+    ...Object.entries(kinds).filter(([kind]) => availableKinds.has(kind as Kind)).map(([value, label]) => ({ value, label })),
+  ];
+  const selectedKind = options.some(option => option.value === filter) ? filter : "all";
+  const visible = selectedKind === "all" ? links : links.filter(row => row.kind === selectedKind);
+  const notice = notices[status];
+
   return (
-    <Modal opened size="xl" fullScreen={mobile} title="Сопоставить фрагменты" closeButtonProps={{ "aria-label": "Закрыть" }}
-      onClose={() => !assist.isPending && close()}>
-      <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
-        <Text size="sm">
-          Выберите от 2 до 12 фрагментов одной карты. Можно менять документ и добавлять реплики из других визитов.
-          В карту ничего не записывается.
+    <>
+      {notice && (
+        <Alert color={status === "none" ? "blue" : "orange"}>
+          {notice} {modelAvailable
+            ? "Связи подбираются автоматически при извлечении фактов с моделью по выбранным документам."
+            : "Для этой карты сейчас недоступно извлечение с моделью."}
+        </Alert>
+      )}
+      {status === "partial" && !!data.failed_batches &&
+        <Alert color="orange">Часть запросов не завершилась. Ниже сохранённые результаты.</Alert>}
+      {documents > 0 && (
+        <Text size="sm" c="dimmed">
+          Последний разбор · {plural(documents, "документ", "документа", "документов")}.
+          {" "}Система выбирает фрагменты с возможными связями.
+          {data.skipped_fragments && " Часть фрагментов исключена до отправки из-за ограничений на передачу или размер текста."}
         </Text>
-        <Select searchable label="Документ" allowDeselect={false} value={active} data={options}
-          onChange={(v) => { setActive(v); setSearch(""); setPage(0); }} />
-        <TextInput label="Найти в документе" value={search} onChange={(e) => { setSearch(e.currentTarget.value); setPage(0); }} />
-        {doc.error && <Alert color="red">{doc.error.message}</Alert>}
-        {!doc.isLoading && !items.length && <Text c="dimmed" size="sm">Подходящих фрагментов нет.</Text>}
-        <Stack key={page} gap="xs" mah={260} style={{ overflowY: "auto" }}>
-          {items.slice(page * 20, page * 20 + 20).map((row) => {
-            const checked = picked.some((x) => x.id === row.id);
-            return (
-              <Checkbox key={row.id} checked={checked} disabled={pending || (!checked && picked.length >= 12)}
-                label={<Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{row.text}</Text>}
-                onChange={() => toggle({ ...row, doc: active! })} />
-            );
-          })}
-        </Stack>
-        <PageNavigation label="Страницы фрагментов" total={Math.ceil(items.length / 20)} value={page + 1}
-          disabled={pending} onChange={next => setPage(next - 1)} />
-        <Text fw={600} size="sm">Выбрано {picked.length} из 12 · {total.toLocaleString("ru-RU")} из 14 000 символов</Text>
-        {picked.map((row) => (
-          <Group key={row.id} gap="xs" justify="space-between">
-            <Text size="xs">{title(row.doc) ?? "Документ изменён"} · Фрагмент {row.ordinal + 1}</Text>
-            <Anchor size="xs" component="button" disabled={pending} onClick={() => toggle(row)}>Убрать</Anchor>
-          </Group>
-        ))}
-        {total > 14000 && <Alert color="orange">Уберите часть текста, чтобы уложиться в лимит.</Alert>}
-        {stale && <Alert color="orange">Источники изменились. Обновите выбор.</Alert>}
-        <Text size="sm" c="dimmed">{route} · Один запрос. Модель получит выбранные фрагменты, типы документов и интервалы между датами. Внешний вызов может быть платным.</Text>
-        <Button loading={assist.isPending} disabled={pending || stale || picked.length < 2 || total > 14000} onClick={() => assist.mutate()}>
-          Найти связи
-        </Button>
-        {assist.error && <Alert color="red">{assist.error.message}</Alert>}
-        {assist.data?.error && <Alert color="orange">{assist.data.error}</Alert>}
-        {!stale && assist.data && !assist.data.error && (
-          <Stack gap="sm" role="status">
-            <Text fw={600} size="sm">{assist.data.links.length ? "Проверьте предложенные связи по источникам" : "Связей с проверяемыми цитатами не найдено"}</Text>
-            {!!assist.data.discarded && <Text size="sm" c="dimmed">Не прошли проверку — {assist.data.discarded}</Text>}
-            {assist.data.links.map((row, i) => (
-              <Paper withBorder p="sm" key={i}>
-                <Badge variant="light" color="grape">{kinds[row.kind]}</Badge>
-                {[row.first, row.second].map((s) => (
-                  <Stack key={s.fragment_id} gap={4} mt="xs">
-                    <Anchor component={Link} size="sm"
-                      to={"/patients/" + enc(code) + "/documents/" + s.doc_id + "?start=" + s.start + "&end=" + s.end}>
-                      {title(s.doc_id)}
-                    </Anchor>
-                    <Text size="sm" style={{whiteSpace: "pre-wrap"}}>{s.before}<Mark>{s.quote}</Mark>{s.after}</Text>
-                  </Stack>
-                ))}
+      )}
+      {discarded > 0 && (
+        <Text size="sm" c="dimmed">Не прошли проверку цитат — {discarded}.</Text>
+      )}
+      {!links.length && (status === "empty" || status === "partial") && (
+        <Text size="sm">Связей с проверяемыми цитатами не найдено.</Text>
+      )}
+      {links.length > 0 && (
+        <>
+          <Text size="sm">Модель предложила эти связи. Сверьте каждую пару по источникам.</Text>
+          <Select label="Вид связи" data={options} value={selectedKind} allowDeselect={false}
+            onChange={value => setFilter(value ?? "all")} maw={360} />
+          <Stack component="ul" gap="sm" className={styles.items}>
+            {visible.map(({ kind, first, second }) => (
+              <Paper component="li" withBorder p="sm" key={`${kind}:${first.fragment_id}:${first.start}:${second.fragment_id}:${second.start}`}>
+                <Text size="sm" fw={600} mb="xs">{kinds[kind]}</Text>
+                <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
+                  {[first, second].map(source => {
+                    const doc = byId.get(source.doc_id);
+                    return <LinkSource key={source.fragment_id} code={code} source={source}
+                      title={doc?.title ?? source.title ?? "Документ"} date={doc ? doc.date : source.date} />;
+                  })}
+                </SimpleGrid>
               </Paper>
             ))}
           </Stack>
-        )}
-      </Stack>
-    </Modal>
+        </>
+      )}
+    </>
+  );
+}
+
+function LinkSource({ code, source, title, date }: {
+  code: string; source: Source; title: string; date?: string | null;
+}) {
+  const url = `/patients/${enc(code)}/documents/${enc(source.doc_id)}?start=${source.start}&end=${source.end}`;
+  return (
+    <Stack gap={4} miw={0}>
+      <Text size="sm">
+        <Anchor inherit component={Link} to={url}>{title}</Anchor>
+        {date && <Text span size="xs" c="dimmed"> · {formatDate(date)}</Text>}
+      </Text>
+      <Text component="blockquote" size="sm" className={styles.quote}>
+        {source.before}<Mark>{source.quote}</Mark>{source.after}
+      </Text>
+    </Stack>
   );
 }

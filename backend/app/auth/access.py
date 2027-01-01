@@ -39,7 +39,7 @@ def token_hash(token: str) -> str:
 
 def clinical_report(report: dict) -> dict:
     private = {"model_calls", "route_revision", "comparison_origin", "remaining_ids", "batch_totals", "auto_continue"}
-    return {k: v for k, v in report.items() if k not in private}
+    return {k: v for k, v in report.items() if k not in private and k not in {"context_batches", "context_documents"}}
 
 
 def clinical_session_active(db: Session, patient: Patient) -> bool:

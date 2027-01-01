@@ -1,8 +1,9 @@
-import { Anchor, Paper, Stack, Text, Title } from "@mantine/core";
+import { Anchor, Group, Paper, Stack, Text, Title } from "@mantine/core";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { enc } from "../../api/client";
 import { useMeasurements, usePatients } from "../../api/queries";
+import { ContextLinks } from "../facts/ContextLinks";
 import { methods, needsComparison, statuses } from "../facts/facts";
 import { factTitle, type AssistantProps } from "./common";
 import { Hints } from "./Hints";
@@ -47,6 +48,11 @@ export function Assistance(props: AssistantProps) {
       {review && <FactReview {...props} route={route} eligible={eligible} initial={review} close={close} />}
       <div className={styles.layout} hidden={!!review}>
         <Stack gap="md" miw={0}>
+          {!!overview.documents && (
+            <Group gap="xs">
+              <ContextLinks code={code} plan={overview.model_plan} modelAvailable={overview.model_available} busy={props.busy} />
+            </Group>
+          )}
           {!!overview.documents && <Paper withBorder p="md"><Hints {...props} inactive={!!review} /></Paper>}
           {onlyScales ? <QuestionnaireHistory code={code} data={measurements} primary /> :
             <RelatedFacts {...props} eligible={eligible} start={start} />}

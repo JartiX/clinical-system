@@ -145,6 +145,7 @@ export function ConfirmModel({ choice, close, submit }: {
       <Alert color={choice.route === "synthetic" ? "orange" : "blue"}>
         {choice.route === "synthetic" ? "Текст получит OpenRouter. Запросы оплачиваются по тарифу модели." : "Текст получит локальная модель."}
         {choice.review && " Для сверки смысла возможен дополнительный запрос на каждую часть."}
+        {" Для поиска связей в выбранных документах возможны ещё до трёх запросов."}
       </Alert>
       {changed && <Alert color="orange">Не удалось подтвердить актуальный состав документов и маршрут. Закройте окно и проверьте выбор заново.</Alert>}
       <Group gap="xs">

@@ -49,6 +49,7 @@ export function FactExtraction({ code, data, busy, extract, retry }: Props) {
         >
           {last_run ? "Повторить извлечение" : "Извлечь факты"}
         </Button>
+        <ContextLinks code={code} plan={data.model_plan} modelAvailable={data.model_available} busy={busy} />
       </Group>
       {withModel && (
         <Paper withBorder p="sm">
@@ -67,6 +68,7 @@ export function FactExtraction({ code, data, busy, extract, retry }: Props) {
             <Text size="sm" c="dimmed">
               Модель обработает выбранные документы с начала. Частей текста — {parts}.
               {data.model_review && " Для каждой части предусмотрена сверка смысла. При сбое она может повториться один раз."}
+              {" Связи между фрагментами этих документов подбираются автоматически. Для этого может потребоваться до 3 дополнительных запросов."}
               {data.model_route === "synthetic" && " Текст будет отправлен через OpenRouter. Запросы оплачиваются по тарифу модели."}
             </Text>
           </Stack>
@@ -82,7 +84,6 @@ export function FactExtraction({ code, data, busy, extract, retry }: Props) {
       {!busy && !!last_run?.report.masked_parts && <Text size="sm" c="dimmed">
         Строки с возможными личными данными скрыты от модели. Проверьте их в исходных документах.
       </Text>}
-      {data.model_available && plan.length > 0 && <ContextLinks code={code} plan={plan} route={route} busy={busy} />}
       {extract.error && <Alert color="red">{extract.error.message}</Alert>}
       {!busy && last_run &&
       (last_run.status !== "done" || failed > 0) && (

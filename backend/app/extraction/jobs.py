@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ..assistant.document_links import compare_documents
 from ..config import settings
 from ..db import SessionLocal
 from ..facts.repository import lock_patient, text_documents
@@ -21,7 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 def enqueue(
-    session: Session, patient: Patient, *, use_model=False, retry_only=False, agent="local", selected=None
+    session: Session, patient: Patient, *, use_model=False, retry_only=False, agent="local", selected=None,
+    compare_fragments=False,
 ):
     lock_patient(session, patient.id)
     revision = route_revision(route_for(patient.data_class)) if use_model else None
@@ -77,6 +79,7 @@ def enqueue(
         agent=agent,
         report={
             "use_model": use_model,
+            "compare_fragments": bool(use_model and compare_fragments),
             "retry_only": retry_only,
             "attempt": 0,
             "document_ids": document_ids,
@@ -177,6 +180,16 @@ def run_next(session: Session) -> bool:
                 doc["id"] for doc in report["failed_documents"] if doc["reason"] == "unavailable"
             )
             retry = bool(retry_ids)
+            if options.get("use_model") and options.get("compare_fragments") and not (retry and attempt < 3):
+                omitted = {entry["id"] for entry in report["failed_documents"]}
+                scope = set(options.get("context_documents", options["document_ids"])) - omitted
+                if scope:
+                    try:
+                        with session.begin_nested():
+                            compare_documents(session, patient, scope, run.agent, options["route_revision"])
+                    except Exception as error:  # noqa: BLE001 — сбой сопоставления не отменяет извлечение
+                        logger.warning("Сверка фрагментов не завершена (%s)", type(error).__name__)
+                        run.report = {**run.report, "context_failed": True}
     except Exception as exc:  # noqa: BLE001 — неисправное задание не должно останавливать очередь
         logger.error("Ошибка обработки задания %s (%s)", run.id, type(exc).__name__)
         run.status = "failed"
@@ -197,6 +210,11 @@ def run_next(session: Session) -> bool:
                 "document_ids": retry_ids,
                 "route_revision": options["route_revision"],
                 "auto_continue": options.get("auto_continue", False),
+                "compare_fragments": options.get("compare_fragments", False),
+                "context_documents": sorted(
+                    set(options.get("context_documents", options.get("document_ids", [])))
+                    - {doc["id"] for doc in report["failed_documents"] if doc["reason"] != "unavailable"}
+                ),
             }
         else:
             # Метрики предыдущих партий остаются только у одного задания.

@@ -406,6 +406,7 @@ export function useFacts(code: string) {
   useEffect(() => {
     if (wasQueued.current && queued === false) {
       void client.invalidateQueries({ queryKey: ["patient", code, "assistant"] });
+      void client.invalidateQueries({ queryKey: ["patient", code, "context-links"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "history"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "hypotheses"] });
       void client.invalidateQueries({ queryKey: ["patient", code, "facts", "verified"] });
@@ -414,7 +415,7 @@ export function useFacts(code: string) {
   }, [client, code, queued]);
   const extract = useMutation({
     mutationFn: (body: { use_model: boolean; retry_only?: boolean; document_ids?: string[] }) =>
-      http.post<{ job_id: string; queued: true }>(base + "/extract", body),
+      http.post<{ job_id: string; queued: true }>(base + "/extract", { ...body, compare_fragments: body.use_model }),
     onSettled: refresh,
   });
   const review = useMutation({
