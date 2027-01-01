@@ -111,6 +111,9 @@ def test_context_question_does_not_depend_on_an_existing_pending_fact(client, en
     assert _collect(session, proposal, full=True)[0] == [key]
     (hint,) = client.get(flow.HINTS).json()["hints"]
     assert hint["kind"] == "context" and hint["related_ids"] and not hint["can_add"]
+    # При нескольких совпадениях единственной привязки больше нет.
+    doc = session.scalar(select(Document))
+    assert collect(session, doc, [proposal], {}, focused=False) == [key]
 
 
 def test_advice_disagrees_with_confirmation_but_not_rejection(client, engine, session):

@@ -73,6 +73,11 @@ def collect(
         resolution.subject_identity(hint.proposal): hint.decision
         for hint in seen.values() if hint.decision in {"patient", "other"}
     }
+    for hint, _ in pending_before:
+        if hint.kind == "context" and hint.fact_id:
+            owner = next((f for f in existing.values() if f.id == hint.fact_id), None)
+            if owner and owner.is_current:
+                seen.setdefault(resolution.identity("context", None, hint.proposal), hint)
     for raw in items:
         if not evidence(doc, raw):
             continue
@@ -115,7 +120,9 @@ def collect(
             kind = "context"
         else:
             kind = "revision" if fact else "proposal"
-        remember(kind, payload, fact)
+        # Один вопрос о принадлежности может сначала иметь одно совпадение,
+        # а после разделения эпизодов — несколько. Ссылки вычисляет resolve.
+        remember(kind, payload, None if kind == "context" else fact)
     # Прежняя подсказка остаётся доступной с исходной цитатой. Только полный
     # проход может установить её отсутствие, а точечный — подтвердить повтор.
     for hint, key in pending_before:
