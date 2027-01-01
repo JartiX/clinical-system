@@ -243,6 +243,60 @@ def test_repeated_visits_keep_separate_dates(client, engine):
     assert [p["start"] for p in course["periods"]] == ["2025-02-11", "2025-03-03"]
 
 
+def test_course_views_recompute_from_current_reviewed_evidence(client, engine):
+    upload(client, "Назначения:\nТерапия:\n2) т. Сертралин 25 мг утром.")
+    work(engine)
+    upload(client, "Повысить дозу сертралина до 50 мг.", "консультация 2025-03-12.txt")
+    work(engine)
+    upload(client, "Отменить сертралин.", "консультация 2025-03-14.txt")
+    work(engine)
+    upload(client, "Назначен сертралин 20 мг утром и 15 мг вечером.", "консультация 2025-03-15.txt")
+    work(engine)
+
+    def facts(verified_only=False):
+        response = client.get(BASE + "/facts", params={"verified_only": verified_only})
+        response.raise_for_status()
+        return response.json()
+
+    def decide(fact, status, *, context=False):
+        response = client.post(
+            f"/api/facts/{fact['id']}/review", json={"status": status, "verified_context": context},
+        )
+        response.raise_for_status()
+        return response.json()["id"]
+
+    before = facts()
+    rx, change, stop, disputed = before["facts"]
+    assert rx["review_reason"] == "meaning" and rx["sources"] and disputed["quality_issue"] == "dose"
+    (preview,) = before["medication_courses"]["preliminary"]
+    assert preview["fact_ids"] == [rx["id"], change["id"], stop["id"]]
+    assert preview["start"] == "2025-03-10" and preview["end"] == "2025-03-14"
+    assert before["medication_courses"]["verified"] == []
+    assert before["medication_courses"]["excluded"] == [{"fact_id": disputed["id"], "reason": "dose"}]
+    assert rx["id"] not in before["courses"][0]["fact_ids"]
+
+    change_id = decide(change, "confirmed")
+    mixed = facts()["medication_courses"]
+    (preview,) = mixed["preliminary"]
+    (verified,) = mixed["verified"]
+    assert preview["fact_ids"] == [rx["id"], change_id, stop["id"]] and preview["doses"] == ["25 мг", "50 мг"]
+    assert verified["fact_ids"] == [change_id] and verified["doses"] == ["50 мг"]
+    assert verified["start"] is None and verified["end"] is None
+    timeline = facts(verified_only=True)
+    assert timeline["courses"] == [verified] and "medication_courses" not in timeline
+
+    rx_id = decide(rx, "confirmed", context=True)
+    stop_id = decide(stop, "rejected")
+    result = facts()["medication_courses"]
+    assert result["preliminary"] == result["verified"]
+    (course,) = result["verified"]
+    assert course["fact_ids"] == [rx_id, change_id]
+    assert course["start"] == "2025-03-10" and course["end"] is None
+    assert {item["fact_id"]: item["reason"] for item in result["excluded"]} == {
+        stop_id: "rejected", disputed["id"]: "dose",
+    }
+
+
 def test_privacy_permissions_enforced_at_api(client, engine, monkeypatch):
     name = "беседа abcdefabcde12345.txt"
     raw = "Тремор отрицаю.".encode()
@@ -424,11 +478,41 @@ def test_model_can_flag_a_rule_without_starting_a_course(client, engine, monkeyp
         view = client.get(BASE + "/facts").json()
         (item,) = view["facts"]
         assert item["review_reason"] == "subject" and not view["courses"]
+        assert not view["medication_courses"]["preliminary"]
+        assert view["medication_courses"]["excluded"] == [{"fact_id": item["id"], "reason": "subject"}]
         assert item["id"] not in client.get(BASE + "/export.ttl").text
     url = f"/api/facts/{item['id']}/review"
     assert client.post(url, json={"status": "confirmed"}).status_code == 422
     client.post(url, json={"status": "confirmed", "verified_context": True}).raise_for_status()
     assert len(client.get(BASE + "/facts").json()["courses"]) == 1
+
+
+def test_model_extracted_medication_with_exact_quote_enters_preliminary_course(client, engine, monkeypatch):
+    quote = "Я принимаю тестолин 25 мг"
+    upload(client, f"Пациент: {quote}.", "беседа 2025-03-10.txt")
+    work(engine)
+    monkeypatch.setattr(settings, "litellm_url", "https://gateway.invalid/v1/chat/completions")
+    monkeypatch.setattr(settings, "litellm_model", "example-model")
+    answer = json.dumps({"extractions": [{
+        "medication": quote,
+        "medication_attributes": {
+            "label": "тестолин", "new_term": "тестолин", "action": "taking", "dose": "25 мг",
+            "subject": "patient", "author": "patient", "negation_scope": "affirmed", "negated": False,
+        },
+    }]})
+    monkeypatch.setattr("app.model_gateway.Gateway.complete", lambda *_: answer)
+    client.post(BASE + "/extract", json={"use_model": True}).raise_for_status()
+    work(engine)
+
+    response = client.get(BASE + "/facts")
+    response.raise_for_status()
+    view = response.json()
+    (fact,) = view["facts"]
+    assert fact["source_method"] == "model" and fact["review_reason"] == "meaning" and fact["code"] is None
+    assert fact["sources"][0]["quote"] == quote
+    (course,) = view["medication_courses"]["preliminary"]
+    assert course["fact_ids"] == [fact["id"]] and course["basis"] == "actual" and course["doses"] == ["25 мг"]
+    assert not view["medication_courses"]["verified"] and not view["courses"]
 
 
 def test_local_failure_preserves_facts_and_recovers_without_model(client, engine, monkeypatch):

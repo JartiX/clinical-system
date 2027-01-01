@@ -192,6 +192,20 @@ interface Period {
   fact_ids: string[];
 }
 
+export type MedicationCourse = Period & {
+  label: string;
+  code: string | null;
+  periods: (Period & { dose: string | null; frequency?: string | null })[];
+  reason: string | null;
+  basis: "prescribed" | "actual";
+};
+
+export type CourseMode = "preliminary" | "verified";
+
+export type MedicationCourses = Record<CourseMode, MedicationCourse[]> & {
+  excluded: { fact_id: string; reason: string }[];
+};
+
 export type FailedDocument = { id: string; reason: string; processed?: number; total?: number };
 
 interface Report {
@@ -214,12 +228,8 @@ export interface Overview {
   related_groups: RelatedGroup[];
   comparisons: Comparison[];
   queued: boolean;
-  courses: (Period & {
-    label: string;
-    periods: (Period & { dose: string | null; frequency?: string | null })[];
-    reason: string | null;
-    basis: "prescribed" | "actual";
-  })[];
+  courses: MedicationCourse[];
+  medication_courses?: MedicationCourses;
   conflicts: { message: string; fact_ids: string[] }[];
   pending: number;
   failed: number;

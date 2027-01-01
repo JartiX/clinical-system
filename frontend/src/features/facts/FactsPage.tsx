@@ -4,7 +4,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { plural } from "../../lib/format";
 import { useIsMobile } from "../../lib/useIsMobile";
 import { useUpload } from "../upload/UploadContext";
-import { needsComparison, useDrafts, useFacts } from "./facts";
+import { needsComparison, useDrafts, useFacts, type CourseMode } from "./facts";
 import { FactExtraction } from "./FactExtraction";
 import { FactQueue } from "./FactQueue";
 import { FactRelations } from "./FactRelations";
@@ -36,6 +36,13 @@ function Workspace({ code }: { code: string }) {
   const active = params.get("comparison");
   const canAssist = useUser().role !== "admin";
   const view = params.get("view");
+  const courseMode = params.get("course_mode") === "verified" ? "verified" : "preliminary";
+  const setCourseMode = (mode: CourseMode) => {
+    const next = new URLSearchParams(params);
+    if (mode === "verified") next.set("course_mode", mode);
+    else next.delete("course_mode");
+    setParams(next, { replace: true });
+  };
   const assisting = !active && view === "assistance" && canAssist;
   const setTab = (next: string | null) => setParams(next && next !== "facts" ? { view: next } : {}, { replace: true });
   const [queue, setQueue] = useState<string[]>([]);
@@ -43,7 +50,7 @@ function Workspace({ code }: { code: string }) {
   const retry = useModelRetry(code, data);
   if (overview.isLoading) return <Loader />;
   if (overview.error || !data) return <Alert color="red">{overview.error?.message ?? "Нет данных"}</Alert>;
-  const { facts, documents, pending, failed, last_run, conflicts, courses, comparisons = [] } = data;
+  const { facts, documents, pending, failed, last_run, conflicts, medication_courses, comparisons = [] } = data;
   const tab = assisting ? "assistance" : !facts.length ? "facts" : active ? "comparisons"
     : view && ["courses", "conflicts", "comparisons"].includes(view) ? view : "facts";
   const byId = new Map(facts.map((f) => [f.id, f]));
@@ -85,7 +92,7 @@ function Workspace({ code }: { code: string }) {
           {[
             ["facts", "Факты", facts.length],
             ...(facts.length ? [
-              ["courses", "Курсы", courses.length],
+              ["courses", "Курсы", medication_courses?.[courseMode].length ?? 0],
               ["conflicts", "Расхождения", conflicts.length],
               ["comparisons", "Повторы", comparisons.filter(needsComparison).length],
             ] : []),
@@ -141,7 +148,15 @@ function Workspace({ code }: { code: string }) {
             />
           )}
         </Tabs.Panel>
-        <FactRelations courses={courses} conflicts={conflicts} byId={byId} busy={busy} show={show} />
+        <FactRelations
+          courses={medication_courses}
+          courseMode={courseMode}
+          setCourseMode={setCourseMode}
+          conflicts={conflicts}
+          byId={byId}
+          busy={busy}
+          show={show}
+        />
       </Tabs>
       {retry.choice && <ConfirmModel choice={retry.choice} close={retry.close} submit={async documents => {
         if (busy || !await retry.confirm(documents, async () => {

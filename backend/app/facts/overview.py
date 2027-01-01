@@ -10,7 +10,7 @@ from ..extraction.catalog import active_catalog
 from ..extraction.windows import windows
 from ..model_gateway import route_for
 from ..models import Document, IngestionRun, Patient
-from .courses import summarize
+from .courses import course_views, summarize
 from .model_fields import model_limits
 from .repetitions import compare_records
 from .repository import as_dict, load_facts, text_documents
@@ -104,6 +104,7 @@ def overview(session: Session, patient: Patient, *, verified_only: bool = False)
         "facts": items,
         "comparisons": comparisons if not verified_only else [],
         **summary,
+        **({"medication_courses": course_views(items, gap_days=settings.course_gap_days)} if not verified_only else {}),
         "related_groups": groups if not verified_only else [],
         "pending": states.count("pending"),
         "failed": states.count("failed") + states.count("model_failed") - deferred,

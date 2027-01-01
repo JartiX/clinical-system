@@ -358,6 +358,78 @@ def _finding_conflicts(group: list[dict]) -> list[dict]:
     ]
 
 
+def _medication_courses(medications: dict, gap_days: int) -> list[dict]:
+    courses = []
+    for group in medications.values():
+        for basis in ("prescribed", "actual"):
+            usable = [fact for fact in group if _basis(fact) == basis and fact["action"] != "not_taking"]
+            courses.extend(_courses(usable, basis, gap_days))
+    return sorted(
+        courses,
+        key=lambda course: (
+            course["start"] or course["first_evidence_date"] or "9999",
+            course["label"],
+            course["basis"],
+        ),
+    )
+
+
+def _exclusion_reason(fact: dict) -> str | None:
+    if fact.get("status") == "rejected":
+        return "rejected"
+    if (
+        fact.get("subject", "patient") != "patient" or fact.get("review_reason") == "subject"
+        or fact.get("model_subject") in {"other", "unclear"}
+    ):
+        return "subject"
+    if issue := fact.get("quality_issue"):
+        return issue
+    if fact.get("model_suggestion") or fact.get("review_advice"):
+        return "proposal"
+    if fact.get("uncertain"):
+        return "uncertain"
+    if not fact.get("sources"):
+        return "no_source"
+    if fact.get("action") == "not_taking" and fact.get("intent") == "actual":
+        return "not_taking"
+    if fact.get("negated"):
+        return "negated"
+    if (
+        medication_state(fact) is None
+        or fact.get("action") == "taking" and fact.get("intent") != "actual"
+        or fact.get("action") == "prescribed" and fact.get("intent") != "prescription"
+    ):
+        return "action"
+    if fact.get("intake_period") == "past" and not historical_interval(fact):
+        return "historical_interval"
+    # Общая отметка о сверке допускает предварительный показ однозначной записи.
+    if fact.get("review_reason") not in {None, "meaning"}:
+        return "meaning"
+    return None
+
+
+def course_views(facts: list[dict], *, gap_days: int = 0) -> dict:
+    """Курсы для проверки карты. Использование этой сводки ограничено вкладкой курсов."""
+    preliminary = defaultdict(list)
+    verified = defaultdict(list)
+    excluded = []
+    for fact in facts:
+        if fact["fact_type"] != "medication":
+            continue
+        if reason := _exclusion_reason(fact):
+            excluded.append({"fact_id": fact["id"], "reason": reason})
+            continue
+        key = fact.get("code") or fact["label"].casefold()
+        preliminary[key].append(fact)
+        if fact.get("status") in {"confirmed", "corrected"} and not fact.get("review_reason"):
+            verified[key].append(fact)
+    return {
+        "preliminary": _medication_courses(preliminary, gap_days),
+        "verified": _medication_courses(verified, gap_days),
+        "excluded": excluded,
+    }
+
+
 def summarize(facts: list[dict], *, gap_days: int = 0) -> dict:
     """Сгруппировать действующие кандидаты и отметить несовпадающие утверждения."""
     medications = defaultdict(list)
@@ -377,21 +449,10 @@ def summarize(facts: list[dict], *, gap_days: int = 0) -> dict:
                 medications[key].append(fact)
         elif fact["fact_type"] in {"diagnosis", "symptom", "event"}:
             findings[(fact["fact_type"], key)].append(fact)
-    courses = []
     conflicts = []
     for group in medications.values():
         group.sort(key=_sort_key)
         conflicts.extend(_medication_conflicts(group))
-        for basis in ("prescribed", "actual"):
-            usable = [fact for fact in group if _basis(fact) == basis and fact["action"] != "not_taking"]
-            courses.extend(_courses(usable, basis, gap_days))
     for group in findings.values():
         conflicts.extend(_finding_conflicts(sorted(group, key=_sort_key)))
-    courses.sort(
-        key=lambda course: (
-            course["start"] or course["first_evidence_date"] or "9999",
-            course["label"],
-            course["basis"],
-        )
-    )
-    return {"courses": courses, "conflicts": conflicts}
+    return {"courses": _medication_courses(medications, gap_days), "conflicts": conflicts}
