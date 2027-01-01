@@ -81,12 +81,17 @@ def _extract_patient(
     }
     values, evidence_map, keep_model, keep_failed = {}, defaultdict(dict), set(), set()
     previous = latest_facts(session, patient)
-    reviewed = set(session.scalars(
-        select(Fact.id).join(IngestionRun, Fact.ingestion_run_id == IngestionRun.id).where(
-            Fact.patient_id == patient.id, Fact.is_current.is_(True),
-            Fact.confirmation_status == "unconfirmed", IngestionRun.kind == "extraction_review",
-        )
-    ))
+    # Уточнение остаётся в цепочке версий и после автоматического обновления.
+    # Текущий запуск мог лишь добавить замечание к уже проверенной формулировке.
+    reviewed_keys = session.scalars(
+        select(Fact.logical_key).join(IngestionRun, Fact.ingestion_run_id == IngestionRun.id).where(
+            Fact.patient_id == patient.id, IngestionRun.kind == "extraction_review",
+        ).distinct()
+    )
+    reviewed = {
+        prior.id for key in reviewed_keys if (prior := previous.get(key))
+        and prior.is_current and prior.confirmation_status == "unconfirmed"
+    }
     paused = []
     restored = restored_facts(session, patient, previous, restored_sources, restored_fact_ids)
     for doc in docs:

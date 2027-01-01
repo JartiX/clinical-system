@@ -102,6 +102,17 @@ def test_advice_requires_explicit_override_and_can_be_restored(
     assert client.post(path, json={"status": "confirmed"}).status_code == 422
 
 
+def test_context_question_does_not_depend_on_an_existing_pending_fact(client, engine, session):
+    quote = "Тревога"
+    upload(client, quote)
+    work(engine)
+    proposal = _record(quote, subject="unclear", review_reason="subject", quality_issue="subject")
+    (key,), _ = _collect(session, proposal, full=True)
+    assert _collect(session, proposal, full=True)[0] == [key]
+    (hint,) = client.get(flow.HINTS).json()["hints"]
+    assert hint["kind"] == "context" and hint["related_ids"] and not hint["can_add"]
+
+
 def test_advice_disagrees_with_confirmation_but_not_rejection(client, engine, session):
     text = "Тревога"
     upload(client, text)

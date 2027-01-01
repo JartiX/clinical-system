@@ -102,7 +102,10 @@ def collect(
                 not item.get("_subject_evidence") or resolution.covered(doc, item, fact)
             ):
                 continue
-            if not focused and fact.confirmation_status == "unconfirmed" and not item.get("review_advice"):
+            if (
+                not focused and fact.confirmation_status == "unconfirmed"
+                and not item.get("review_advice") and not resolution.unclear(item)
+            ):
                 continue
         elif not focused and not resolution.unclear(item):
             continue

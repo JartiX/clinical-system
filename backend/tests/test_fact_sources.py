@@ -278,6 +278,18 @@ def test_local_repeat_keeps_reviewed_label_and_detects_new_intent(session, conte
         (current,) = load_facts(session, patient.id)
         assert current.id == updated.id and current.value["label"] == "План события"
 
+    # Новая автоматическая версия с уточнением не отменяет предыдущую сверку.
+    item.update(intent="mention", model_suggestion={"intent": "prescription"}, review_reason="meaning")
+    extract_patient(session, patient)
+    (revised,) = load_facts(session, patient.id)
+    assert revised.id != updated.id and revised.value["label"] == "План события"
+    assert revised.value["model_suggestion"] == {"intent": "prescription"}
+    for _ in range(2):
+        repeat = extract_patient(session, patient)
+        assert repeat["unchanged"] == 1 and not repeat["created"]
+        (latest,) = load_facts(session, patient.id)
+        assert latest.id == revised.id
+
 
 def test_repeat_preserves_missing_quote_and_original_doubt(session, shared_fact, monkeypatch):
     fact, _, _ = shared_fact
