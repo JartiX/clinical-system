@@ -1,16 +1,4 @@
-"""Модель данных М1.
-
-По ТЗ три слоя; здесь слой данных: пациенты, файлы, документы, фрагменты,
-факты с происхождением. Слои знаний и рассуждения (правила, гипотезы)
-добавляются в М4 и М5.
-
-Клинические понятия в код не зашиты: колонки *_type, *_status и specialty
-хранят коды из таблицы `vocabulary`, которая загружается из content/vocabulary.csv.
-
-Версии: документы и факты не изменяются на месте. Изменение создаёт новую
-строку с тем же `logical_key`, `version + 1` и `supersedes_id` на прежнюю;
-у прежней строки `is_current = false`.
-"""
+"""Файлы, пациенты, версии документов и подтверждающие цитаты фактов."""
 
 import uuid
 from datetime import date, datetime
@@ -26,20 +14,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .db import Base
-
-
-def _uuid_pk() -> Mapped[uuid.UUID]:
-    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-
-
-def _created_at() -> Mapped[datetime]:
-    return mapped_column(DateTime(timezone=True), server_default=func.now())
+from ..db import Base
+from .columns import _created_at, _uuid_pk
 
 
 class VocabularyEntry(Base):
@@ -91,7 +71,7 @@ class SourceFile(Base):
     """prov:Entity — файл в том виде, в каком получен. Позиции цитат считаются по `text`."""
 
     __tablename__ = "source_file"
-    __table_args__ = (UniqueConstraint("patient_id", "sha256"),)
+    __table_args__ = (UniqueConstraint("patient_id", "sha256", "file_name", name="uq_source_file_identity"),)
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patient.id"))
@@ -144,8 +124,10 @@ class Document(Base):
     source_end: Mapped[int] = mapped_column(Integer, default=0)
 
     data_class: Mapped[str] = mapped_column(String(32))
-    # pending | done | failed — состояние извлечения для М3
+    # pending | done | failed | model_failed — локальные ошибки отделяем от ошибок шлюза
     extraction_status: Mapped[str] = mapped_column(String(32), default="pending")
+    model_cursor: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    model_catalog: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
 
     patient: Mapped[Patient] = relationship(back_populates="documents")

@@ -1,0 +1,83 @@
+.register { min-width: 0; }
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 22px;
+}
+.search { flex: 1 1 260px; max-width: 430px; }
+.filters > :last-child { margin-left: auto; }
+.columns, .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr) minmax(0, 1fr) minmax(180px, 1fr) 18px;
+  align-items: center;
+  gap: 14px;
+  padding-inline: 22px;
+  border-top: 1px solid var(--stroke);
+}
+.columns {
+  background: var(--soft);
+  color: var(--mantine-color-dimmed);
+  font-size: .8125rem;
+  font-weight: 580;
+  padding-block: 10px;
+}
+.row {
+  font-size: .875rem;
+  position: relative;
+  min-height: 60px;
+  padding-block: 12px;
+}
+.row:last-child { border-radius: 0 0 var(--mantine-radius-md) var(--mantine-radius-md); }
+.row:hover, .row:focus-within { background: var(--soft); }
+.code, .review {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.code::after { content: ""; position: absolute; inset: 0; }
+.code svg { color: var(--accent); flex: none; }
+.review {
+  position: relative;
+  justify-self: start;
+  background: var(--mantine-color-orange-light);
+  color: var(--mantine-color-orange-light-color);
+  gap: 6px;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: .8125rem;
+  font-weight: 550;
+}
+.review:hover { text-decoration: underline; }
+.kind, .count, .arrow { color: var(--mantine-color-dimmed); }
+.row:hover .arrow { color: var(--accent); }
+@media (max-width: 55em) {
+  .columns { display: none; }
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto 16px;
+    grid-template-areas: "code review arrow" "info count arrow";
+    gap: 6px 12px;
+  }
+  .code { grid-area: code; }
+  .kind { grid-area: info; }
+  .count { grid-area: count; }
+  .review, .status { grid-area: review; }
+  .status { font-size: .8125rem; }
+  .arrow { grid-area: arrow; justify-self: end; }
+  .count, .kind { font-size: .8125rem; }
+}
+@media (max-width: 36em) {
+  .filters { padding: 14px; align-items: stretch; flex-direction: column; }
+  .search { flex: auto; max-width: none; }
+  .filters > :last-child { margin-left: 0; }
+  .row {
+    padding: 14px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "code arrow" "info count" "review review";
+  }
+}

@@ -67,6 +67,8 @@ class Instrument:
     item_count: int
     loinc_total: str | None
     items: dict[int, str] = field(default_factory=dict)
+    demo_domains: dict[int, str] = field(default_factory=dict)
+    consultation_threshold: int | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class Content:
     column_roles: dict[str, ColumnRole]
     # нормализованный текст пункта -> (код опросника, номер пункта)
     item_index: dict[str, tuple[str, int]]
+    document_rules: tuple[FileRule, ...] = ()
 
     def codes(self, kind: str) -> set[str]:
         return {v.code for v in self.vocabulary if v.kind == kind}
@@ -211,6 +214,15 @@ def load_content(content_dir: Path | None = None) -> Content:
             raise ContentError(f"{where}: шкала ответов '{r['answer_scale']}' не описана")
         if r["scoring"] and r["scoring"] not in SCORINGS:
             raise ContentError(f"{where}: правило подсчёта '{r['scoring']}' не из {SCORINGS}")
+        threshold = r.get("consultation_threshold")
+        if threshold:
+            scores = [score for _, score in answer_scales.get(r["answer_scale"], {}).values()]
+            if (
+                not threshold.isdecimal() or len(threshold) > 9 or not r.get("loinc_total")
+                or r["scoring"] != "sum" or not scores or None in scores
+                or not 0 < int(threshold) <= int(r["item_count"]) * max(scores)
+            ):
+                raise ContentError(f"{where}: проверьте порог консультации, ключ и код измерения")
         instruments[r["code"]] = Instrument(
             code=r["code"],
             name=r["name"],
@@ -218,6 +230,7 @@ def load_content(content_dir: Path | None = None) -> Content:
             scoring=r["scoring"] or None,
             item_count=int(r["item_count"]),
             loinc_total=r.get("loinc_total") or None,
+            consultation_threshold=int(threshold) if threshold else None,
         )
 
     item_index: dict[str, tuple[str, int]] = {}
@@ -238,6 +251,19 @@ def load_content(content_dir: Path | None = None) -> Content:
                 f"instruments.csv: у {inst.code} заявлено {inst.item_count} пунктов, "
                 f"описано {len(inst.items)}"
             )
+
+    # Вымышленные формы пилота имеют собственные подписи. Их ключ не применяем к обычным формам.
+    demo = d / "demonstration_items.csv"
+    if demo.is_file():
+        for ln, row in _rows(demo, ["instrument", "item_no", "header", "domain"]):
+            inst = instruments.get(row["instrument"])
+            key = normalize(row["header"])
+            no = int(row["item_no"])
+            if not inst or no not in inst.items or key in item_index or not key.startswith("[демо] "):
+                raise ContentError(f"{demo.name}:{ln}: проверьте инструмент, номер и заголовок")
+            item_index[key] = (inst.code, no)
+            if row["domain"]:
+                inst.demo_domains[no] = row["domain"]
 
     column_roles: dict[str, ColumnRole] = {}
     for ln, r in _rows(d / "table_columns.csv", ["header", "role", "instrument"]):

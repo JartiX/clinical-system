@@ -9,6 +9,7 @@ export interface Patient {
   code: string;
   data_class: string;
   aliases: string[];
+  aliases_revision: string;
   documents: number;
   needs_review: number;
 }
@@ -73,19 +74,29 @@ export interface MeasurementItem {
 
 export interface Measurement {
   id: string;
+  instrument_version?: number;
+  version: number;
+  can_confirm: boolean;
+  confirmation_issue?: string | null;
+  model_eligible: boolean;
   code: string;
   date: string | null;
   epistemic_status: string;
   confirmation_status: string;
   value: {
     instrument: string;
+    reviewer?: string;
+    review_note?: string | null;
     instrument_name: string;
+    instrument_version?: number;
     total: number | null;
     complete: boolean;
+    demo_domains?: Record<string, number>;
+    demo_total?: number;
     issues: string[];
     items: MeasurementItem[];
   };
-  sources: { fragment_id: string; document_id: string }[];
+  sources: { fragment_id: string; document_id: string; quote_start: number; quote_end: number }[];
 }
 
 export interface VocabularyEntry {
@@ -134,7 +145,7 @@ export interface IngestReport {
 }
 
 export interface UploadResult {
-  run_id: string;
+  run_id: string | null;
   report: IngestReport;
 }
 
@@ -157,9 +168,10 @@ export interface SourceFileRow {
   facts_current: number;
 }
 
-export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete";
+export type ActivityKind = "ingest" | "manual_edit" | "retract" | "restore" | "delete" | "extraction" | "fact_review" | "measurement_review" | "hypothesis" | "suggestion" | "comparison_review" | "comparison_assist" | "context_assist" | "context_review" | "fragment_assist" | "fact_assist" | "hint_review" | "extraction_review";
 
 export interface Activity {
+  report: Record<string, unknown> | null;
   id: string;
   kind: ActivityKind;
   agent: string;

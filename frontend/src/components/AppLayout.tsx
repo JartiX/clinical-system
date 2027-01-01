@@ -1,85 +1,89 @@
-import {
-  ActionIcon,
-  AppShell,
-  Burger,
-  Button,
-  Group,
-  Title,
-  Tooltip,
-  useComputedColorScheme,
-  useMantineColorScheme,
-} from "@mantine/core";
+import { ActionIcon, AppShell, Burger, Button, Drawer, Group, Stack } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconMoon, IconSun, IconUpload } from "@tabler/icons-react";
-import { Link, Outlet } from "react-router-dom";
+import { IconBook2, IconClipboardList, IconUpload, IconUsers, IconVocabulary } from "@tabler/icons-react";
+import { useLayoutEffect } from "react";
+import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
+import { Account } from "../features/access/Account";
 import { UploadProvider, useUpload } from "../features/upload/UploadContext";
 import { useCurrentPatientCode } from "../lib/useCurrentPatient";
-import { useIsMobile } from "../lib/useIsMobile";
+import { useIsCompact, useIsMobile } from "../lib/useIsMobile";
+import { Brand } from "./Brand";
 import { PatientNav } from "./PatientNav";
+import styles from "./Shell.module.css";
 
 export function AppLayout() {
+  return <UploadProvider><Shell /></UploadProvider>;
+}
+
+function Navigation({ close }: { close: () => void }) {
+  const patient = useCurrentPatientCode();
+  const home = useMatch("/");
+  const library = useMatch("/guidelines");
+  const glossary = useMatch("/terminology");
+  const instruments = useMatch("/instruments");
+  const items = [
+    { path: "/", label: "Пациенты", icon: IconUsers, active: !!home || !!patient },
+    { path: "/guidelines", label: "Рекомендации", icon: IconBook2, active: !!library },
+    { path: "/terminology", label: "Словарь", icon: IconVocabulary, active: !!glossary },
+    { path: "/instruments", label: "Шкалы", icon: IconClipboardList, active: !!instruments },
+  ];
   return (
-    <UploadProvider>
-      <Shell />
-    </UploadProvider>
+    <nav aria-label="Разделы системы" className={styles.nav}>
+      {items.map(item => (
+        <Link key={item.path} to={item.path} aria-current={item.active ? "page" : undefined} onClick={close}>
+          <item.icon size={18} stroke={1.8} aria-hidden />{item.label}
+        </Link>
+      ))}
+    </nav>
   );
 }
 
 function Shell() {
-  const [opened, { toggle, close }] = useDisclosure();
-  const { setColorScheme } = useMantineColorScheme();
-  // при теме «как в системе» colorScheme равен "auto"; реальная тема — computed
-  const scheme = useComputedColorScheme("light");
+  const [opened, { open, close }] = useDisclosure();
   const upload = useUpload();
   const code = useCurrentPatientCode();
   const mobile = useIsMobile();
+  const compact = useIsCompact();
+  const { pathname } = useLocation();
+  useLayoutEffect(() => { if (!compact) close(); }, [compact, close]);
+
+  useLayoutEffect(() => {
+    close();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [pathname, close]);
 
   return (
-    <AppShell
-      header={{ height: 56 }}
-      navbar={{ width: { sm: 240, lg: 280 }, breakpoint: "sm", collapsed: { mobile: !opened } }}
-      padding={{ base: "sm", sm: "md" }}
-    >
+    <AppShell header={{ height: 64 }} padding={0}
+      navbar={code ? { width: { md: 228, lg: 252 }, breakpoint: "md", collapsed: { mobile: true } } : undefined}>
       <AppShell.Header>
-        <Group h="100%" px={{ base: "sm", sm: "md" }} justify="space-between" wrap="nowrap" gap="xs">
-          <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Список пациентов" />
-            <Link to="/" style={{ color: "inherit", textDecoration: "none", minWidth: 0 }} onClick={close}>
-              <Title order={4} fz={{ base: "md", sm: "lg" }} lh={1.2}>
-                Клиническое рассуждение
-              </Title>
-            </Link>
+        <div className={styles.header}>
+          <Group wrap="nowrap" gap="sm" miw={0}>
+            {compact && <Burger opened={opened} onClick={open} size="sm" aria-label="Открыть меню" />}
+            <Link to="/" className={styles.home}><Brand /></Link>
           </Group>
-          <Group gap="xs" wrap="nowrap">
+          {!compact && <Navigation close={close} />}
+          <Group gap="xs" wrap="nowrap" className={styles.account}>
             {mobile ? (
               <ActionIcon size="lg" onClick={() => upload.open(code)} aria-label="Загрузить файлы">
                 <IconUpload size={18} />
               </ActionIcon>
             ) : (
-              <Button leftSection={<IconUpload size={16} />} onClick={() => upload.open(code)}>
-                Загрузить файлы
-              </Button>
+              <Button leftSection={<IconUpload size={17} />} onClick={() => upload.open(code)}>Загрузить файлы</Button>
             )}
-            <Tooltip label={scheme === "dark" ? "Светлая тема" : "Тёмная тема"}>
-              <ActionIcon
-                variant="default"
-                size="lg"
-                onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")}
-                aria-label="Сменить тему"
-              >
-                {scheme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
-              </ActionIcon>
-            </Tooltip>
+            <Account />
           </Group>
-        </Group>
+        </div>
       </AppShell.Header>
-
-      <AppShell.Navbar p="sm">
-        <PatientNav onNavigate={close} />
-      </AppShell.Navbar>
-
+      {code && !compact && <AppShell.Navbar p="sm"><PatientNav onNavigate={close} /></AppShell.Navbar>}
+      <Drawer opened={opened && compact} onClose={close} title="Навигация" size={340}
+        closeButtonProps={{ "aria-label": "Закрыть меню" }}>
+        <Stack h="calc(100dvh - 92px)">
+          <Navigation close={close} />
+          <PatientNav onNavigate={close} />
+        </Stack>
+      </Drawer>
       <AppShell.Main>
-        <Outlet />
+        <div className={styles.workspace} data-patient={!!code}><Outlet /></div>
       </AppShell.Main>
     </AppShell>
   );

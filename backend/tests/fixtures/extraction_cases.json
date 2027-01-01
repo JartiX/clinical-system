@@ -1,0 +1,345 @@
+[
+  {
+    "id": "holdout-01",
+    "documents": [
+      {
+        "date": "2025-01-20",
+        "doc_type": "specialist_consultation",
+        "text": "Диагноз при осмотре: генерализованное тревожное расстройство (F41.1).\nИз сопутствующих заболеваний отмечена бронхиальная астма.\nТремор не выявлен.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "генерализованное тревожное расстройство (F41.1)",
+            "negated": false,
+            "date": "2025-01-20"
+          },
+          {
+            "fact_type": "diagnosis",
+            "evidence": "бронхиальная астма",
+            "negated": false,
+            "date": "2025-01-20"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "Тремор",
+            "negated": true,
+            "date": "2025-01-20"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-02",
+    "documents": [
+      {
+        "date": "2025-02-14",
+        "doc_type": "interview_transcript",
+        "text": "Пациент: Две недели назад тревога усилилась.\nПациент: Сейчас по вечерам чувствую сердцебиение, а вот бессонницы нет.",
+        "expected": [
+          {
+            "fact_type": "event",
+            "evidence": "тревога усилилась",
+            "negated": false,
+            "date": "2025-01-31"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "сердцебиение",
+            "negated": false,
+            "date": "2025-02-14"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "бессонницы",
+            "negated": true,
+            "date": "2025-02-14"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-03",
+    "conflict": true,
+    "documents": [
+      {
+        "date": "2025-03-06",
+        "doc_type": "specialist_consultation",
+        "text": "Назначение на сегодня: сертралин 100 мг в сутки.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "сертралин",
+            "negated": false,
+            "dose": "100 мг",
+            "date": "2025-03-06"
+          }
+        ]
+      },
+      {
+        "date": "2025-03-06",
+        "doc_type": "interview_transcript",
+        "text": "Пациент: На деле я принимаю сертралин по 50 мг в день.\nПациент: Есть утомляемость.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "сертралин",
+            "negated": false,
+            "dose": "50 мг",
+            "date": "2025-03-06"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "утомляемость",
+            "negated": false,
+            "date": "2025-03-06"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-04",
+    "documents": [
+      {
+        "date": "2025-04-25",
+        "doc_type": "specialist_consultation",
+        "text": "Ход лечения за апрель:\n02.04.2025 назначен эсциталопрам 5 мг в сутки.\n09.04.2025 доза эсциталопрама увеличена до 10 мг в сутки.\n21.04.2025 эсциталопрам отменён по просьбе пациента.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "назначен эсциталопрам",
+            "negated": false,
+            "dose": "5 мг",
+            "date": "2025-04-02"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "эсциталопрама",
+            "negated": false,
+            "dose": "10 мг",
+            "date": "2025-04-09"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "эсциталопрам отменён",
+            "negated": false,
+            "date": "2025-04-21"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-05",
+    "documents": [
+      {
+        "date": "2025-05-07",
+        "doc_type": "specialist_consultation",
+        "text": "Антропометрия: рост 160 см, вес 80 кг.\nПо данным лаборатории за сегодня СРБ — 4,2 мг/л.",
+        "expected": [
+          {
+            "fact_type": "measurement",
+            "evidence": "рост 160 см",
+            "negated": false,
+            "amount": 160,
+            "date": "2025-05-07"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "вес 80 кг",
+            "negated": false,
+            "amount": 80,
+            "date": "2025-05-07"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "рост 160 см, вес 80 кг",
+            "negated": false,
+            "amount": 31.25,
+            "date": "2025-05-07"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "СРБ",
+            "negated": false,
+            "amount": 4.2,
+            "date": "2025-05-07"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-06",
+    "documents": [
+      {
+        "date": "2025-06-11",
+        "doc_type": "specialist_consultation",
+        "text": "Сопутствующий диагноз: сахарный диабет 2-го типа.\nВ бланке от 03.06.2025 указан HbA1c 7,1 %.\nТекущее назначение: метформин 850 мг.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "сахарный диабет 2-го типа",
+            "negated": false,
+            "date": "2025-06-11"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "HbA1c",
+            "negated": false,
+            "amount": 7.1,
+            "date": "2025-06-03"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "метформин",
+            "negated": false,
+            "dose": "850 мг",
+            "date": "2025-06-11"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-07",
+    "documents": [
+      {
+        "date": "2025-07-12",
+        "doc_type": "specialist_consultation",
+        "text": "В карте отмечено ожирение. ИМТ 32,8 кг/м².\nПри расспросе отмечаются гиперсомния и повышенный аппетит.\nТяжесть в теле отрицает.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "ожирение",
+            "negated": false,
+            "date": "2025-07-12"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "ИМТ",
+            "negated": false,
+            "amount": 32.8,
+            "date": "2025-07-12"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "гиперсомния",
+            "negated": false,
+            "date": "2025-07-12"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "повышенный аппетит",
+            "negated": false,
+            "date": "2025-07-12"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "Тяжесть в теле",
+            "negated": true,
+            "date": "2025-07-12"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-08",
+    "documents": [
+      {
+        "date": "2025-08-19",
+        "doc_type": "specialist_consultation",
+        "text": "Сопутствующая патология: ХОБЛ.\nС 12.08.2025 назначен сальбутамол 100 мкг ингаляционно.\n16.08.2025 отмечено усиление тревоги.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "ХОБЛ",
+            "negated": false,
+            "date": "2025-08-19"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "сальбутамол",
+            "negated": false,
+            "dose": "100 мкг",
+            "date": "2025-08-12"
+          },
+          {
+            "fact_type": "event",
+            "evidence": "усиление тревоги",
+            "negated": false,
+            "date": "2025-08-16"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-09",
+    "documents": [
+      {
+        "date": "2025-09-10",
+        "doc_type": "interview_transcript",
+        "text": "Пациент: Вчера начал принимать венлафаксин, доза 37,5 мг.\nПациент: Сегодня появился тремор. Сердцебиения не ощущаю.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "венлафаксин",
+            "negated": false,
+            "dose": "37,5 мг",
+            "date": "2025-09-09"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "тремор",
+            "negated": false,
+            "date": "2025-09-10"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "Сердцебиения",
+            "negated": true,
+            "date": "2025-09-10"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "holdout-10",
+    "conflict": true,
+    "documents": [
+      {
+        "date": "2025-10-28",
+        "doc_type": "specialist_consultation",
+        "text": "Выписка. На 28.10.2025 назначен дулоксетин 60 мг один раз в день.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "дулоксетин",
+            "negated": false,
+            "dose": "60 мг",
+            "date": "2025-10-28"
+          }
+        ]
+      },
+      {
+        "date": "2025-10-28",
+        "doc_type": "specialist_consultation",
+        "text": "Осмотр психиатра. Назначение от 28.10.2025: дулоксетин 30 мг один раз в день.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "дулоксетин",
+            "negated": false,
+            "dose": "30 мг",
+            "date": "2025-10-28"
+          }
+        ]
+      }
+    ]
+  }
+]

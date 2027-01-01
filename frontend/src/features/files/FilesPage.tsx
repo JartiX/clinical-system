@@ -1,7 +1,8 @@
-import { Alert, Badge, Button, Card, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Loader, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { IconArrowBackUp, IconFileOff, IconInfoCircle, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useParams } from "react-router-dom";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { useFiles } from "../../api/queries";
 import type { SourceFileRow } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
@@ -14,18 +15,18 @@ const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${(bytes / 1024).t
 
 function outcome(f: SourceFileRow): string {
   const parts = [`документов: ${f.status === "active" ? f.documents_current : f.documents}`];
-  if (f.facts_current) parts.push(`измерений: ${f.facts_current}`);
+  if (f.facts_current) parts.push(`фактов: ${f.facts_current}`);
   return parts.join(", ");
 }
 
 function StatusBadge({ f }: { f: SourceFileRow }) {
   return f.status === "active" ? (
     <Badge color="green" variant="light">
-      используется
+      Используется
     </Badge>
   ) : (
     <Badge color="gray" variant="light">
-      отозван
+      Отозван
     </Badge>
   );
 }
@@ -71,6 +72,16 @@ export function FilesPage() {
   const { data, isLoading, error } = useFiles(code);
   const compact = useIsCompact();
   const [action, setAction] = useState<Action>(null);
+  const { notify, dismiss } = useScopedNotice(code);
+  const openAction = (next: Action) => {
+    dismiss();
+    setAction(next);
+  };
+  const closeAction = () => setAction(null);
+  const saved = (message: string) => {
+    closeAction();
+    notify({ color: "green", message });
+  };
 
   if (isLoading) return <Loader />;
   if (error) return <Text c="red">{error.message}</Text>;
@@ -78,10 +89,10 @@ export function FilesPage() {
 
   return (
     <Stack gap="md">
-      <Alert variant="light" color="blue" icon={<IconInfoCircle />}>
-        Если загружен не тот файл, отзовите его: из системы уберётся всё, что из него получено (например, все визиты из
-        саммари). Отзыв можно отменить. Удаляйте безвозвратно только данные, которые вообще не должны были попасть в
-        карту, например файл другого человека.
+      <Title order={3}>Исходные файлы</Title>
+      <Alert variant="light" color="gray" icon={<IconInfoCircle />}>
+        Отзыв скроет файл и полученные из него данные. Файл можно вернуть.
+        Окончательно удаляйте только материалы, которые попали в карту по ошибке.
       </Alert>
 
       {files.length === 0 && <Text c="dimmed">Файлов нет.</Text>}
@@ -101,7 +112,7 @@ export function FilesPage() {
                   {formatDateTime(f.received_at)} · {formatSize(f.size)} · {outcome(f)}
                 </Text>
                 {f.status_reason && <Text size="sm">Причина отзыва: {f.status_reason}</Text>}
-                <Actions f={f} onAction={setAction} />
+                <Actions f={f} onAction={openAction} />
               </Stack>
             </Card>
           ))}
@@ -121,7 +132,7 @@ export function FilesPage() {
               </Table.Thead>
               <Table.Tbody>
                 {files.map((f) => (
-                  <Table.Tr key={f.id} style={{ opacity: f.status === "active" ? 1 : 0.7 }}>
+                  <Table.Tr key={f.id}>
                     <Table.Td>
                       <Text size="sm" fw={500}>
                         {f.file_name}
@@ -132,7 +143,7 @@ export function FilesPage() {
                     </Table.Td>
                     <Table.Td style={{ whiteSpace: "nowrap" }}>{formatDateTime(f.received_at)}</Table.Td>
                     <Table.Td>{outcome(f)}</Table.Td>
-                    <Table.Td style={{ whiteSpace: "nowrap" }}>
+                    <Table.Td>
                       <StatusBadge f={f} />
                       {f.status_reason && (
                         <Text size="xs" c="dimmed" mt={4}>
@@ -141,7 +152,7 @@ export function FilesPage() {
                       )}
                     </Table.Td>
                     <Table.Td>
-                      <Actions f={f} onAction={setAction} />
+                      <Actions f={f} onAction={openAction} />
                     </Table.Td>
                   </Table.Tr>
                 ))}
@@ -151,9 +162,9 @@ export function FilesPage() {
         )
       )}
 
-      {action?.kind === "retract" && <RetractFileModal file={action.file} onClose={() => setAction(null)} />}
-      {action?.kind === "restore" && <RestoreFileModal file={action.file} onClose={() => setAction(null)} />}
-      {action?.kind === "delete" && <DeleteFileModal file={action.file} onClose={() => setAction(null)} />}
+      {action?.kind === "retract" && <RetractFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
+      {action?.kind === "restore" && <RestoreFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
+      {action?.kind === "delete" && <DeleteFileModal key={action.file.id} file={action.file} onClose={closeAction} saved={saved} />}
     </Stack>
   );
 }

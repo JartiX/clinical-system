@@ -2,8 +2,10 @@ import { Alert, Checkbox, Loader, Group, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import type { TableNames } from "../../api/types";
 import { nameKey, plural } from "../../lib/format";
+import { mergeNames } from "./tableNames";
 
 interface Props {
+  disabled?: boolean;
   tables: TableNames[] | null;
   loading: boolean;
   /** имена, уже сохранённые у пациента: сервер применяет их всегда */
@@ -12,30 +14,10 @@ interface Props {
   onChange: (names: string[]) => void;
 }
 
-interface FoundName {
-  name: string;
-  rows: number;
-  files: string[];
-}
-
-/** Имена из всех таблиц, совпадающие по ключу сравнения, — одно имя. */
-export function mergeNames(tables: TableNames[]): FoundName[] {
-  const byKey = new Map<string, FoundName>();
-  for (const t of tables) {
-    for (const n of t.names) {
-      const item = byKey.get(nameKey(n.name)) ?? { name: n.name, rows: 0, files: [] };
-      item.rows += n.rows;
-      item.files.push(t.file);
-      byKey.set(nameKey(n.name), item);
-    }
-  }
-  return [...byKey.values()];
-}
-
 const rowsText = (n: number) => plural(n, "строка", "строки", "строк");
 
 /** Выбор, чьи ответы брать из таблиц опросников: имена читаются из самих таблиц. */
-export function AliasPicker({ tables, loading, known, selected, onChange }: Props) {
+export function AliasPicker({ tables, loading, known, selected, onChange, disabled }: Props) {
   if (loading) {
     return (
       <Group gap="xs">
@@ -61,7 +43,7 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
     if (t.error) {
       warnings.push(`«${t.file}»: ${t.error}`);
     } else if (!t.has_name_column) {
-      warnings.push(`В «${t.file}» нет колонки с именем — будут взяты все строки (${t.unnamed_rows}).`);
+      warnings.push(`В «${t.file}» нет колонки с именем. Убедитесь, что все строки (${t.unnamed_rows}) относятся к этому пациенту.`);
     } else if (active.size > 0) {
       if (t.names.length > 0 && !t.names.some((n) => active.has(nameKey(n.name)))) {
         warnings.push(`В «${t.file}» нет строк выбранных людей — из этой таблицы ничего не загрузится.`);
@@ -70,8 +52,8 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
       }
     }
   }
-  if (active.size === 0 && found.length > 1) {
-    warnings.push(`Никто не выбран — в карту попадут ответы всех людей из таблиц (${found.length}).`);
+  if (active.size === 0 && found.length > 0) {
+    warnings.push("Выберите имена, под которыми этот пациент заполнял опросники.");
   }
 
   return (
@@ -97,7 +79,7 @@ export function AliasPicker({ tables, loading, known, selected, onChange }: Prop
                 label={n.name}
                 description={details.join(" · ")}
                 checked={active.has(nameKey(n.name))}
-                disabled={isKnown}
+                disabled={disabled || isKnown}
                 onChange={(e) => toggle(n.name, e.currentTarget.checked)}
               />
             );

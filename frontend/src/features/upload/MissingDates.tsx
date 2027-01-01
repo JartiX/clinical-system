@@ -1,6 +1,8 @@
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
-import { notifications } from "@mantine/notifications";
+import { useMutation } from "@tanstack/react-query";
+import { useSingleAction } from "../../lib/useSingleAction";
+import { useScopedNotice } from "../../lib/useScopedNotice";
 import { IconCalendarQuestion } from "@tabler/icons-react";
 import { useState } from "react";
 import { useUpdateDocument } from "../../api/queries";
@@ -19,19 +21,29 @@ export function MissingDates({ report }: { report: IngestReport }) {
   const [saved, setSaved] = useState<Set<string>>(new Set());
 
   const pending = candidates.filter((d) => !saved.has(d.id));
-  const changed = pending.filter((d) => dates[d.id] && dates[d.id] !== d.date);
+  const changed = pending.flatMap(document => {
+    const date = dates[document.id];
+    return date && date !== document.date ? [{ id: document.id, date }] : [];
+  });
+  const { notify, dismiss } = useScopedNotice(report.patient);
+  const batch = useMutation({
+    mutationFn: async (entries: { id: string; date: string }[]) => {
+      for (const { id, date } of entries) {
+        await update.mutateAsync({ id, patch: { doc_date: date } });
+        setSaved(previous => new Set(previous).add(id));
+      }
+      return entries.length;
+    },
+  });
+  const saveOnce = useSingleAction(batch);
   if (!candidates.length) return null;
 
-  const save = async () => {
-    try {
-      for (const d of changed) {
-        await update.mutateAsync({ id: d.id, patch: { doc_date: dates[d.id] } });
-        setSaved((prev) => new Set(prev).add(d.id));
-      }
-      notifications.show({ color: "green", message: `Сохранено дат: ${changed.length}` });
-    } catch (e) {
-      notifications.show({ color: "red", title: "Не сохранено", message: String((e as Error).message) });
-    }
+  const save = () => {
+    if (!changed.length || batch.isPending) return;
+    dismiss();
+    saveOnce(changed, {
+      onSuccess: count => notify({ color: "green", message: `Сохранено дат: ${count}` }),
+    });
   };
 
   return (
@@ -57,15 +69,20 @@ export function MissingDates({ report }: { report: IngestReport }) {
                 placeholder="ДД.ММ.ГГГГ"
                 valueFormat="DD.MM.YYYY"
                 value={dates[d.id]}
-                onChange={(v) => setDates({ ...dates, [d.id]: v })}
+                disabled={batch.isPending}
+                onChange={v => {
+                  if (batch.isError) batch.reset();
+                  setDates(previous => ({ ...previous, [d.id]: v }));
+                }}
                 clearable
               />
             )}
           </Group>
         ))}
+        {batch.error && <Alert color="red" title="Не сохранено">{batch.error.message}</Alert>}
         {pending.length > 0 && (
           <Group justify="flex-end">
-            <Button size="xs" onClick={save} loading={update.isPending} disabled={!changed.length}>
+            <Button size="xs" onClick={save} loading={batch.isPending} disabled={!changed.length}>
               Сохранить даты
             </Button>
           </Group>

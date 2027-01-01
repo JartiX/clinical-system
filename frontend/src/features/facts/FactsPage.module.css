@@ -1,0 +1,95 @@
+.workspace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.comparisonGrid {
+  display: grid;
+  grid-template-columns: minmax(205px, 26%) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+}
+@media (width < 62em) {
+  .comparisonGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.row, .labels {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) 108px 16px;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: 14px 16px;
+}
+.labels {
+  color: var(--mantine-color-dimmed);
+  font-size: .8125rem;
+  font-weight: 580;
+  padding-block: 10px;
+  background: var(--soft);
+  border-radius: var(--mantine-radius-md) var(--mantine-radius-md) 0 0;
+}
+.rowItem { border-top: 1px solid var(--stroke); }
+.row:hover { background: var(--soft); }
+.row:focus-visible { outline-offset: -2px; }
+.row svg { color: var(--mantine-color-dimmed); }
+.rowLinks { padding: 0 16px 10px; }
+.status { justify-self: start; }
+.decisions > button {
+  min-height: var(--button-height);
+  height: auto;
+  padding-block: 8px;
+}
+.decisions :global(.mantine-Button-label) {
+  white-space: normal;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.quote, .period {
+  border-left: 3px solid var(--mantine-primary-color-light);
+  padding-left: var(--mantine-spacing-sm);
+}
+.quote {
+  border: none;
+  padding-left: 0;
+  white-space: pre-wrap;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.55;
+}
+@media (width < 62em) {
+  .labels { display: none; }
+  .labels + .rowItem { border-top: 0; }
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .row > svg {
+    grid-column: 2;
+    grid-row: 1 / 4;
+  }
+}
+
+@media (width < 48em) {
+  .workspace .views {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .views :global(.mantine-Tabs-tab) { grid-column: span 2; border: 0; border-radius: 6px; }
+  .views :global(.mantine-Tabs-tab):nth-of-type(n+4) { grid-column: span 3; }
+  .views::before { display: none; }
+  .views :global(.mantine-Tabs-tab)[data-active] { background: var(--active); }
+  .views :global(.mantine-Tabs-tab):nth-of-type(4):last-of-type { grid-column: 1 / -1; }
+  .views :global(.mantine-Tabs-tab):first-of-type:nth-last-of-type(2),
+  .views :global(.mantine-Tabs-tab):nth-of-type(2):last-of-type { grid-column: span 3; }
+  .views :global(.mantine-Tabs-tabLabel) { overflow-wrap: anywhere; }
+  .comparisonTabs button { padding-inline: 8px; flex: 1 1 0; }
+  .filters > :first-child { grid-column: 1 / -1; }
+  .row { padding: 14px; }
+  .decisions > button { flex: 1 1 120px; }
+  .decisions > button:last-child:nth-child(odd) { flex-basis: 100%; }
+}

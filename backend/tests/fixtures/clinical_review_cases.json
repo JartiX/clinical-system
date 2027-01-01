@@ -1,0 +1,382 @@
+[
+  {
+    "id": "fresh-01",
+    "documents": [
+      {
+        "date": "2025-03-10",
+        "doc_type": "specialist_consultation",
+        "text": "Заключение психиатра. Генерализованное тревожное расстройство (F41.1). В листе назначений — сертралин 50 мг утром. Сохраняется бессонница.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "Генерализованное тревожное расстройство (F41.1)",
+            "negated": false,
+            "date": "2025-03-10",
+            "label": "генерализованное тревожное расстройство"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "сертралин 50 мг",
+            "negated": false,
+            "dose": "50 мг",
+            "date": "2025-03-10",
+            "label": "сертралин"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "бессонница",
+            "negated": false,
+            "date": "2025-03-10",
+            "label": "бессонница"
+          }
+        ]
+      },
+      {
+        "date": "2025-03-11",
+        "doc_type": "interview_transcript",
+        "text": "Врач: Сколько вы принимаете на самом деле?\nПациент: Сертралин пью по 25 мг утром. И вчера так же пил.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "Сертралин пью по 25 мг",
+            "negated": false,
+            "dose": "25 мг",
+            "date": "2025-03-11",
+            "label": "сертралин"
+          }
+        ]
+      }
+    ],
+    "conflict": true
+  },
+  {
+    "id": "fresh-02",
+    "documents": [
+      {
+        "date": "2025-03-17",
+        "doc_type": "specialist_consultation",
+        "text": "Наблюдается по поводу сахарного диабета 2 типа. Принимает метформин 1500 мг/сут. HbA1c от 12.03.2025 — 7,2 %.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "сахарного диабета 2 типа",
+            "negated": false,
+            "date": "2025-03-17",
+            "label": "сахарный диабет 2 типа"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "метформин 1500 мг/сут",
+            "negated": false,
+            "dose": "1500 мг/сут",
+            "date": "2025-03-17",
+            "label": "метформин"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "HbA1c от 12.03.2025 — 7,2 %",
+            "negated": false,
+            "amount": 7.2,
+            "date": "2025-03-12",
+            "label": "гликированный гемоглобин"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-03",
+    "documents": [
+      {
+        "date": "2025-04-02",
+        "doc_type": "specialist_consultation",
+        "text": "Бронхиальная астма подтверждена. Пользуется ингалятором с сальбутамолом. После ингаляции отмечает сердцебиение и тремор кистей.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "Бронхиальная астма",
+            "negated": false,
+            "date": "2025-04-02",
+            "label": "бронхиальная астма"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "сальбутамолом",
+            "negated": false,
+            "date": "2025-04-02",
+            "label": "сальбутамол"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "сердцебиение",
+            "negated": false,
+            "date": "2025-04-02",
+            "label": "сердцебиение"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "тремор кистей",
+            "negated": false,
+            "date": "2025-04-02",
+            "label": "тремор"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-04",
+    "documents": [
+      {
+        "date": "2025-04-19",
+        "doc_type": "specialist_consultation",
+        "text": "Основной диагноз — ХОБЛ. В анализе крови СРБ 6,4 мг/л. Жалобы на быструю утомляемость.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "ХОБЛ",
+            "negated": false,
+            "date": "2025-04-19",
+            "label": "хроническая обструктивная болезнь лёгких"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "СРБ 6,4 мг/л",
+            "negated": false,
+            "amount": 6.4,
+            "date": "2025-04-19",
+            "label": "С-реактивный белок"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "быструю утомляемость",
+            "negated": false,
+            "date": "2025-04-19",
+            "label": "утомляемость"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-05",
+    "documents": [
+      {
+        "date": "2025-05-08",
+        "doc_type": "specialist_consultation",
+        "text": "Рост 170 см, масса тела 94 кг (ИМТ 32,5 кг/м²). Заключение эндокринолога — ожирение I степени.",
+        "expected": [
+          {
+            "fact_type": "measurement",
+            "evidence": "Рост 170 см",
+            "negated": false,
+            "amount": 170,
+            "date": "2025-05-08",
+            "label": "рост"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "масса тела 94 кг",
+            "negated": false,
+            "amount": 94,
+            "date": "2025-05-08",
+            "label": "вес"
+          },
+          {
+            "fact_type": "measurement",
+            "evidence": "ИМТ 32,5 кг/м²",
+            "negated": false,
+            "amount": 32.5,
+            "date": "2025-05-08",
+            "label": "индекс массы тела"
+          },
+          {
+            "fact_type": "diagnosis",
+            "evidence": "ожирение I степени",
+            "negated": false,
+            "date": "2025-05-08",
+            "label": "ожирение"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-06",
+    "documents": [
+      {
+        "date": "2025-05-22",
+        "doc_type": "interview_transcript",
+        "text": "Пациент: Принимаю эсциталопрам, по 10 мг каждое утро. 19 мая 2025 года тревога резко усилилась. И сейчас всё ещё тревожно.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "эсциталопрам, по 10 мг",
+            "negated": false,
+            "dose": "10 мг",
+            "date": "2025-05-22",
+            "label": "эсциталопрам"
+          },
+          {
+            "fact_type": "event",
+            "evidence": "тревога резко усилилась",
+            "negated": false,
+            "date": "2025-05-19",
+            "label": "усиление тревоги"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "всё ещё тревожно",
+            "negated": false,
+            "date": "2025-05-22",
+            "label": "тревога"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-07",
+    "documents": [
+      {
+        "date": "2025-06-03",
+        "doc_type": "specialist_consultation",
+        "text": "Со слов пациента, беспокоят гиперсомния и повышенный аппетит. По утрам ощущает тяжесть во всём теле. На приёме назначен венлафаксин 75 мг/сут.",
+        "expected": [
+          {
+            "fact_type": "symptom",
+            "evidence": "гиперсомния",
+            "negated": false,
+            "date": "2025-06-03",
+            "label": "гиперсомния"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "повышенный аппетит",
+            "negated": false,
+            "date": "2025-06-03",
+            "label": "повышенный аппетит"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "тяжесть во всём теле",
+            "negated": false,
+            "date": "2025-06-03",
+            "label": "тяжесть в теле"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "венлафаксин 75 мг/сут",
+            "negated": false,
+            "dose": "75 мг/сут",
+            "date": "2025-06-03",
+            "label": "венлафаксин"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-08",
+    "documents": [
+      {
+        "date": "2025-06-25",
+        "doc_type": "interview_transcript",
+        "text": "Врач: Какие лекарства сейчас пьёте?\nПациент: Дулоксетин по 60 мг в день. К вечеру быстро устаю.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "Дулоксетин по 60 мг в день",
+            "negated": false,
+            "dose": "60 мг/сут",
+            "date": "2025-06-25",
+            "label": "дулоксетин"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "быстро устаю",
+            "negated": false,
+            "date": "2025-06-25",
+            "label": "утомляемость"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-09",
+    "documents": [
+      {
+        "date": "2025-07-14",
+        "doc_type": "specialist_consultation",
+        "text": "Повторный осмотр. Диагноз прежний — СД2. Назначен метформин по 500 мг дважды в день.",
+        "expected": [
+          {
+            "fact_type": "diagnosis",
+            "evidence": "СД2",
+            "negated": false,
+            "date": "2025-07-14",
+            "label": "сахарный диабет 2 типа"
+          },
+          {
+            "fact_type": "medication",
+            "evidence": "метформин по 500 мг",
+            "negated": false,
+            "dose": "500 мг",
+            "date": "2025-07-14",
+            "label": "метформин"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-10",
+    "documents": [
+      {
+        "date": "2025-08-06",
+        "doc_type": "interview_transcript",
+        "text": "Пациент: Венлафаксин принимаю, 150 мг/сут. Ночью долго не могу заснуть, иногда до четырёх утра.",
+        "expected": [
+          {
+            "fact_type": "medication",
+            "evidence": "Венлафаксин принимаю, 150 мг/сут",
+            "negated": false,
+            "dose": "150 мг/сут",
+            "date": "2025-08-06",
+            "label": "венлафаксин"
+          },
+          {
+            "fact_type": "symptom",
+            "evidence": "долго не могу заснуть",
+            "negated": false,
+            "date": "2025-08-06",
+            "label": "бессонница"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fresh-11",
+    "documents": [
+      {
+        "date": "2025-08-13",
+        "doc_type": "specialist_consultation",
+        "text": "Семейный анамнез. У отца сахарный диабет 2 типа, принимает метформин 1000 мг/сут. У матери бронхиальная астма.",
+        "expected": []
+      }
+    ]
+  },
+  {
+    "id": "fresh-12",
+    "documents": [
+      {
+        "date": "2025-09-04",
+        "doc_type": "interview_transcript",
+        "text": "Врач: Появлялись ли у вас сердцебиение или тремор? Принимали ли вы когда-нибудь сертралин?\n[Запись прерывается.]",
+        "expected": []
+      }
+    ]
+  }
+]

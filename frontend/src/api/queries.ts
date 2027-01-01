@@ -13,7 +13,6 @@ import type {
   ShaclResult,
   SourceFileRow,
   TableNames,
-  UploadResult,
   VocabularyEntry,
 } from "./types";
 
@@ -36,10 +35,10 @@ export const useDocuments = (code: string) =>
     queryFn: () => http.get<DocumentSummary[]>(`/api/patients/${enc(code)}/documents`),
   });
 
-export const useDocument = (id: string | undefined) =>
+export const useDocument = (id: string | undefined, code: string) =>
   useQuery({
-    queryKey: keys.document(id ?? ""),
-    queryFn: () => http.get<DocumentDetail>(`/api/documents/${id}`),
+    queryKey: [...keys.document(id ?? ""), code],
+    queryFn: () => http.get<DocumentDetail>(`/api/documents/${id}?patient_code=${enc(code)}`),
     enabled: !!id,
   });
 
@@ -59,7 +58,8 @@ export const useVocabulary = () =>
   useQuery({
     queryKey: keys.vocabulary,
     queryFn: () => http.get<VocabularyEntry[]>("/api/vocabulary"),
-    staleTime: Infinity,
+    staleTime: 30_000,
+    refetchOnWindowFocus: "always",
   });
 
 /** Подписи справочника нужного вида для выпадающих списков. */
@@ -73,8 +73,8 @@ export function useUpdateDocument() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: DocumentPatch }) =>
       http.patch<DocumentDetail>(`/api/documents/${id}`, patch),
-    onSuccess: (doc) => {
-      qc.setQueryData(keys.document(doc.id), doc);
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["document"] });
       qc.invalidateQueries({ queryKey: ["patient"] });
       qc.invalidateQueries({ queryKey: keys.patients });
     },
@@ -82,32 +82,18 @@ export function useUpdateDocument() {
 }
 
 /** Имена из колонки имени в таблицах опросников — до загрузки, чтобы выбрать пациента. */
-export const previewTableNames = (files: File[]) => {
+export const previewTableNames = (files: File[], dataClass: string) => {
+  if (dataClass !== "synthetic") throw new Error("Предпросмотр доступен только для синтетических данных.");
   const form = new FormData();
+  form.append("data_class", dataClass);
   files.forEach((f) => form.append("files", f));
   return http.postForm<{ tables: TableNames[] }>("/api/tables/names", form);
 };
 
-export const checkFiles = (code: string, files: { name: string; sha256: string }[]) =>
-  http.post<{ conflicts: NameConflict[] }>(`/api/patients/${enc(code)}/files/check`, { files });
-
-export function useUploadFiles() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (args: { code: string; files: File[]; dataClass: string; aliases: string[]; separate: string[] }) => {
-      const form = new FormData();
-      args.files.forEach((f) => form.append("files", f));
-      args.separate.forEach((name) => form.append("separate", name));
-      form.append("data_class", args.dataClass);
-      args.aliases.forEach((name) => form.append("aliases", name));
-      return http.postForm<UploadResult>(`/api/patients/${enc(args.code)}/files`, form);
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: keys.patients });
-      qc.invalidateQueries({ queryKey: ["patient"] });
-    },
-  });
-}
+export const checkFiles = (code: string, files: { name: string; sha256: string }[], existing: boolean) =>
+  http.post<{ conflicts: NameConflict[]; revision: string }>(
+    `/api/patients/${enc(code)}/files/check`, { files, expected_existing: existing },
+  );
 
 export const validatePatient = (code: string) => http.get<ShaclResult>(`/api/patients/${enc(code)}/validate`);
 
@@ -125,6 +111,7 @@ function useFileAction<A>(fn: (args: A) => Promise<unknown>) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["patient"] });
       qc.invalidateQueries({ queryKey: ["document"] });
+      qc.removeQueries({ queryKey: ["factVersions"] });
       qc.invalidateQueries({ queryKey: keys.patients });
     },
   });

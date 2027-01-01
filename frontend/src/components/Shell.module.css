@@ -1,0 +1,116 @@
+.header {
+  height: 100%;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 2.8vw, 54px);
+}
+.home {
+  min-width: 0;
+  text-decoration: none;
+  color: inherit;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.025rem;
+  font-weight: 670;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+}
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  border-radius: 10px;
+  background: var(--mantine-primary-color-filled);
+  color: #fff;
+}
+.account { margin-left: auto; }
+.nav {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.nav a {
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--mantine-color-dimmed);
+  font-size: .875rem;
+  font-weight: 550;
+  padding: 10px 13px;
+  border-radius: 7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nav a { transition: background-color .15s, color .15s; }
+}
+.nav a:hover { background: var(--soft); color: var(--mantine-color-text); }
+.nav a[aria-current] { background: var(--active); color: var(--accent); }
+.workspace {
+  width: 100%;
+  max-width: 1240px;
+  padding: 32px 32px 52px;
+  margin: 0 auto;
+}
+.workspace[data-patient="true"] { max-width: 1480px; padding: 22px 26px 48px; }
+.patient {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  text-decoration: none;
+  color: inherit;
+  padding: 11px 10px;
+  border-radius: 7px;
+}
+.patient svg { margin-top: 3px; color: var(--mantine-color-dimmed); flex: none; }
+.patient:hover { background: var(--soft); }
+.patient[aria-current] { background: var(--active); color: var(--accent); }
+.patient[aria-current] svg { color: var(--accent); }
+.patientInfo { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.patientList { overflow-y: auto; min-height: 0; flex: 1; padding: 3px; margin: 0 -3px; }
+.patientList .patient:focus-visible { outline-offset: -2px; }
+@media (max-width: 83em) {
+  .header { gap: 16px; padding-inline: 16px; }
+  .nav a { padding-inline: 9px; gap: 6px; }
+  .workspace[data-patient="true"] { padding-inline: 18px; }
+}
+@media (min-width: 62em) and (max-width: 83em) {
+  .nav svg, .account :global(.mantine-Button-section) { display: none; }
+  .account { gap: 5px; }
+  .account button { padding-inline: 8px; }
+  .brand { font-size: .92rem; }
+}
+@media (min-width: 62em) and (max-width: 67em) {
+  .header { gap: 12px; padding-inline: 12px; }
+  .nav { gap: 2px; }
+  .nav a { padding-inline: 7px; }
+  .brand { max-width: 200px; }
+}
+@media (min-width: 48em) and (max-width: 51em) {
+  .brand { font-size: .89rem; }
+  .account { gap: 5px; }
+  .account button { padding-inline: 8px; }
+  .account :global(.mantine-Button-section) { display: none; }
+}
+@media (width < 62em) {
+  .nav { flex-direction: column; align-items: stretch; gap: 2px; }
+  .workspace { padding: 24px; }
+}
+@media (width < 48em) {
+  .header { padding-inline: 12px; gap: 8px; }
+  .brand { font-size: .875rem; gap: 7px; }
+  .workspace, .workspace[data-patient="true"] { padding: 16px 12px 32px; }
+}
+@media (max-width: 28em) {
+  .home .mark { display: none; }
+}
+@media (max-width: 23em) {
+  .home .brand { font-size: .75rem; }
+  .account { gap: 4px; }
+}

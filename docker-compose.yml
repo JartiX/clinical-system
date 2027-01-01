@@ -28,6 +28,19 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://clinical:${POSTGRES_PASSWORD:-clinical}@db:5432/clinical
       CONTENT_DIR: /content
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-disabled}
+      SYNTHETIC_REASONING_EFFORT: ${SYNTHETIC_REASONING_EFFORT:-}
+      LITELLM_URL: ${LITELLM_URL:-}
+      SYNTHETIC_MODEL: ${SYNTHETIC_MODEL:-${LITELLM_MODEL:-}}
+      LITELLM_KEY: ${LITELLM_KEY:-}
+      LOCAL_LITELLM_URL: ${LOCAL_LITELLM_URL:-}
+      LOCAL_LITELLM_MODEL: ${LOCAL_LITELLM_MODEL:-}
+      LOCAL_LITELLM_KEY: ${LOCAL_LITELLM_KEY:-}
+      MODEL_MAX_CALLS: ${MODEL_MAX_CALLS:-20}
+      MODEL_REVIEW: ${MODEL_REVIEW:-false}
+      MODEL_TIMEOUT: ${MODEL_TIMEOUT:-30}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      COURSE_GAP_DAYS: ${COURSE_GAP_DAYS:-0}
     volumes:
       - ./content:/content:ro
     networks: [backend, frontend]

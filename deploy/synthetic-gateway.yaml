@@ -1,0 +1,14 @@
+model_list:
+  - model_name: os.environ/SYNTHETIC_MODEL
+    litellm_params:
+      model: os.environ/SYNTHETIC_MODEL
+      api_key: os.environ/OPENROUTER_API_KEY
+      num_retries: 0
+      max_tokens: 3000
+litellm_settings:
+  turn_off_message_logging: true
+  num_retries: 0
+  drop_params: true
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_spend_logs: true

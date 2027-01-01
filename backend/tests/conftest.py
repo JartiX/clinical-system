@@ -11,6 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import models  # noqa: F401  регистрирует таблицы
+from app.config import settings
 from app.content import Content, load_content
 from app.db import Base
 from app.vocabulary import sync_vocabulary
@@ -18,6 +19,16 @@ from app.vocabulary import sync_vocabulary
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+psycopg://clinical:clinical@localhost:55440/clinical_test"
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_model_routes(monkeypatch):
+    """В тестах нет доступа к рабочим адресам и ключам модели из окружения."""
+    monkeypatch.setattr(settings, "model_provider", "openrouter")
+    monkeypatch.setattr(settings, "model_review", False)
+    for prefix in ("", "local_"):
+        for field in ("url", "model", "key"):
+            monkeypatch.setattr(settings, prefix + "litellm_" + field, None)
 
 
 @pytest.fixture(scope="session")
@@ -29,10 +40,12 @@ def content() -> Content:
 def engine():
     eng = create_engine(TEST_DATABASE_URL)
     try:
-        with eng.connect():
-            pass
+        with eng.connect() as conn:
+            name = conn.scalar(text("select current_database()"))
+            if name != eng.url.database or not (name.endswith("_test") or name.startswith("test_")):
+                pytest.fail("Для пересоздания таблиц нужна отдельная тестовая БД с именем test_* или *_test")
     except OperationalError:
-        pytest.skip(f"тестовая БД недоступна: {TEST_DATABASE_URL} (docker compose up -d db)")
+        pytest.skip("Тестовая БД недоступна (docker compose up -d db)")
     Base.metadata.drop_all(eng)
     Base.metadata.create_all(eng)
     yield eng
