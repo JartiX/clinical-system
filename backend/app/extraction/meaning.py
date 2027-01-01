@@ -208,6 +208,67 @@ class ReviewPlan:
         return basis if source.visible(start, start + len(basis)) else None
 
 
+def review_omissions(gateway, doc, window, local, blocked, ambiguous, discovery):
+    """Один запрос по выделению врача. Контекст не становится самостоятельной подсказкой."""
+    plan = ReviewPlan(doc, window, doc.text[window.start:window.end])
+    start, end = window.selection
+    selected = [
+        i for i, (offset, phrase) in enumerate(plan.statements, 1)
+        if offset < end and offset + len(phrase) > start
+    ]
+    if not selected:
+        raise ValueError("Выделите утверждение в тексте")
+    first, last = selected[0] - 1, selected[-1] - 1
+    before = plan.text[:plan.statements[first][0]]
+    after = plan.text[plan.statements[last][0] + len(plan.statements[last][1]):]
+    plan.statements = plan.statements[first:last + 1]
+    prompt = (
+        "Точечная сверка. В statements перечислены только выделенные высказывания. "
+        "Текст вне выделения приведён отдельно для определения смысла, его не извлекай. "
+        "Верни только missing с ref. Выдели каждое самостоятельное наблюдение, включая нормальные "
+        "результаты осмотра, поведение, отсутствие признака и явное отрицание действия. "
+        "Для наблюдения врача и отрицания свойства, а не объекта, используй missing=observation "
+        "без negated и label. Для события с отрицанием укажи короткую дословную фразу с действием "
+        "и частицей не как label, negated=true. При нескольких событиях верни каждое отдельно. "
+        "Не путай участника ситуации с субъектом. Не выводи факты из вопросов, предположений и условий. "
+        + plan.prompt()
+        + "\nКонтекст за пределами выделения: " + json.dumps({"before": before, "after": after}, ensure_ascii=False)
+    )
+    try:
+        reply = parse_review(gateway.complete(prompt, review=True), plan)
+    except (ValueError, KeyError, TypeError):
+        raise GatewayError("invalid_response") from None
+    if reply.incomplete and not reply.additions:
+        raise GatewayError("invalid_response")
+    items = []
+    rejected = int(reply.incomplete)
+    for point in reply.additions:
+        if point.ref is not None and not 1 <= point.ref <= len(plan.statements):
+            rejected += 1
+            continue
+        if point.ref is None:
+            matches = [
+                i for i, (_, phrase) in enumerate(plan.statements, 1)
+                if point.quote and point.quote in phrase
+            ]
+            if len(matches) != 1:
+                rejected += 1
+                continue
+            if point.missing == "observation":
+                # Части одного предложения возвращаем целиком. Вторая половина
+                # может содержать отрицание, уточнение или продолжение результата.
+                point = point.model_copy(update={"ref": matches[0], "quote": None})
+                offset, _ = plan.statements[matches[0] - 1]
+                if any(row["start"] == window.start + offset and row.get("qualitative") for row in items):
+                    continue
+        item = recover(point, doc, window, plan.text, [*local, *items], blocked, ambiguous, plan.statements, discovery)
+        if item and item not in items:
+            items.append(item)
+        elif not item:
+            rejected += 1
+    return items, rejected
+
+
 def _review_reply(gateway, plan):
     """При однократном сбое повторить только сверку. Предыдущий частичный ответ остаётся резервом."""
     prompt = plan.prompt()

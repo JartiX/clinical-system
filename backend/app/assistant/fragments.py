@@ -55,7 +55,8 @@ class FragmentPlan:
 
 
 def prepare(
-    db: Session, patient: Patient, doc_id: UUID, version: int, start: int, end: int, quote: str
+    db: Session, patient: Patient, doc_id: UUID, version: int, start: int, end: int, quote: str,
+    *, omissions: bool = False,
 ) -> FragmentPlan:
     doc = db.scalar(
         text_documents(patient.id)
@@ -104,6 +105,7 @@ def prepare(
             end,
             context,
             revision,
+            omissions,
         ),
         revision,
     )

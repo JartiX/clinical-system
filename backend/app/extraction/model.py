@@ -3,7 +3,7 @@
 from ..config import settings
 from ..model_gateway import Gateway, GatewayError
 from ..model_privacy import require_safe_text, screened_synthetic_text
-from .meaning import review_window
+from .meaning import review_omissions, review_window
 from .model_evidence import validate_hit
 from .model_request import request_extractions
 from .prescription_context import link_prescriptions
@@ -27,7 +27,7 @@ class InterruptedExtraction(GatewayError):
 
 def model_candidates(
     doc, gateway: Gateway, local_candidates: list[dict] | None = None, *, focus: Window | None = None,
-    discovery: TermDiscovery | None = None,
+    discovery: TermDiscovery | None = None, omissions: bool = False,
 ) -> tuple[list[dict], int]:
     if doc.data_class != gateway.data_class:
         raise GatewayError("blocked")
@@ -56,6 +56,10 @@ def model_candidates(
         offset += len(line)
     if local_candidates is None:
         local_candidates = extract(doc.text, doc.doc_date, doc.doc_type)
+    if omissions:
+        if not focus or not focus.selection:
+            raise ValueError("Для поиска пропусков выделите фрагмент")
+        return review_omissions(gateway, doc, focus, local_candidates, blocked_spans, ambiguous_spans, discovery)
     cursor = getattr(doc, "model_cursor", 0) or 0
     queue = [focus] if focus else list(reversed(list(windows(doc.text, cursor))))
     while queue:

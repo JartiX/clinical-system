@@ -311,7 +311,8 @@ def test_late_result_cannot_create_hints(client, engine, session, proxy, monkeyp
     source_id = session.scalar(select(SourceFile.id))
     candidate = dict(session.scalar(select(Fact.value)), start=0, end=len(TEXT), negated=True)
 
-    def delayed(doc, gateway, *, focus, discovery):
+    def delayed(doc, gateway, *, focus, discovery, omissions):
+        assert not omissions
         if change == "catalog":
             _edit_catalog(session)
         else:

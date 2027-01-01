@@ -66,6 +66,46 @@ def _submit(client, text, selected):
     return client.post(url, json=body).raise_for_status().json()
 
 
+def test_omissions_are_scoped_to_the_preview_and_create_only_hints(client, engine, session, model):
+    selected = "Кожные покровы чистые."
+    text = "Соседнее предложение. " + selected + " Другое наблюдение."
+    upload(client, text, "консультация 2025-03-05.txt")
+    work(engine)
+    url, body, _ = _plan(client, text, selected)
+    assert client.post(url, json={**body, "omissions": True}).status_code == 409
+    assert not model.calls
+    selection = {k: body[k] for k in ("version", "start", "end", "quote")}
+    selection["omissions"] = True
+    preview = client.post(url, json=selection).raise_for_status().json()
+    point = {"missing": "observation", "author": "clinician", "subject": "patient"}
+    model.response = {"findings": [{**point, "ref": 1}, {**point, "ref": 2},
+                                  {**point, "quote": "Другое наблюдение."}]}
+    response = client.post(url, json={**selection, "confirmed": True, "token": preview["token"]})
+    result = response.raise_for_status().json()
+    assert result["count"] == 1 and result["discarded"] == 2 and len(model.calls) == 1
+    assert session.scalar(select(Fact)) is None
+    (hint,) = client.get(HINTS).json()["hints"]
+    assert hint["quote"] == selected and hint["can_add"]
+
+
+def test_scoped_observation_preserves_the_whole_sentence(client, engine, model):
+    phrase = "Дыхание ровное, хрипов нет."
+    upload(client, phrase, "консультация 2025-03-05.txt")
+    work(engine)
+    url, body, _ = _plan(client, phrase, phrase)
+    selected = {k: body[k] for k in ("version", "start", "end", "quote")}
+    selected["omissions"] = True
+    plan = client.post(url, json=selected).raise_for_status().json()
+    model.response = {"findings": [
+        {"missing": "observation", "author": "clinician", "subject": "patient", "quote": part}
+        for part in ("Дыхание ровное", "хрипов нет")
+    ]}
+    result = client.post(url, json={**selected, "token": plan["token"], "confirmed": True})
+    assert result.raise_for_status().json()["count"] == 1
+    (hint,) = client.get(HINTS).json()["hints"]
+    assert hint["quote"] == phrase
+
+
 def test_explicit_alias_review_lifecycle_without_automatic_fact(client, engine, session, model, content):
     quote = "По утрам руки ходуном ходят"
     phrase = "руки ходуном ходят"

@@ -28,6 +28,7 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
   const client = useQueryClient();
   const [selected, setSelected] = useState(focus.selected);
   const [approved, setApproved] = useState(false);
+  const [omissions, setOmissions] = useState(false);
   const [proposal, setProposal] = useState(false);
   const { fragment, text } = focus;
   const available = overview?.model_available ? overview.model_route : null;
@@ -37,7 +38,7 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
   const preview = useMutation({
     gcTime: 0,
     mutationFn: async (quote: Quote) => {
-      const body = { version: doc.version, ...quote };
+      const body = { version: doc.version, ...quote, omissions };
       const plan = await http.post<Preview>(url, body);
       const { context_start: start, context_end: end } = plan;
       if (!plan.token || plan.route !== route || !Number.isInteger(start) || !Number.isInteger(end)
@@ -90,7 +91,7 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
         ) : plan && selected ? (
           <>
             <Stack gap={4}>
-              <Text fw={600} size="sm">Текст для модели · цитата выделена</Text>
+              <Text fw={600} size="sm">{omissions ? "Поиск пропусков" : "Разбор фрагмента"} · цитата выделена</Text>
               <Paper withBorder p="sm" className={classes.quote}>
                 {Array.from(plan.context).slice(0, selected.start - plan.context_start).join("")}
                 <mark>{selected.quote}</mark>
@@ -144,6 +145,9 @@ export function FragmentAssistant({ doc, code, focus, overview, close }: {
             </Stack>
             {route ? (
               <>
+                <Checkbox label="Найти пропущенные сведения" checked={omissions} disabled={busy}
+                  description="Для результатов осмотра, отрицаний и нескольких событий в одной фразе. Один запрос по выделению."
+                  onChange={event => setOmissions(event.currentTarget.checked)} />
                 <Text size="sm">Проверьте цитату и соседние реплики до отправки модели. Вместе с контекстом — до 5 000 символов.</Text>
                 {preview.error && <Alert color="red">{preview.error.message}</Alert>}
                 <Button loading={preview.isPending} disabled={!selected || !!tooLong}

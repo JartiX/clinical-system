@@ -44,6 +44,7 @@ class Confirmation(BaseModel):
 
 
 class Excerpt(Confirmation):
+    omissions: StrictBool = False
     version: int = Field(strict=True, gt=0)
     start: int = Field(strict=True, ge=0)
     end: int = Field(strict=True, gt=0)
@@ -113,7 +114,9 @@ def _process(db, patient, body, prepare, kind):
                 if plan.catalog != relevant_revision(plan.preview()["context"]):
                     raise Changed()
                 discovery = TermDiscovery(plan.document)
-                items, rejected = model_candidates(plan.document, gateway, focus=plan.window, discovery=discovery)
+                items, rejected = model_candidates(
+                    plan.document, gateway, focus=plan.window, discovery=discovery, omissions=body.omissions,
+                )
                 items = [*items, *discovery.remaining(items)]
         else:
             response = gateway.complete(plan.prompt(), review=True)
@@ -175,7 +178,9 @@ def _process(db, patient, body, prepare, kind):
 def assist(code: str, doc_id: UUID, body: Excerpt, db: Database):
     def prepare(patient):
         with active_catalog(db):
-            return fragments.prepare(db, patient, doc_id, body.version, body.start, body.end, body.quote)
+            return fragments.prepare(
+                db, patient, doc_id, body.version, body.start, body.end, body.quote, omissions=body.omissions,
+            )
 
     return _process(db, require_patient(db, code), body, prepare, "fragment_assist")
 
