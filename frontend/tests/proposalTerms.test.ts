@@ -4,8 +4,13 @@ import { test } from "node:test";
 import type { Fact } from "../src/features/facts/facts";
 import type { Concept, Proposal } from "../src/features/terminology/terminology";
 import {
-  canReviewProposal, externalCode, factTerm, pendingProposal, proposalDraft, termAction, termIndex,
+  canReviewProposal, externalCode, factTerm, pendingProposal, proposalDraft, termAction, termIndex, termTextError,
 } from "../src/features/terminology/proposalTerms";
+
+test("Индексы в обозначениях сохраняются и учитываются при проверке чисел", () => {
+  assert.equal(termTextError("SpO₂"), undefined);
+  assert.ok(termTextError("Запись ₂₀₂₄"));
+});
 
 const fact: Fact = {
   status: "unconfirmed", id: "test", version: 1, source_method: "rules", sources: [],

@@ -27,16 +27,18 @@ _UNIT = re.compile(rf"{_UNIT_ATOM}(?:\s*/\s*{_UNIT_ATOM})?", re.IGNORECASE)
 
 
 def term_name(value: str) -> str:
+    # Нижние индексы сохраняем в обозначениях, но проверяем как обычные цифры.
+    checked = value.translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
     if (
         not 2 <= len(value) <= 120
         or value.lstrip().startswith(("=", "+", "-", "@"))
-        or not _NAME.fullmatch(value)
+        or not _NAME.fullmatch(checked)
         or not re.search(r"[A-Za-zА-Яа-яЁё]{2}", value)
         or _UNSAFE.search(value)
         or _FULL_NAME.search(value)
         or len(value.split()) > 10
-        or sum(char.isdecimal() for char in value) > 4
-        or re.search(r"\d{4}", value)
+        or sum(char.isdecimal() for char in checked) > 4
+        or re.search(r"\d{4}", checked)
     ):
         raise ValueError("Укажите короткий клинический термин без цитат и данных пациента")
     # Словарь доступен и в других картах. Сюда нельзя перенести ФИО ни вручную,
@@ -45,7 +47,7 @@ def term_name(value: str) -> str:
     from ..model_privacy import require_safe_text
 
     try:
-        require_safe_text(value)
+        require_safe_text(checked)
     except GatewayError:
         raise ValueError("Проверьте формулировку. Возможны личные сведения.") from None
     return " ".join(value.split())

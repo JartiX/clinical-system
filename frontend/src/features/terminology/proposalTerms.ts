@@ -93,7 +93,7 @@ export function canReviewProposal(row: Proposal, type: string, role: string) {
 
 // Не подставляем в заявку цитаты, даты или произвольные длинные описания из карты.
 export function termTextError(value: string) {
-  const text = value.trim();
+  const text = value.trim().replace(/[₀-₉]/g, digit => digit.normalize("NFKC"));
   if (text.length > 120 || text.split(/\s+/).length > 10) return "Сократите формулировку до 120 символов и 10 слов.";
   if (text && (!/^[A-Za-zА-Яа-яЁё0-9 ()+/–-]+$/.test(text) || !/[A-Za-zА-Яа-яЁё]{2}/.test(text) ||
     /^[+–-]/.test(text) || /\d{4}/.test(text) || text.replace(/\D/g, "").length > 4 ||
