@@ -170,7 +170,10 @@ def validate_attributes(
         text = assertion.text
         context = [item for item in context if item["end"] > assertion.start]
     _check_properties(fields, text)
-    related = [item for item in context if item["fact_type"] == kind and item.get("code") == code]
+    related = [
+        item for item in context if item["fact_type"] == kind and item.get("code") == code
+        and (code or literal is None or _fold(item["label"]) == _fold(label))
+    ]
     if kind == "medication":
         check_regimen(fields, text, related, terms, assertion, frequency, prescribed=prescribed)
     dates = find_time_mentions(

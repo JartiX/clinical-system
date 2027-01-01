@@ -93,7 +93,16 @@ def _literal_term(
     if fields.fact_type in {"measurement", "medication"} and not is_concept_name(literal, fields.fact_type):
         raise ValueError()
     text = _fold(quote)
-    left, right = exact_term(literal, quote, exact=exact)
+    if fields.fact_type == "event" and not exact and re.fullmatch(r'[^«»]*«[^«»]+»', literal):
+        # Кавычки в дословном описании не являются частью словарного названия.
+        unquote = str.maketrans("", "", "«»")
+        exact_term(literal.translate(unquote), quote.translate(unquote))
+        if quote.count(literal) != 1:
+            raise ValueError()
+        left = quote.index(literal)
+        right = left + len(literal)
+    else:
+        left, right = exact_term(literal, quote, exact=exact)
     if not linked and ("\n" in quote or "?" in quote):
         raise ValueError()
     if any(item.start < right and item.end > left for item in existing):
@@ -109,11 +118,31 @@ def _literal_term(
             return Match(Term(fields.fact_type, None, literal), left, right)
         markers = _actions(text)
         intent = _event_action(text[:left], text[left:right], text[right:], markers)
-        if intent != fields.intent and not (
+        if fields.negated and fields.intent == "actual" and _denied_event(literal):
+            # Факт отрицания действия в прошлом, даже когда глагол стоит после дополнения.
+            if intent == "prescription":
+                raise ValueError()
+        elif intent != fields.intent and not (
             fields.intent == "prescription" and any(a.intent == "prescription" for a in markers)
         ):
             raise ValueError()
     return Match(Term(fields.fact_type, None, literal, unit_pattern=unit), left, right)
+
+
+def _denied_event(literal: str) -> bool:
+    """Проверить, что частица отрицает единственное действие в прошлом."""
+    words = literal.split()
+    if len(words) < 3 or words.count("не") != 1 or has_negation(" ".join(w for w in words if w != "не")):
+        return False
+    i = words.index("не")
+    if i + 1 == len(words):
+        return False
+    tags = [analyzer().parse(word)[0].tag for word in words]
+    if tags[i + 1].POS != "VERB" or tags[i + 1].tense != "past":
+        return False
+    return any(t.POS == "NOUN" for t in tags) and not any(
+        t.POS in {"VERB", "INFN", "PRTS", "CONJ"} for j, t in enumerate(tags) if j != i + 1
+    )
 
 
 @dataclass(frozen=True)
@@ -204,10 +233,18 @@ def resolve_concept(fields, quote, assertion, novel, alias, scope, measured):
             raise ValueError()
         code = None
         label = novel = quote[literal.start : literal.end]
+        if kind == "event" and "«" in novel:
+            incomplete = True
         if has_negation(novel):
-            if kind != "symptom" or alias_target or assertion or scope != "denied" or not fields.negated:
+            if alias_target or assertion or scope != "denied" or not fields.negated:
                 raise ValueError()
-            label = _denied_predicate(novel, quote)
+            if kind == "symptom":
+                label = _denied_predicate(novel, quote)
+            elif kind == "event" and _denied_event(novel):
+                # Отрицание меняет падеж дополнения. Сохраняем исходную фразу целиком.
+                incomplete = True
+            else:
+                raise ValueError()
         if (
             alias_target
             and kind == "measurement"

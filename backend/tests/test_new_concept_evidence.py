@@ -5,6 +5,30 @@ import pytest
 from .test_language_discovery import _hit, _scan
 
 
+def test_distinct_unlisted_events_can_have_opposite_polarity_in_one_quote():
+    quote = "Звонил друзьям, попыток уехать не предпринимал"
+    first = _hit("event", quote, "Звонил друзьям", new_term="Звонил друзьям", intent="actual")
+    phrase = "попыток уехать не предпринимал"
+    other = _hit("event", quote, phrase, new_term=phrase, intent="actual", negated=True, negation_scope="denied")
+    # Вложенный инфинитив делает принадлежность отрицания неоднозначной.
+    assert _scan(quote, other) == ([], 1)
+    phrase = "поездок не совершал"
+    quote = "Звонил друзьям, " + phrase
+    first["event"] = quote
+    other = _hit("event", quote, phrase, new_term=phrase, intent="actual", negated=True, negation_scope="denied")
+    (yes, no), rejected = _scan(quote, first, other)
+    assert not rejected and not yes["negated"] and no["negated"]
+    assert no["term_literal"] == phrase and "term_candidate" not in no
+    assert no["label"] == phrase
+
+
+def test_quoted_event_is_kept_as_literal_not_as_dictionary_suggestion():
+    quote = "Вчера произошёл «сбой режима»"
+    phrase = "произошёл «сбой режима»"
+    (item,), rejected = _scan(quote, _hit("event", quote, phrase, new_term=phrase, intent="actual"))
+    assert not rejected and item["term_literal"] == phrase and "term_candidate" not in item
+
+
 @pytest.mark.parametrize("kind,literal,label", [
     ("symptom", "выраженными спазмами икр", "выраженные спазмы икр"),
     ("symptom", "покалыванием пальцев", "покалывание пальцев"),
