@@ -1,7 +1,7 @@
 import { formatDate, plural } from "../../lib/format";
 import {
   actions, allowsIntakePeriod, authors, dateLabel, durationLabel, eventIntents, intakePeriodLabel,
-  isLiteralObservation, medicationIntents, type Fact,
+  isLiteralObservation, medicationIntents, resultStatuses, type Fact,
 } from "./facts";
 import styles from "./FactDetails.module.css";
 
@@ -48,6 +48,12 @@ export function factDetails(fact: Fact, source: Fact) {
       if (fact.missing) add("Значение", "Отмечено отсутствие результата");
       else empty.push("значение");
       if (!fact.missing || fact.unit) add("Единица измерения", fact.unit);
+    }
+  }
+  if (fact.fact_type === "measurement") {
+    if (fact.measurement_context) add("Условия измерения", fact.measurement_context);
+    if (fact.result_status && fact.amount == null && fact.negated === source.negated) {
+      add("Результат", resultStatuses[fact.result_status]);
     }
   }
   if (fact.fact_type === "event" || fact.fact_type === "symptom") add("Частота", fact.frequency);

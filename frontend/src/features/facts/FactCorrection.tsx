@@ -16,11 +16,11 @@ export function Correction({ fact, original, update }: { fact: Fields; original:
       <Button type="button" aria-label={label} size="compact-xs" variant="subtle" onClick={restore}>Вернуть</Button>
     </Group>
   );
-  const field = (key: "dose" | "strength" | "duration_text" | "unit" | "reason" | "date" | "end_date" | "frequency", label: string) => (
+  const field = (key: "dose" | "strength" | "duration_text" | "unit" | "reason" | "date" | "end_date" | "frequency" | "measurement_context", label: string) => (
     <TextInput
       label={label}
       type={key === "date" || key === "end_date" ? "date" : "text"}
-      maxLength={["dose", "duration_text", "strength", "frequency"].includes(key) ? 128 : undefined}
+      maxLength={["dose", "duration_text", "strength", "frequency", "measurement_context"].includes(key) ? 128 : undefined}
       value={(key === "duration_text" ? durationLabel(fact) : fact[key]) ?? ""}
       onChange={(e) => {
         const value = e.currentTarget.value || null;
@@ -93,6 +93,7 @@ export function Correction({ fact, original, update }: { fact: Fields; original:
               amount: reset ? original.amount : null,
               unit: reset ? original.unit : null,
               comparator: reset ? original.comparator : null,
+              measurement_context: reset ? original.measurement_context : null,
             });
           }}
         />
@@ -166,6 +167,7 @@ export function Correction({ fact, original, update }: { fact: Fields; original:
           onChange={value => update({ intent: value as Fields["intent"] })}
         />}
         {["symptom", "event"].includes(fact.fact_type) && field("frequency", "Частота по источнику")}
+        {fact.fact_type === "measurement" && field("measurement_context", "Условия измерения")}
         {fact.fact_type === "measurement" && !fact.qualitative && (
           <>
             <Select

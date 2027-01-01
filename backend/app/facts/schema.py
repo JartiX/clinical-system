@@ -57,6 +57,7 @@ class Review(BaseModel):
 
 
 class Correction(Fields):
+    measurement_context: str | None = Field(default=None, min_length=1, max_length=128)
     strength: str | None = Field(default=None, min_length=1, max_length=128)
     duration_text: str | None = Field(default=None, min_length=1, max_length=128)
     comparator: Literal["<", ">", "≤", "≥"] | None = None
@@ -129,7 +130,9 @@ def corrected_value(original: dict, changes: dict) -> dict:
     if drop_document_date:
         fixed.update(date=None, precision="unknown")
     if fixed["fact_type"] != "measurement":
-        fixed.update(amount=None, unit=None, comparator=None)
+        if changes.get("measurement_context"):
+            raise ValueError("Условия измерения применимы только к измерению")
+        fixed.update(amount=None, unit=None, comparator=None, measurement_context=None)
     elif fixed["amount"] is None and not fixed["negated"] and not original.get("qualitative"):
         raise ValueError("Добавьте значение измерения или укажите его отсутствие")
     if not fixed["date"]:
@@ -175,6 +178,10 @@ def corrected_value(original: dict, changes: dict) -> dict:
             "dose_fraction",
         ):
             result.pop(name, None)
+    if fixed["fact_type"] != "measurement" or "label" in changed:
+        result.pop("specimen", None)
+    if fixed["fact_type"] != "measurement" or "amount" in changed or "negated" in changed:
+        result.pop("result_status", None)
     if "amount" in changed:
         result.pop("missing", None)
     if "unit" in changed:

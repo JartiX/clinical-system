@@ -39,6 +39,11 @@ _REVIEW_FIELDS = (
     "reason",
     "unit",
     "amount",
+    "measurement_context",
+    "specimen",
+    "result_status",
+    "comparator",
+    "missing",
 )
 
 
@@ -142,6 +147,14 @@ def _review_value(previous, value, *, missing, complete):
         prior_issue = previous.get("previous_quality_issue")
     prior_advice = previous.get("model_suggestion") or previous.get("review_advice")
     repeated_advice = value.get("model_suggestion") or value.get("review_advice")
+    # Новая версия извлекла прежнюю правку напрямую. Предложение больше
+    # не нужно, но это не означает, что исходное утверждение исчезло.
+    if not retained_only and prior_advice and isinstance(prior_advice, dict) and all(
+        value.get(k) == v for k, v in prior_advice.items()
+    ):
+        prior_advice = None
+        if prior_issue == "action" and value.get("intent") in {"prescription", "actual"}:
+            prior_issue = None
     stale = (
         (previous.get("review_not_repeated") or (complete and prior_advice))
         and (not repeated_advice or retained_only)

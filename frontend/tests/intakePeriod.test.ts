@@ -27,6 +27,13 @@ test("Наличие или отсутствие даты не определя�
   }
 });
 
+test("Ожидание результата отличается от отрицательного анализа", () => {
+  const reading: Fact = { ...fact, fact_type: "measurement", action: null, intent: null,
+    measurement_context: "после нагрузки", missing: true, negated: true, result_status: "pending" };
+  assert.match(summary(reading), /после нагрузки · Ожидается результат/);
+  assert.match(summary({ ...reading, result_status: "not_detected" }), /Не обнаружено/);
+});
+
 test("Правка периода и дозы видна и не меняет остальную схему", () => {
   const proposed = reviewPatch({ ...fact, model_suggestion: { intake_period: "past", dose: "10 мг" } });
   assert(proposed.valid);

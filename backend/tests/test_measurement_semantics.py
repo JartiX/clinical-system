@@ -125,6 +125,19 @@ def test_non_result_study_does_not_change_specimen_of_next_result(plan, heading)
     assert result["code"] == "local:erythrocytes" and not result.get("specimen")
 
 
+def test_context_can_be_corrected_without_changing_the_reading():
+    from app.facts.evidence import fact_key
+    from app.facts.schema import corrected_value
+
+    (reading,) = _read("ЧСС 92 уд/мин.")
+    changed = corrected_value(reading, {"measurement_context": "после нагрузки"})
+    assert changed["amount"] == reading["amount"]
+    assert fact_key(changed, "doc") != fact_key(reading, "doc")
+    assert not corrected_value(changed, {"fact_type": "event"})["measurement_context"]
+    with pytest.raises(ValueError):
+        corrected_value(reading, {"fact_type": "event", "measurement_context": "утром"})
+
+
 def test_collected_cards_keep_timing_specimen_and_distinct_reading_keys():
     text = (
         "ЧСС 92 уд/мин, после нагрузки ЧСС 92 уд/мин. "

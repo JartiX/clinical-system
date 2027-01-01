@@ -77,16 +77,20 @@ def test_new_header_evidence_revises_the_same_unconfirmed_fact(session, content,
     def without_header(*args, **kwargs):
         (item,) = original(*args, **kwargs)
         item.pop("evidence")
-        item.update(intent="mention", action="mention")
+        item.update(intent="mention", action="mention", model_suggestion={"action": "prescribed"},
+                    quality_issue="action", review_reason="meaning")
         return [item]
 
     monkeypatch.setattr(pipeline, "extract", without_header)
     patient = _patient(session, content, "Рекомендации:\nСертралин 50 мг утром.")
     (before,) = load_facts(session, patient.id)
     monkeypatch.setattr(pipeline, "extract", original)
-    pipeline.extract_patient(session, patient)
+    monkeypatch.setattr(pipeline, "route_for", lambda _: object())
+    monkeypatch.setattr(pipeline, "model_candidates", lambda *_, discovery: ([], 0))
+    pipeline.extract_patient(session, patient, use_model=True)
     (current,) = load_facts(session, patient.id)
     assert current.logical_key == before.logical_key
+    assert current.value.get("quality_issue") != "not_repeated"
     assert current.value["action"] == "prescribed" and len(current.sources) == 2
     saved = _snapshot(session, patient)
     pipeline.extract_patient(session, patient)

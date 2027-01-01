@@ -47,6 +47,9 @@ def fact_key(value: dict, document_key: str) -> str:
         "heart_rate",
         "unit_inferred",
         "qualitative",
+        "measurement_context",
+        "specimen",
+        "result_status",
     ):
         if value.get(field) is not None:
             parts[field] = value[field]

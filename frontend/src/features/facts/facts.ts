@@ -81,6 +81,7 @@ export interface Fields {
   intent?: "actual" | "prescription" | "mention" | null;
   frequency?: string | null;
   comparator?: string | null;
+  measurement_context?: string | null;
   end_date?: string | null;
   precision: string;
 }
@@ -105,6 +106,7 @@ export function actionLabel(f: Partial<Fields>) {
 }
 
 export interface Fact extends Fields {
+  result_status?: keyof typeof resultStatuses;
   comparisons?: { id: string; kind: Comparison["kind"]; decision?: ComparisonDecision | null }[];
   reference_status?: "above" | "below" | "within" | "unknown";
   reference_text?: string;
@@ -317,6 +319,11 @@ export function durationLabel(f: Pick<Fact, "duration_text" | "duration_days">) 
   return f.duration_days ? plural(f.duration_days, "день", "дня", "дней") : undefined;
 }
 
+export const resultStatuses = {
+  pending: "Ожидается результат", not_performed: "Исследование не выполнено",
+  unavailable: "Нет данных о результате", not_detected: "Не обнаружено",
+};
+
 export function summary(f: Fact) {
   return [
     ["diagnosis", "medication"].includes(f.fact_type) && f.code,
@@ -331,7 +338,8 @@ export function summary(f: Fact) {
     f.strength && f.strength !== f.dose && `Дозировка препарата — ${f.strength}`,
     f.frequency,
     durationLabel(f),
-    isLiteralObservation(f) ? "Качественное наблюдение" : f.missing
+    f.measurement_context,
+    f.result_status ? resultStatuses[f.result_status] : isLiteralObservation(f) ? "Качественное наблюдение" : f.missing
       ? "Значение отсутствует"
       : f.amount != null &&
         [
