@@ -30,7 +30,7 @@ def test_base_dictionary_keeps_a_previous_term_at_the_same_position(session, con
     }
     assert not load_facts(session, patient.id)
     monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
-    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([original], 0))
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_, discovery: ([original], 0))
     extract_patient(session, patient, use_model=True)
     (prior,) = load_facts(session, patient.id)
     assert prior.value["term_candidate"] == "сонливость"
@@ -60,7 +60,7 @@ def test_missing_term_only_after_full_repeat(session, content, monkeypatch):
     }
     results = [item]
     monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
-    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: (results, 0))
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_, discovery: (results, 0))
 
     def run_again(**options):
         extract_patient(session, patient, **options)
@@ -94,7 +94,7 @@ def shared_fact(session, content, monkeypatch):
     patient = session.get(Patient, run.patient_id)
     calls = []
 
-    def proposals(doc, gateway, candidates):
+    def proposals(doc, gateway, candidates, *, discovery):
         assert not candidates
         calls.append(doc.id)
         return [
@@ -148,7 +148,7 @@ def test_restore_shared_model_evidence_then_delete(session, shared_fact, removed
 
 def test_missing_shared_model_fact_keeps_only_active_sources(session, shared_fact, monkeypatch):
     fact, a, _ = shared_fact
-    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([], 0))
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_, discovery: ([], 0))
     extract_patient(session, session.get(Patient, fact.patient_id), use_model=True)
     (missing,) = load_facts(session, fact.patient_id)
     assert missing.supersedes_id == fact.id and len(missing.sources) == 2
@@ -285,7 +285,7 @@ def test_repeat_preserves_missing_quote_and_original_doubt(session, shared_fact,
     full = True
     issue = True
 
-    def proposals(doc, *_):
+    def proposals(doc, *_, discovery):
         if not full and doc.text.endswith("B."):
             return [], 0
         item = {**fact.value, "start": 0, "end": len(doc.text) - 1, "review_reason": "meaning"}
@@ -328,7 +328,7 @@ def test_repeated_dose_and_document_date_keep_history_and_separate_denials(sessi
     }
     results = [proposal]
     monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
-    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: (results, 0))
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_, discovery: (results, 0))
 
     def repeat():
         extract_patient(session, patient, use_model=True)
@@ -365,7 +365,7 @@ def test_missing_rules_require_review_and_never_retain_calculations(session, con
     assert summarize([as_dict(f) for f in original])["courses"]
     monkeypatch.setattr("app.extraction.pipeline.route_for", lambda _: object())
     monkeypatch.setattr("app.extraction.pipeline.extract", lambda *_: [])
-    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_: ([], 0))
+    monkeypatch.setattr("app.extraction.pipeline.model_candidates", lambda *_, discovery: ([], 0))
     extract_patient(session, patient, use_model=True)
     missing = load_facts(session, patient.id)
     assert {f.supersedes_id for f in missing} == {f.id for f in original if not f.value.get("derived")}

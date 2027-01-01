@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .dates import find_time_mentions
+from .measurement_values import _RELATIVE_TIME
 from .measurements import invalid_observation, reading_pattern
 
 if TYPE_CHECKING:
@@ -13,7 +14,9 @@ if TYPE_CHECKING:
 
 
 _REPEAT = r"повторно(?:\s*[:=]\s*|\s+)"
-_JOIN = re.compile(rf"(?:(?:\s*,\s+|\s+и\s+)(?:{_REPEAT})?|\s+{_REPEAT})(?=\d)")
+_JOIN = re.compile(
+    rf"(?:(?:\s*,\s+|\s+и\s+)(?:{_REPEAT})?(?:{_RELATIVE_TIME.pattern}\s*[:=]?\s+)?|\s+{_REPEAT})(?=\d)"
+)
 _END = re.compile(r"\s*[.!?]?\s*$")
 _NEXT_TERM = re.compile(r"\s*(?:,\s*|\sи\s+)?$")
 

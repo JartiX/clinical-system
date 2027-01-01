@@ -5,7 +5,13 @@ from collections import defaultdict
 from datetime import date, timedelta
 from itertools import combinations
 
-from .medication import ACTIVE_ACTIONS, dose_key, frequency_key, medication_state
+from .medication import (
+    ACTIVE_ACTIONS,
+    dose_key,
+    frequency_key,
+    historical_interval,
+    medication_state,
+)
 
 
 def _when(fact: dict, end: bool = False) -> date | None:
@@ -141,8 +147,19 @@ def _courses(group: list[dict], basis: str, gap_days: int) -> list[dict]:
     result = []
     current = None
     current_closed = False
+    historical = False
     for fact in sorted(group, key=_sort_key):
         handling_start = fact["action"] in ACTIVE_ACTIONS
+        was_past = historical
+        historical = fact.get("intake_period") == "past"
+        # Указанное начало нового этапа допускает склейку через короткий перерыв.
+        # Обычное сообщение о приёме сейчас не устанавливает дату возобновления.
+        if current and was_past != historical and (
+            historical or not (fact["action"] == "start" or fact.get("since") or fact.get("end_date"))
+        ):
+            result.append(current)
+            current = None
+            current_closed = False
         if not current and not handling_start:
             if fact["action"] == "stop":
                 current = _course(fact, basis)
@@ -353,6 +370,9 @@ def summarize(facts: list[dict], *, gap_days: int = 0) -> dict:
             continue
         key = fact.get("code") or fact["label"].casefold()
         if fact["fact_type"] == "medication":
+            # Неизвестные границы прошлого приёма остаются в истории фактов.
+            if fact.get("intake_period") == "past" and not historical_interval(fact):
+                continue
             if medication_state(fact) is not None:
                 medications[key].append(fact)
         elif fact["fact_type"] in {"diagnosis", "symptom", "event"}:

@@ -112,7 +112,7 @@ def test_queued_model_request_has_fixed_documents_and_retries_only_temporary_err
     monkeypatch.setattr(settings, "litellm_model", "example-model")
     calls = []
 
-    def fake(doc, gateway, local_candidates):
+    def fake(doc, gateway, local_candidates, *, discovery):
         calls.append(doc.text)
         if doc.text.startswith("Первый") and len(calls) == 1:
             raise GatewayError("unavailable")

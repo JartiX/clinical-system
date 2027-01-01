@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from .assistant.hints import move_hints
+from .assistant.hint_versions import move_hints
 from .content import Content
 from .extraction.pipeline import refresh
 from .facts.repository import is_text_fact, lock_patient

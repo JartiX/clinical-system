@@ -1,295 +1,43 @@
-"""Локальное извлечение кандидатов со ссылками на исходный текст."""
+"""Обход документа с последовательным уточнением автора, субъекта и области назначения."""
 
 import re
-from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date
 
 from ..morphology import analyzer
-from .catalog import Term
-from .catalog import terms as _terms
+from .catalog import terms
+from .clause_facts import read_clause
 from .dates import find_time_mentions
-from .dosage import _DOSE_RE, _PREVIOUS_DOSE
-from .event_dates import _date_fields
-from .event_intent import _event_fields
+from .document_spans import Clause, DocumentLine, document_lines
 from .language import (
-    CLINICAL_TYPES as _CLINICAL_TYPES,
-)
-from .language import (
-    boundaries,
-    conditional_event,
+    CLINICAL_TYPES,
     has_predicate,
+    language,
     needs_antecedent,
+    reported_author,
     speaker,
     subject_of,
     third_party_reference,
 )
-from .language import (
-    language as _language,
-)
-from .language import (
-    reported_author as _author,
-)
-from .measurement_values import (
-    _continued_unit,
-    _measurement_fields,
-    derive_bmi,
-    derive_qtc,
-)
-from .measurements import (
-    dated_lab_row,
-    lab_header,
-    mask_decimal_intervals,
+from .measurement_values import derive_bmi, derive_qtc
+from .measurements import dated_lab_row, lab_header
+from .medication_actions import _list_continuation, _list_heading
+from .prescription_context import link_prescriptions
+from .reporting import asserted_author, unresolved_report_subject
+from .study_context import (
+    independent_reading,
+    keep_specimen,
+    result_section,
     separate_study,
     study_context,
-    study_lines,
-    study_scopes,
 )
-from .medication_actions import (
-    Action,
-    _actions,
-    _list_continuation,
-    _list_heading,
-    _med_list,
-    _medication_fields,
-    _wrapped_regimen,
-)
-from .negation import _continued_denial, _negated, _negation
-from .series import split_series
-from .term_matching import (
-    Match,
-    _adjacent_code_title,
-    _administrative_heading,
-    _fold,
-    _matches,
-    _needs_review,
-)
+from .subject_context import administrative_code, complaint_subject, term_anchor
+from .term_matching import _adjacent_code_title, _fold, _matches
 
 __all__ = ["extract"]
 
+_INTERVIEWS = {"interview_transcript", "informant_interview"}
 _DATE_HEADING = re.compile(r"^\s*дата\s+(?:приема|визита|беседы|осмотра|консультации)\s*[:=]")
-_SEQUENCE = re.compile(r"^\s*(?:а\s+)?(?:потом|затем|теперь|через|спустя|впоследствии)\b")
-_FORWARD = re.compile(r"\b(?:через|спустя)\s+")
-
-
-def _read_clause(
-    clause: str,
-    start: int,
-    end: int,
-    anchor: date | None,
-    author: str,
-    context: str | None,
-    previous: list[dict],
-) -> list[dict]:
-    rules = _language()
-    author = _author(clause, author)
-    if clause.endswith("?") and not rules["diagnosis_heading"].search(clause):
-        return []
-    hits = _matches(clause)
-    meds = [hit for hit in hits if hit.term.fact_type == "medication"]
-    actions = _actions(clause, meds)
-    continued = []
-    previous_meds = [fact for fact in previous if fact["fact_type"] == "medication"]
-    has_titration = any(action.action == "change" for action in actions)
-    sequence = _SEQUENCE.match(clause)
-    has_transition = sequence and any(action.action in {"start", "change", "stop"} for action in actions)
-    resumed_intake = any(a.action in {"taking", "not_taking"} for a in actions) and (
-        _DOSE_RE.search(clause) or any(a.action == "not_taking" for a in actions)
-    )
-    if (
-        not meds
-        and len(previous_meds) == 1
-        and previous_meds[0]["author"] == author
-        and not previous_meds[0]["negated"]
-        and not previous_meds[0]["uncertain"]
-        and not previous_meds[0].get("review_reason")
-        and (has_transition or resumed_intake or (has_titration or sequence) and _DOSE_RE.search(clause))
-    ):
-        term = previous_meds[0]
-        continued = [Match(Term("medication", term["code"], term["label"]), 0, 0)]
-        if not actions:
-            actions = [Action("change", term["intent"], 0, 0)]
-        meds = continued
-    future_plan = any(
-        action.intent == "prescription" and clause[action.start : action.end].split(" ", 1)[0].endswith("ть")
-        for action in actions
-    )
-    if (
-        any(action.intent == "prescription" for action in actions)
-        and re.search(r"\b(?:до|по)\s+\d", clause)
-        and not re.search(r"\b(?:с|от)\s+", clause)
-        and not rules["history"].search(clause)
-    ):
-        future_plan = True
-    time_sources = {
-        fact["date"]: fact
-        for fact in previous
-        if fact.get("date")
-        and fact["precision"] == "day"
-        and fact.get("date_origin") == "text"
-        and fact["author"] == author
-        and not fact.get("negated")
-        and not fact.get("uncertain")
-        and not fact.get("review_reason")
-    }
-    previous_source = (
-        next(iter(time_sources.values())) if len(time_sources) == 1 and _FORWARD.search(clause) else None
-    )
-    narrative_anchor = date.fromisoformat(previous_source["date"]) if previous_source else None
-    date_text = mask_decimal_intervals(clause) if any(h.term.calculation == "lab" for h in hits) else clause
-    times = find_time_mentions(
-        date_text, anchor, prefer_future=future_plan, narrative_anchor=narrative_anchor
-    )
-    if meds and has_titration:
-        # В записи «с 1.25 до 2.5 мг» первая дробь похожа на дату без года.
-        for dose in _DOSE_RE.finditer(clause):
-            if old := _PREVIOUS_DOSE.search(clause[: dose.start()]):
-                times = [t for t in times if not (old.start("old") <= t.start < old.end("old"))]
-    if (
-        meds
-        and context
-        and not (
-            context == "reply"
-            or meds[0].start == 0
-            or _med_list(clause[: meds[0].start])
-            or _list_heading(clause[:meds[0].start])
-            or rules["prescription_heading"].match(clause)
-            or rules["taken_heading"].match(clause)
-        )
-    ):
-        context = None
-    if context == "reply":
-        context = "actual"
-    repeats = defaultdict(list)
-    for position, left, right in split_series(clause, hits):
-        repeats[position].append((left, right))
-    facts = []
-    seen = set()
-    for index, hit in enumerate(hits + continued):
-        term = hit.term
-        negated, check_denial = _negation(clause, hits, index) if index < len(hits) else (False, False)
-        uncertain = bool(rules["uncertainty"].search(clause) or re.search(r"\bможет быть\b", clause) or clause.endswith("?"))
-        fields = {"negated": negated}
-        action = None
-        context_source = previous_meds[0] if continued and hit in continued else previous_source
-        quote_start = context_source["start"] if context_source else start
-        if term.fact_type == "medication":
-            if rules["allergy_context"].search(clause[: hit.start]):
-                continue
-            fields, action = _medication_fields(clause, hit, meds, actions, author, negated, context, times)
-        elif term.fact_type == "measurement":
-            if context == "prescription" and term.calculation not in {None, "height", "weight", "bmi"}:
-                continue
-            right = hits[index + 1].start if index + 1 < len(hits) else len(clause)
-            value = _measurement_fields(clause, hit, negated, times, right)
-            if value is None:
-                continue
-            fields.update(value)
-            if uncertain and "reference_status" in fields:
-                fields["reference_status"] = "unknown"
-        elif term.fact_type in {"symptom", "event"} and (
-            conditional_event(clause[: hit.start], clause[hit.end :])
-            or re.search(r"\bпри\s+(?:[а-я]+,\s*)?$", clause[:hit.start]) and (
-                _DOSE_RE.search(clause[:hit.start]) or context == "prescription"
-                or re.match(r"^[авпс]/[вкм]\b", clause)
-            )
-        ):
-            uncertain = True
-            fields.update(review_reason="meaning", quality_issue="condition")
-        elif term.fact_type == "event":
-            details = _event_fields(
-                clause, hit, context, actions, author, times, negated, check_denial, facts, quote_start, end
-            )
-            if details is None:
-                continue
-            fields.update(details)
-        literal = clause[hit.start : hit.end]
-        if term.code == "consultation" or (
-            term.fact_type == "event" and not fields.get("intent") and not negated
-            and (author != "clinician" or uncertain or re.search(r"\bна\s+$", clause[:hit.start]))
-        ):
-            fields.setdefault("review_reason", "meaning")
-            fields.setdefault("quality_issue", "action")
-        if check_denial and term.fact_type not in {"symptom", "medication"}:
-            fields.update(review_reason="meaning", quality_issue="denial")
-        if term.fact_type == "symptom":
-            fields["_literal_span"] = (start + hit.start, start + hit.end)
-            if check_denial or negated and any(
-                other.term.code == term.code and not _negated(clause, hits, i)
-                for i, other in enumerate(hits) if i != index
-            ):
-                fields.update(review_reason="meaning", quality_issue="denial")
-        if literal and _needs_review(hit, clause):
-            fields.update(
-                review_reason="meaning",
-                dictionary_match=True,
-                term_literal=literal,
-                term_position=start + hit.start,
-            )
-        if quote_start < start:
-            fields["evidence"] = [
-                {"start": quote_start, "end": context_source["end"]},
-                {"start": start, "end": end},
-            ]
-        base = {
-            "fact_type": term.fact_type,
-            "code": term.code,
-            "label": term.label,
-            "start": quote_start,
-            "end": end,
-            "author": author,
-            "uncertain": uncertain,
-            **_date_fields(clause, times, anchor, hit, action, bool(rules["history"].search(clause))),
-        }
-        # Сохраняем ключ уже существующего первого замера при добавлении повторов.
-        # Повтор названия в одном заключении. Сохраняем разные даты и полярности.
-        if term.calculation == "ecg" and term.code in seen and any(
-            f["code"] == term.code and f["negated"] == negated and f.get("date") == base.get("date") for f in facts
-        ):
-            continue
-        if term.fact_type == "measurement" and term.code in seen:
-            base["measurement_position"] = start + hit.start
-            fields["evidence"] = [{"start": start + hit.start, "end": start + right}]
-        count = len(facts)
-        _append_fact(facts, base, fields)
-        if term.fact_type == "measurement":
-            seen.update(item["code"] for item in facts[count:])
-        if (
-            term.fact_type != "measurement"
-            or not repeats.get(hit.start)
-            or negated
-            or uncertain
-            or "amount" not in fields
-        ):
-            continue
-        for left, right in repeats[hit.start]:
-            # Повтор наследует название и контекст. Число и единицу разбираем заново.
-            if any(t.start < right and t.end > left for t in times):
-                continue
-            piece = clause[hit.start : hit.end] + clause[left:right]
-            label = Match(term, 0, hit.end - hit.start)
-            extra = _measurement_fields(piece, label, False, [], len(piece))
-            if not extra or "amount" not in extra:
-                continue
-            span = {"start": start + left, "end": start + right}
-            extra.update(
-                **span,
-                negated=False,
-                measurement_position=span["start"],
-                evidence=[{"start": start, "end": start + hit.end}, span],
-            )
-            if fields.get("dictionary_match"):
-                extra.update(dictionary_match=True, review_reason="meaning")
-            _append_fact(facts, base, extra)
-    return facts
-
-
-def _append_fact(facts: list[dict], base: dict, fields: dict):
-    paired = next((name for name in ("diastolic", "qtc") if name in fields), None)
-    second = fields.pop(paired) if paired else None
-    facts.append({**base, **fields})
-    if paired:
-        target = next(t for t in _terms() if t.calculation == paired)
-        facts.append({**facts[-1], "code": target.code, "label": target.label, "amount": second})
 
 
 def _mark_subject(facts: list[dict], header: tuple[int, int] | None):
@@ -330,232 +78,269 @@ def _previous_question(text: str, start: int) -> tuple[int, int] | None:
     return None
 
 
-def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
-    """Найти кандидатов с точными позициями цитат внутри переданного фрагмента."""
+def _default_author(doc_type: str) -> str:
     if doc_type in {"informant_interview", "informant_record"}:
-        default_author = "informant"
-    elif doc_type == "interview_transcript":
-        default_author = "patient"
-    else:
-        default_author = "clinician" if doc_type in _CLINICAL_TYPES else "unknown"
-    facts = []
-    offset = 0
-    drug_question = False
-    previous = []
-    section = None
-    section_span = None
-    header = study = None
-    prior_person = None
-    kinds = {t.code: t.calculation for t in _terms() if t.calculation}
-    lines = study_lines(_fold(text))
-    scopes = study_scopes(lines)
-    for line_index, source_line in enumerate(lines):
-        if not source_line:
-            continue
-        scope = scopes.get(line_index)
-        if not scope and (doc_type in _CLINICAL_TYPES or doc_type == "informant_record"):
-            for following_index in range(line_index + 1, len(lines)):
-                following = lines[following_index]
-                if (
-                    not source_line.endswith(("\n", "\r")) or following_index in scopes
-                    or not (
-                        _wrapped_regimen(source_line.rstrip(), following.strip())
-                        or (field := re.match(r"^\s*[а-я]+\b", following)) and
-                        _administrative_heading(source_line.rstrip(), following[field.end():])
-                    )
-                ):
-                    break
-                # Пробелы той же длины сохраняют смещения в исходном документе.
-                source_line = source_line.replace("\r", " ").replace("\n", " ") + following
-                lines[following_index] = ""
-        skip = scope.skip if scope else 0
-        usable = source_line[skip:]
-        line = usable.strip()
-        line_offset = offset + skip + len(usable) - len(usable.lstrip())
-        offset += len(source_line)
-        if not line or skip:
-            prior_person = None
-            previous = []
-            if not (
-                not line and section_span and not text[section_span[1]:line_offset].strip()
-                and line_index + 1 < len(lines) and re.match(r"\s*(?:[-–—•]|\d+[.)])", lines[line_index + 1])
+        return "informant"
+    if doc_type == "interview_transcript":
+        return "patient"
+    return "clinician" if doc_type in CLINICAL_TYPES else "unknown"
+
+
+@dataclass
+class _ListContext:
+    """Раздел документа переживает смену строки, продолжение перечня действует внутри строки."""
+
+    intent: str | None = None
+    span: tuple[int, int] | None = None
+
+    def heading(self, text: str, start: int) -> bool:
+        heading = _list_heading(text)
+        if heading:
+            self.intent, length = heading
+            self.span = (start, start + length)
+        return bool(heading)
+
+    def attach(self, items: list[dict], start: int):
+        if not self.span or not self.intent or self.span[1] > start:
+            return
+        for item in items:
+            if (
+                item["fact_type"] not in {"medication", "event"} or item.get("intent") != self.intent
+                or item.get("evidence") or item.get("action") in {"change", "stop", "not_taking"}
             ):
-                section = section_span = None
-            header = study = None
-            drug_question = False
-            if not line:
                 continue
+            item["evidence"] = [
+                {"start": self.span[0], "end": self.span[1]},
+                {"start": item["start"], "end": item["end"]},
+            ]
+
+    def advance(self, part: Clause, subject: str, items: list[dict], section: "_ListContext"):
         if (
-            doc_type == "interview_transcript" and line.endswith(",") and line_index + 1 < len(lines)
-            and re.match(r"^\s*[^.:!?\n]{1,36}\?", lines[line_index + 1])
+            part.separator == ";" and subject == "patient"
+            and not any(item.get("review_reason") or item.get("negated") for item in items)
+            and (shared := _list_continuation(part.text))
         ):
-            previous = []
-            prior_person = None
-            continue
+            self.intent, self.span = shared, (part.start, part.start + len(part.text))
+        elif self.span != section.span and (
+            part.separator != ";" or not items
+            or not all(item.get("intent") == self.intent and item.get("action") in {"taking", "prescribed"}
+                       and not item.get("review_reason") for item in items)
+        ):
+            self.intent, self.span = section.intent, section.span
+
+
+class _DocumentReader:
+    """Состояние только одного вызова. Переходы между фразами идут в порядке источника."""
+
+    def __init__(self, text: str, doc_date: date | None, doc_type: str):
+        self.text = text
+        self.date = doc_date
+        self.doc_type = doc_type
+        self.default_author = _default_author(doc_type)
+        self.interview = doc_type in _INTERVIEWS
+        self.facts: list[dict] = []
+        self.previous: list[dict] = []
+        self.section = _ListContext()
+        self.drug_question = False
+        self.header = self.study = self.prior_person = None
+        self.kinds = {t.code: t.calculation for t in terms() if t.calculation}
+
+    def _boundary(self, row: DocumentLine) -> bool:
+        """Обработать разрывы раздела, вопрос на следующей строке и новую дату."""
+        line = row.text
+        if not line or row.scope and row.scope.skip:
+            self.prior_person = None
+            self.previous = []
+            if not (
+                not line and self.section.span and not self.text[self.section.span[1]:row.start].strip()
+                and re.match(r"^\s*(?:[-–—•]|\d+[.)])", row.following)
+            ):
+                self.section = _ListContext()
+            self.header = self.study = None
+            self.drug_question = False
+            if not line:
+                return True
+        if self.interview and line.endswith(",") and re.match(
+            r"^\s*[^.:!?\n]{1,36}\?", self.text[row.end:row.end+100]
+        ):
+            self.previous = []
+            self.prior_person = None
+            return True
         if _DATE_HEADING.match(line):
-            prior_person = None
-            doc_date = next(
-                (mention.value for mention in find_time_mentions(line, doc_date) if mention.value), doc_date
+            self.prior_person = None
+            self.date = next((t.value for t in find_time_mentions(line, self.date) if t.value), self.date)
+            self.previous = []
+            self.section = _ListContext()
+            self.header = self.study = None
+            return True
+        return False
+
+    def _table(self, row, line, line_offset, author, context):
+        if table := lab_header(line, line_offset):
+            self.prior_person = None
+            self.header = table
+            self.previous = []
+            return True
+        if self.header and context != "prescription":
+            rows = dated_lab_row(
+                self.header, _matches(line), line, line_offset, row.end, row.next_rows(len(self.header.dates)), author,
             )
-            previous = []
-            section = None
-            section_span = None
-            header = study = None
-            continue
-        role, body = speaker(line)
-        author = role or default_author
-        if role:
-            prior_person = None
-            section = section_span = None
-        line_offset += len(line) - len(body)
-        line = body
-        cursor = 0
-        replying = drug_question and author == "patient"
-        drug_question = (
-            author == "clinician" and line.endswith("?") and bool(_language()["drug_question"].search(line))
+            if rows is not None:
+                if self.study and self.study.specimen and self.study.author == author:
+                    for item in rows:
+                        keep_specimen(item, self.study)
+                if row.scope and row.scope.review:
+                    _mark_subject(rows, row.scope.review)
+                self.facts.extend(rows)
+                self.previous = []
+                return True
+            if not re.fullmatch(r"[<>≤≥]?\s*\d+(?:[.,]\d+)?", line):
+                self.header = None
+        return False
+
+    def _attribute(self, row, line, part, role, author, subject):
+        clause, cursor, start = part.text, part.cursor, part.start
+        scope = row.scope
+        # Реплики без подписей не доказывают, что говорит сам пациент.
+        if (
+            self.interview
+            and not role and not language()["first_person"].search(clause)
+            and (re.search(r"\b(?:вы|вас|вам|ваш\w*)\b", clause) or (
+                re.match(r"\s*нет\b", row.following)
+            ) or _dialogue_address(clause, self.previous))
+        ):
+            for item in self.previous:
+                item.update(review_reason="meaning", quality_issue="author", author="unknown")
+                if item["fact_type"] == "event" and item.get("intent") in {None, "actual"}:
+                    item["intent"] = "mention"
+        if (
+            self.prior_person and self.doc_type in CLINICAL_TYPES and not scope and (
+                (not cursor and separate_study(_fold(self.text[slice(*self.prior_person)]), clause))
+                or (
+                    (not cursor or line[:cursor].rstrip().endswith("."))
+                    and self.previous and all(item["fact_type"] == "measurement" for item in self.previous)
+                    and independent_reading(_fold(self.text[slice(*self.prior_person)]), clause)
+                )
+            )
+        ):
+            self.prior_person = None
+        if (
+            self.previous and not self.prior_person and not role and not cursor and not has_predicate(clause)
+            and self.interview
+        ):
+            self.prior_person = _previous_question(self.text, start)
+        if needs_antecedent(clause, author, self.prior_person is not None):
+            _mark_subject(self.previous, self.prior_person)
+        elif scope and scope.review:
+            _mark_subject(self.previous, scope.review)
+        elif subject == "unclear":
+            isolated_code = None
+            if self.doc_type == "administrative_record" and not role and not scope:
+                # Отдельный код в конце многопольной формы не наследует оговорку
+                # из названия услуги. Сохранить только явную рубрику для сверки.
+                for item in self.previous:
+                    if span := administrative_code(self.text, item):
+                        isolated_code = item
+                        item.update(start=span[0], end=span[1], uncertain=False, review_reason="meaning")
+                        item.update(subject="patient", quality_issue="meaning")
+                        if item.get("date_origin") == "text":
+                            item.update(date=None, precision="unknown", date_origin="unknown")
+                        self.previous = [
+                            row for row in self.previous
+                            if not (
+                                row["fact_type"] == "event" and row.get("quality_issue") == "action"
+                                and (anchor := term_anchor(self.text, row))
+                                and self.text[anchor[1]:span[0]].lstrip().startswith(":")
+                                and not has_predicate(_fold(self.text[row["start"]:anchor[0]].rsplit(":", 1)[-1]))
+                            )
+                        ]
+                        break
+            # Один участник пояснения не меняет владельца всех пунктов списка.
+            for item in self.previous:
+                if item is isolated_code:
+                    continue
+                if complaint_subject(self.text, self.doc_type, item) != "patient":
+                    _mark_subject([item], None)
+
+    def _consume(self, row, line, part, role, author, subject, active, isolated):
+        clause, start = part.text, part.start
+        if part.cursor:
+            active.heading(clause, start)
+        if active.span and active.span[1] <= start and has_predicate(clause):
+            active.intent = active.span = None
+            self.section = _ListContext()
+        self.previous = read_clause(
+            clause, start, start + len(clause), self.date, author, active.intent, self.previous, doc_type=self.doc_type,
         )
-        if heading := _list_heading(line):
-            section, length = heading
-            section_span = (line_offset, line_offset + length)
-        elif re.match(r"^\s*[а-я][а-я\s-]{1,34}:\s*", line):
-            section = section_span = None
-        context = "reply" if replying else section
-        list_span = section_span
+        if isolated:
+            self.previous = [
+                item for item in self.previous if complaint_subject(self.text, self.doc_type, item) == "patient"
+            ]
+            self.study = None
+        active.attach(self.previous, start)
+        self.study = study_context(self.study, clause, start, author, self.previous, self.kinds)
+        self._attribute(row, line, part, role, author, subject)
+        if self.doc_type in CLINICAL_TYPES:
+            for item in self.previous:
+                # Сначала проверяем смысл и владельца, затем источник самого сообщения.
+                if origin := asserted_author(self.text, self.doc_type, item):
+                    item["author"] = origin
+                if unresolved_report_subject(self.text, self.doc_type, item):
+                    _mark_subject([item], None)
+        if self.facts and self.previous and _adjacent_code_title(self.text, self.facts[-1], self.previous[0]):
+            # Оставляем точный код и обе части цитаты для проверки врачом.
+            self.facts[-1].update(end=self.previous.pop(0)["end"], review_reason="meaning", quality_issue="meaning")
+        self.facts.extend(self.previous)
+
+    def read(self, row: DocumentLine):
+        if self._boundary(row):
+            return
+        role, line = speaker(row.text)
+        author = role or self.default_author
+        if role:
+            self.prior_person = None
+            self.section = _ListContext()
+        line_offset = row.start + len(row.text) - len(line)
+        replying = self.drug_question and author == "patient"
+        self.drug_question = (
+            author == "clinician" and line.endswith("?") and bool(language()["drug_question"].search(line))
+        )
+        if not self.section.heading(line, line_offset) and (
+            result_section(line) or re.match(r"^\s*[а-я][а-я\s-]{1,34}:\s*", line)
+        ):
+            self.section = _ListContext()
+        active = _ListContext("reply" if replying else self.section.intent, self.section.span)
         # Разделитель табличных ячеек заменяем без изменения позиций цитат.
         if re.match(r"^[^;]{1,60};\s*[<>≤≥]?\d+(?:[.,]\d+)?\s*;[^;]+;\s*[\d<>≤≥]", line):
             line = line.replace(";", "|")
-        if table := lab_header(line, line_offset):
-            prior_person = None
-            header = table
-            previous = []
-            continue
-        if header and context != "prescription":
-            rows = dated_lab_row(
-                header,
-                _matches(line),
-                line,
-                line_offset,
-                offset,
-                lines[line_index + 1 : line_index + 1 + len(header.dates)],
-                author,
-            )
-            if rows is not None:
-                if scope and scope.review:
-                    _mark_subject(rows, scope.review)
-                facts.extend(rows)
-                previous = []
-                continue
-            if not re.fullmatch(r"[<>≤≥]?\s*\d+(?:[.,]\d+)?", line):
-                header = None
+        if self._table(row, line, line_offset, author, active.intent):
+            return
         subject = "patient"
-        for delimiter in [*boundaries(line), None]:
-            if (
-                delimiter
-                and delimiter[0].startswith(",")
-                and re.match(r"(?:через|спустя|затем|потом)\b", line[delimiter.end() :])
-                and _language()["uncertainty"].search(line[cursor : delimiter.start()])
-            ):
-                continue
-            limit = (
-                delimiter.end()
-                if delimiter
-                and (delimiter[0] in {"?", "!"} or line.endswith(("рт. ст.", "рт.ст."), 0, delimiter.end()))
-                else delimiter.start()
-                if delimiter
-                else len(line)
-            )
-            raw_clause = line[cursor:limit]
-            clause = raw_clause.strip()
-            start = line_offset + cursor + len(raw_clause) - len(raw_clause.lstrip())
-            if (
-                delimiter is None and line_index + 1 < len(lines)
-                and source_line.endswith(("\r", "\n"))
-                and line_index + 1 not in scopes
-                and (extra := _continued_denial(clause, lines[line_index + 1])
-                     or _continued_unit(clause, lines[line_index + 1]))
-            ):
-                clause = _fold(text[start : offset + extra])
-                # Сохраняем исходные координаты остатка строки после переноса.
-                following = lines[line_index + 1]
-                if following[extra:].startswith(","):
-                    extra += 1
-                lines[line_index + 1] = " " * extra + following[extra:]
-            if subject == "patient" or _language()["new_subject"].match(clause):
-                subject = subject_of(clause, _author(clause, author))
-            if subject == "other":
-                previous = []
-                study = None
-            elif clause:
-                if cursor and (heading := _list_heading(clause)):
-                    context, length = heading
-                    list_span = (start, start + length)
-                # Новое самостоятельное сказуемое завершает предыдущий перечень.
-                # Своё действие у текущей позиции извлекается из её же текста.
-                if list_span and list_span[1] <= start and has_predicate(clause):
-                    context = list_span = section = section_span = None
-                previous = _read_clause(
-                    clause, start, start + len(clause), doc_date, author, context, previous
+        for part in row.clauses(self.text, line, line_offset):
+            if subject == "patient" or language()["new_subject"].match(part.text):
+                subject = subject_of(part.text, reported_author(part.text, author))
+            isolated = subject == "other" and not self.prior_person and not row.scope and self.doc_type in CLINICAL_TYPES
+            if subject == "other" and not isolated:
+                self.previous = []
+                self.study = None
+            elif part.text:
+                self._consume(row, line, part, role, author, subject, active, isolated)
+            active.advance(part, subject, self.previous, self.section)
+            if part.text:
+                self.prior_person = (
+                    (part.start, part.start + len(part.text)) if third_party_reference(part.text) else None
                 )
-                if list_span and context and list_span[1] <= start:
-                    for item in previous:
-                        if (
-                            item["fact_type"] not in {"medication", "event"} or item.get("intent") != context
-                            or item.get("evidence") or item.get("action") in {"change", "stop", "not_taking"}
-                        ):
-                            continue
-                        item["evidence"] = [
-                            {"start": list_span[0], "end": list_span[1]},
-                            {"start": item["start"], "end": item["end"]},
-                        ]
-                study = study_context(study, clause, start, author, previous, kinds)
-                # Реплики без подписей не доказывают, что говорит сам пациент.
-                if (
-                    doc_type in {"interview_transcript", "informant_interview"}
-                    and not role and not _language()["first_person"].search(clause)
-                    and (re.search(r"\b(?:вы|вас|вам|ваш\w*)\b", clause) or (
-                        line_index + 1 < len(lines) and re.match(r"\s*нет\b", lines[line_index + 1])
-                    ) or _dialogue_address(clause, previous))
-                ):
-                    for item in previous:
-                        item.update(review_reason="meaning", quality_issue="author", author="unknown")
-                        if item["fact_type"] == "event" and not item.get("intent"):
-                            item["intent"] = "mention"
-                if (
-                    prior_person and doc_type in _CLINICAL_TYPES and not scope and not cursor
-                    and separate_study(_fold(text[slice(*prior_person)]), clause)
-                ):
-                    prior_person = None
-                if (
-                    previous and not prior_person and not role and not cursor and not has_predicate(clause)
-                    and doc_type in {"interview_transcript", "informant_interview"}
-                ):
-                    prior_person = _previous_question(text, start)
-                if needs_antecedent(clause, author, prior_person is not None):
-                    _mark_subject(previous, prior_person)
-                elif subject == "unclear" or (scope and scope.review):
-                    _mark_subject(previous, scope.review if scope else None)
-                if facts and previous and _adjacent_code_title(text, facts[-1], previous[0]):
-                    # Оставляем точный код и обе части цитаты для проверки врачом.
-                    facts[-1].update(end=previous.pop(0)["end"], review_reason="meaning", quality_issue="meaning")
-                facts.extend(previous)
-            if (
-                delimiter and delimiter[0] == ";" and subject == "patient"
-                and not any(item.get("review_reason") or item.get("negated") for item in previous)
-                and (shared := _list_continuation(clause))
-            ):
-                context, list_span = shared, (start, start + len(clause))
-            elif list_span != section_span and (
-                not delimiter or delimiter[0] != ";" or not previous
-                or not all(item.get("intent") == context and item.get("action") in {"taking", "prescribed"}
-                           and not item.get("review_reason") for item in previous)
-            ):
-                context, list_span = section, section_span
-            if clause:
-                prior_person = (start, start + len(clause)) if third_party_reference(clause) else None
-            # В «у отца диабет, принимает ...» после запятой субъект не меняется.
-            if delimiter and not delimiter[0].startswith(","):
+            if part.separator and not part.separator.startswith(","):
                 subject = "patient"
-            cursor = delimiter.end() if delimiter else len(line)
+
+
+def extract(text: str, doc_date: date | None, doc_type: str) -> list[dict]:
+    """Найти кандидатов с точными позициями цитат внутри переданного фрагмента."""
+    reader = _DocumentReader(text, doc_date, doc_type)
+    for row in document_lines(text, doc_type):
+        reader.read(row)
+    facts = reader.facts
+    link_prescriptions(text, doc_type, facts)
     return sorted(
         facts + derive_bmi(facts) + derive_qtc(facts), key=lambda fact: (fact["start"], fact["end"])
     )

@@ -1,17 +1,36 @@
 """Идентичность утверждения при повторной обработке его источников."""
 
+import json
 from collections import defaultdict
 
 from ..facts.evidence import evidence, fact_key, nested_quotes, source_key
 from .catalog import term_key
+from .intake_period import distinct_periods
 from .measurement_values import observation_codes
 from .proposals import add_span
+from .subject_context import patient_subject_supported
 from .term_matching import normalize_candidate
+
+
+def review_identity(value):
+    """Рекомендация и предлагаемые поля относятся только к поддерживающим их цитатам."""
+    changes = {k: v for k, v in (value.get("model_suggestion") or {}).items() if v != value.get(k)}
+    return (
+        value.get("subject", "patient"), value.get("author"), bool(value.get("negated")),
+        value.get("review_advice"), json.dumps(changes, sort_keys=True),
+    )
+
+
+def citation_identity(src):
+    """Конечная точка может остаться вне локальной цитаты. Вопросительный знак значим."""
+    return src.fragment_id, src.quote_start, src.quote.rstrip(" .!;\t")
 
 
 def _same_assertion(doc, old, new):
     """Допустимы уточнение дозы и привязка ко дню документа, но не два разных события."""
     if old["fact_type"] != new["fact_type"] or old.get("subject", "patient") != new.get("subject", "patient"):
+        return False
+    if distinct_periods(old, new):
         return False
     for field in ("term_position", "dose", "date"):
         if old.get(field) is not None and new.get(field) is not None and old[field] != new[field]:
@@ -25,7 +44,7 @@ def _same_assertion(doc, old, new):
 
     def comparable(item):
         value = {"negated": False, "uncertain": False, **item}
-        for field in ("date", "precision", "dose", "term_position"):
+        for field in ("date", "precision", "dose", "term_position", "intake_period"):
             value.pop(field, None)
         if not value.get("code"):
             value["label"] = term_key(value["label"])
@@ -38,6 +57,7 @@ def _same_assertion(doc, old, new):
 def bind_repeats(doc, candidates, previous):
     """Переиспользуем цепочку версий только при однозначном совпадении в обе стороны."""
     _separate_events(doc, candidates, previous)
+    _bind_reviewed_sources(doc, candidates, previous)
     keys = [_subject_key(doc, item, previous) for item in candidates]
     reserved = set(keys)
     by_fragment = defaultdict(list)
@@ -72,11 +92,51 @@ def bind_repeats(doc, candidates, previous):
                 item["evidence"] = [{"start": src.quote_start, "end": src.quote_end}]
 
 
+def _bind_reviewed_sources(doc, candidates, previous):
+    """Восстановить решение по точной цитате до выделения неоднозначного субъекта."""
+    fragments = {part.id for part in doc.fragments}
+    by_source = defaultdict(list)
+    for prior in previous.values():
+        if not prior.is_current:
+            continue
+        if "subject_position" not in prior.value and prior.value.get("model_subject") != "patient":
+            continue
+        for src in prior.sources:
+            if src.fragment_id in fragments:
+                by_source[citation_identity(src)].append(prior)
+    if not by_source:
+        return
+    for item in candidates:
+        sources = {citation_identity(src) for src in evidence(doc, item)}
+        matches = {}
+        for anchor in sources:
+            for prior in by_source.get(anchor, ()):
+                position = prior.value.get("subject_position")
+                bound = item if position is None else {**item, "subject_position": position}
+                if fact_key(bound, doc.logical_key) == prior.logical_key:
+                    matches[prior.logical_key] = prior
+        if len(matches) != 1:
+            continue
+        prior = next(iter(matches.values()))
+        if not sources.issubset({citation_identity(s) for s in prior.sources}):
+            continue
+        if (
+            item.get("review_reason") == "subject" and not item.get("model_subject")
+            and prior.value.get("subject") == prior.value.get("model_subject") == "patient"
+            and prior.value.get("review_reason") == "meaning" and patient_subject_supported(doc, item)
+        ):
+            item.update(subject="patient", model_subject="patient", review_reason="meaning")
+        # Несколько равнозначных цитат могут иметь общий позиционный ключ.
+        if "subject_position" in prior.value:
+            item["subject_position"] = prior.value["subject_position"]
+
+
 def _separate_events(doc, candidates, previous):
-    """Разные реплики об одном виде события не доказывают, что оно одно."""
+    """Разные реплики об одном виде события или признаке требуют отдельных оснований."""
     groups = defaultdict(list)
     for item in candidates:
-        if item["fact_type"] == "event" and item.get("code") and "term_position" not in item:
+        dialogue = item["fact_type"] == "symptom" and doc.doc_type in {"interview_transcript", "informant_interview"}
+        if (item["fact_type"] == "event" or dialogue) and item.get("code") and "term_position" not in item:
             groups[fact_key(item, doc.logical_key)].append(item)
     for key, group in groups.items():
         prior = previous.get(key)
@@ -85,6 +145,17 @@ def _separate_events(doc, candidates, previous):
         last_position = None
         for item in sorted(group, key=lambda it: it["start"]):
             phrase = term_key(doc.text[item["start"]:item["end"]]).rstrip(" .!?")
+            if item["fact_type"] == "symptom":
+                # Сохраняем ключ первой реплики и ранее принятые совместные решения.
+                # Повторы одинаковой формулировки остаются основаниями одной записи.
+                position = by_phrase.setdefault(phrase, item["start"])
+                if len(by_phrase) > 1 and (not prior or prior.confirmation_status == "unconfirmed"):
+                    if position != next(iter(by_phrase.values())):
+                        item["subject_position"] = position
+                    for candidate in (group[0], item):
+                        candidate.setdefault("review_reason", "meaning")
+                        candidate.setdefault("quality_issue", "incomplete")
+                continue
             # В соседних полях формы результат и исход дополняют тот же эпизод.
             adjoining = (
                 previous_end is not None and item["start"] >= previous_end
@@ -102,7 +173,6 @@ def _separate_events(doc, candidates, previous):
             ):
                 item["event_position"] = position
                 item.setdefault("review_reason", "meaning")
-                item.setdefault("quality_issue", "action")
 
 
 def bind_occurrences(doc, candidates, previous):
@@ -157,6 +227,7 @@ def _subject_key(doc, candidate, previous):
         "term_position" in candidate
         or "event_position" in candidate
         or "measurement_position" in candidate
+        or "subject_position" in candidate
         or (not previous and candidate.get("review_reason") != "subject")
     ):
         return key

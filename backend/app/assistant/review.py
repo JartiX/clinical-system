@@ -190,6 +190,16 @@ def _questions(task: Task, records: dict[str, dict]):
         dated = "day" in a and "day" in b and a["day"] != b["day"]
         if task == "changes" and not dated:
             continue
+        if a["type"] == b["type"] == "medication" and (
+            a.get("intake_period") == "past" or b.get("intake_period") == "past"
+        ):
+            # Разделённые во времени сообщения можно сравнить как динамику, без ложного расхождения.
+            if "day" not in a or "day" not in b:
+                continue
+            if task != "changes" and max(a["day"], b["day"]) > min(
+                a.get("end_day", a["day"]), b.get("end_day", b["day"])
+            ):
+                continue
         ids = [second, first] if dated and a["day"] > b["day"] else [first, second]
         for kind in _differences(a, b):
             yield kind, ids

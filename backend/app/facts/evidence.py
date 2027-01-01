@@ -66,6 +66,11 @@ def fact_key(value: dict, document_key: str) -> str:
             "literal": term_key(value.get("term_candidate") or value["term_literal"]),
             "fact_type": value["fact_type"],
         }
+    # Если срок уже учтён в днях, сохраняем прежний ключ явной длительности.
+    if value.get("duration_text") and not value.get("duration_days"):
+        parts["duration_text"] = value["duration_text"]
+    if value.get("intake_period") is not None:
+        parts["intake_period"] = value["intake_period"]
     body = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()
     return "extracted:" + hashlib.sha256(body).hexdigest()
 

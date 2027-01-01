@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from ..config import settings
 from ..facts.reconciliation import reconcile
 from ..facts.repository import text_documents
 from ..facts.versions import latest_facts, lock_patient, restored_facts
@@ -20,6 +21,7 @@ from .occurrences import bind_occurrences, bind_repeats
 from .proposals import merge_checked
 from .retention import bind_rule_revisions, keep_reviewed_proposals, preserve_context
 from .rules import extract
+from .term_discovery import TermDiscovery
 
 
 def _completed_revision(doc, previous):
@@ -100,22 +102,25 @@ def _extract_patient(
         retry = doc.extraction_status == "model_failed"
         # У запроса есть фиксированный состав. Новые и изменённые документы в него не входят.
         requested = gateway and (model_documents is None or str(doc.id) in model_documents)
+        complete = False
         if not retry or requested:
             doc.extraction_status = "done"
         if requested and (not retry_only or retry):
+            discovery = TermDiscovery(doc)
             if not retry_only:
                 doc.model_cursor = 0
                 doc.model_catalog = None
             elif doc.model_cursor:
                 # Предыдущие части уже сохранены и не участвуют в повторном вызове.
                 keep_model.update(fr.id for fr in doc.fragments)
+            call_start = len(gateway.calls)
             try:
                 if not sources_match(session, patient, [doc.id]):
                     raise GatewayError("blocked")
                 if doc.model_cursor and doc.model_catalog not in (revision, _completed_revision(doc, previous)):
                     # Не тратим бюджет на повтор с начала без явного выбора врача.
                     raise GatewayError("catalog_changed")
-                from_model, rejected = model_candidates(doc, gateway, candidates)
+                from_model, rejected = model_candidates(doc, gateway, candidates, discovery=discovery)
             except GatewayError as exc:
                 if isinstance(exc, InterruptedExtraction):
                     doc.model_cursor = exc.cursor
@@ -123,7 +128,7 @@ def _extract_patient(
                     if exc.cursor:
                         paused.append(doc)
                     report["rejected"] += exc.discarded
-                    merge_checked(session, doc, previous, candidates, exc.items, report)
+                    merge_checked(session, doc, previous, candidates, exc.items, report, discovery)
                 doc.extraction_status = "model_failed"
                 report["model_failed"] += 1
                 report["failed_documents"].append(
@@ -135,10 +140,23 @@ def _extract_patient(
                     }
                 )
             else:
+                # Для решения об отсутствии прежнего предложения нужен весь
+                # документ, включая все запрошенные проверки смысла.
+                calls = [
+                    call for call in gateway.calls[call_start:]
+                    if not call.get("subdivided") and not call.get("review_retry")
+                ]
+                complete = (
+                    not doc.model_cursor
+                    and not any(call.get("review_incomplete") or call.get("masked") for call in calls)
+                    and (not settings.model_review or sum(bool(c.get("meaning_review")) for c in calls) * 2 == len(calls))
+                )
+                if not complete:
+                    keep_model.update(fr.id for fr in doc.fragments)
                 doc.model_cursor = 0
                 doc.model_catalog = None
                 report["rejected"] += rejected
-                merge_checked(session, doc, previous, candidates, from_model, report)
+                merge_checked(session, doc, previous, candidates, from_model, report, discovery, complete=complete)
             report["model_parts"] = len(gateway.calls)
         else:
             keep_model.update(fr.id for fr in doc.fragments)
@@ -151,14 +169,15 @@ def _extract_patient(
                 for item in candidates[:local_count]
             )
         bind_repeats(doc, candidates, previous)
-        preserve_context(doc, candidates, previous, reviewed)
+        preserve_context(doc, candidates, previous, reviewed, complete=complete)
         add_calculations(doc, candidates, previous, restored, restored_sources)
         collect(doc, candidates, values, evidence_map, report)
     if gateway:
         report["model_calls"] = gateway.calls
         report["review_incomplete"] = sum(bool(call.get("review_incomplete")) for call in gateway.calls)
         report["masked_parts"] = sum(bool(call.get("masked")) for call in gateway.calls)
-    keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed)
+    refreshed = {fr.id for doc in docs for fr in doc.fragments} - keep_failed - keep_model
+    keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed, refreshed=refreshed)
     bind_rule_revisions(values, evidence_map, previous)
     reconcile(
         session,

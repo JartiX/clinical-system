@@ -127,7 +127,12 @@ def _decision(proposal: Proposal, records, facts, items) -> dict:
             r["type"] == "medication"
             and r.get("intent") == "actual"
             and r.get("action") in ("start", "taking", "change")
-            and any("day" not in r or "day" not in s or r["day"] <= s["day"] for s in symptoms)
+            and any(
+                ("day" in r and "day" in s and r["day"] <= s["day"] <= r.get("end_day", r["day"]))
+                if r.get("intake_period") == "past"
+                else ("day" not in r or "day" not in s or r["day"] <= s["day"])
+                for s in symptoms
+            )
             for r in support
         ):
             raise ValueError()

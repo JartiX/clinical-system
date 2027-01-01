@@ -13,6 +13,7 @@ from ..assistant.plans import Changed, consume, issue, signature
 from ..auth.access import Database, clinical_session_active
 from ..extraction.catalog import active_catalog, relevant_revision
 from ..extraction.model import model_candidates
+from ..extraction.term_discovery import TermDiscovery
 from ..extraction.windows import SIZE
 from ..facts.repository import latest_facts, lock_patient
 from ..model_gateway import Gateway, GatewayError, route_for
@@ -64,6 +65,7 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["dismiss", "add", "patient", "other", "manual", "restore"]
     revision: str | None = Field(default=None, min_length=64, max_length=64)
+    confirmed_advice: StrictBool = False
 
 
 def _process(db, patient, body, prepare, kind):
@@ -110,7 +112,9 @@ def _process(db, patient, body, prepare, kind):
             with active_catalog(db):
                 if plan.catalog != relevant_revision(plan.preview()["context"]):
                     raise Changed()
-                items, rejected = model_candidates(plan.document, gateway, focus=plan.window)
+                discovery = TermDiscovery(plan.document)
+                items, rejected = model_candidates(plan.document, gateway, focus=plan.window, discovery=discovery)
+                items = [*items, *discovery.remaining(items)]
         else:
             response = gateway.complete(plan.prompt(), review=True)
         # Не держим блокировку карты во время сетевого вызова. Любое изменение оснований
@@ -133,13 +137,14 @@ def _process(db, patient, body, prepare, kind):
             with active_catalog(db):
                 if current_plan.catalog != relevant_revision(current_plan.preview()["context"]):
                     raise Changed()
-                result["ids"] = hints.collect(
+                collected = hints.collect(
                     db,
                     current_plan.document,
                     [item for item in items if plan.includes(item)],
                     latest_facts(db, current),
                     focused=True,
                 )
+            result["ids"] = hints.visible_ids(db, current, collected)
             result["count"] = len(result["ids"])
             result["discarded"] = rejected
         else:
@@ -191,6 +196,9 @@ def pending(code: str, db: Database):
 @router.post("/assistant/hints/{hint_id}")
 def decide(code: str, hint_id: UUID, body: Decision, db: Database):
     try:
-        return hints.decide(db, require_patient(db, code), hint_id, body.decision, body.revision)
+        return hints.decide(
+            db, require_patient(db, code), hint_id, body.decision, body.revision,
+            confirmed_advice=body.confirmed_advice,
+        )
     except Changed as exc:
         raise HTTPException(409, "Подсказка устарела или уже разобрана. Обновите список.") from exc

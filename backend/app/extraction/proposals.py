@@ -2,6 +2,8 @@
 
 from ..assistant.hints import collect as collect_hints
 from ..assistant.hints import related
+from .review_changes import propose_changes
+from .review_support import author_supported, prevent_duplicate_edits
 
 
 def _same_mention(item, candidate):
@@ -14,7 +16,7 @@ def _same_mention(item, candidate):
         return False
     return all(
         item.get(field) is None or candidate.get(field) is None or item[field] == candidate[field]
-        for field in ("dose", "date", "amount", "negated", "action", "intent")
+        for field in ("dose", "date", "amount", "negated", "action", "intent", "intake_period")
     )
 
 
@@ -27,7 +29,120 @@ def add_span(item: dict, span: dict):
     quotes.append(span)
 
 
-def merge_proposals(candidates, proposals):
+def _suggest_solution(target, proposal):
+    """У подтверждаемой правки и рекомендации об отклонении разные действия врача."""
+    if advice := proposal.get("review_advice"):
+        target.update(review_advice=advice)
+        target.pop("model_suggestion", None)
+        target.setdefault("review_reason", "meaning")
+    elif changes := proposal.get("model_suggestion"):
+        propose_changes(target, changes)
+    if issue := proposal.get("quality_issue"):
+        target.setdefault("quality_issue", issue)
+        target.setdefault("review_reason", "meaning")
+
+
+def _alternative(candidates, proposal, position, interpretation):
+    targets = [
+        item for item in candidates
+        if item["start"] == position and item.get("code") == proposal.get("code")
+        and item["fact_type"] == proposal["fact_type"] and item["author"] == proposal["author"]
+    ]
+    if len(targets) != 1 or proposal.get("subject", "patient") != "patient":
+        return
+    target = targets[0]
+    target.setdefault("review_reason", "meaning")
+    _suggest_solution(target, proposal)
+    change = {"negated": proposal["negated"]}
+    if proposal["fact_type"] == "medication":
+        change["action"] = proposal["action"]
+    if interpretation is not None:
+        change.update(intent=proposal["intent"])
+        for name in ("frequency", "dose", "reason"):
+            if proposal.get(name) and not target.get(name):
+                change[name] = proposal[name]
+    propose_changes(target, change)
+    target["negation_scope"] = proposal.get("negation_scope")
+    add_span(target, {"start": proposal["start"], "end": proposal["end"]})
+
+
+def _merge_origin(matches, proposal, context):
+    """Уточнение субъекта не переносится на другие основания с тем же термином."""
+    if context:
+        if len(matches) != 1:
+            return False
+        add_span(matches[0], context)
+    if proposal.get("review_reason") == "subject" or proposal.get("subject") in {"other", "unclear"}:
+        for item in matches:
+            item.update(
+                review_reason="subject",
+                subject="other" if proposal.get("subject") == "other" else "unclear",
+                model_subject=proposal.get("model_subject") or proposal.get("subject", "unclear"),
+            )
+            item.pop("alias_candidate", None)
+            _suggest_solution(item, proposal)
+        return False
+    if len(matches) == 1 and proposal.get("model_subject") == "patient" and not context:
+        item = matches[0]
+        if (
+            item.get("subject") != "other" and item.get("model_subject") != "other"
+            and not item.get("evidence") and item.get("subject_position") is None
+            and item.get("quality_issue") != "author"
+        ):
+            item.update(subject="patient", model_subject="patient", review_reason="meaning")
+            if item.get("quality_issue") == "subject":
+                item.pop("quality_issue")
+    return True
+
+
+def _author_conflict(matches, proposal, context, doc):
+    if len(matches) != 1:
+        for item in matches:
+            item.setdefault("review_reason", "meaning")
+            item.setdefault("quality_issue", "author")
+        return
+    item = matches[0]
+    item.setdefault("review_reason", "meaning")
+    item.setdefault("quality_issue", "author")
+    if _merge_origin(matches, proposal, context):
+        _suggest_solution(item, proposal)
+        author = proposal.get("model_suggestion", {}).get("author") or proposal.get("author")
+        quote = doc.text[proposal["start"]:proposal["end"]] if doc is not None else ""
+        if (
+            author and author != "unknown" and item.get("subject", "patient") == "patient"
+            and author_supported(doc, item, quote, author)
+        ):
+            propose_changes(item, {"author": author})
+
+
+def _refine(item, proposal, enrich, *, unique):
+    if unique and item["start"] == enrich:
+        addition = {
+            key: proposal[key] for key in ("frequency", "dose", "date", "reason")
+            if proposal.get(key) and not item.get(key)
+        }
+        if addition:
+            if "date" in addition:
+                addition["precision"] = proposal["precision"]
+            propose_changes(item, addition)
+            add_span(item, {"start": proposal["start"], "end": proposal["end"]})
+    if unique:
+        _suggest_solution(item, proposal)
+    if (
+        item["fact_type"] == "event" and proposal.get("intent") in {"prescription", "mention"}
+        and proposal["intent"] != item.get("intent")
+    ):
+        item.setdefault("review_reason", "meaning")
+        item.setdefault("quality_issue", "action")
+        if unique:
+            propose_changes(item, {"intent": proposal["intent"]})
+    if proposal.get("negation_scope") == "frequency" and item.get("model_suggestion"):
+        item["negation_scope"] = "frequency"
+    if proposal.get("uncertain") and not item.get("uncertain"):
+        item.setdefault("review_reason", "meaning")
+
+
+def merge_proposals(candidates, proposals, *, doc=None):
     """Модель уточняет спорное место. Отсутствие ответа не отменяет найденное локально."""
     for raw in proposals:
         proposal = raw.copy()
@@ -37,106 +152,39 @@ def merge_proposals(candidates, proposals):
         polarity = proposal.pop("_polarity_start", None)
         interpretation = proposal.pop("_interpret_start", None)
         if polarity is not None or interpretation is not None:
-            targets = [
-                item
-                for item in candidates
-                if item["start"] == (polarity if polarity is not None else interpretation)
-                and item.get("code") == proposal.get("code")
-                and item["fact_type"] == proposal["fact_type"]
-                and item["author"] == proposal["author"]
-            ]
-            if len(targets) == 1 and not context and proposal.get("subject", "patient") == "patient":
-                target = targets[0]
-                target.setdefault("review_reason", "meaning")
-                change = {"negated": proposal["negated"]}
-                if proposal["fact_type"] == "medication":
-                    change["action"] = proposal["action"]
-                if interpretation is not None:
-                    change.update(intent=proposal["intent"])
-                    for name in ("frequency", "dose", "reason"):
-                        if proposal.get(name) and not target.get(name):
-                            change[name] = proposal[name]
-                target["model_suggestion"] = change
-                target["negation_scope"] = proposal.get("negation_scope")
-                add_span(target, {"start": proposal["start"], "end": proposal["end"]})
+            if not context:
+                position = polarity if polarity is not None else interpretation
+                _alternative(candidates, proposal, position, interpretation)
             continue
-        matches = [
-            item
-            for item in candidates
+        mentions = [
+            item for item in candidates
             if _same_mention(item, proposal) and (assertion is None or item["end"] > assertion)
         ]
-        # Другая роль, предложенная для того же места, не должна создавать второй факт.
-        if matches:
-            matches = [item for item in matches if item.get("author") == proposal.get("author")]
-            if not matches:
-                continue
-        if context:
-            # Соседняя реплика уточняет ровно один существующий факт. Новые факты по ней не создаём.
-            if len(matches) != 1:
-                continue
-            add_span(matches[0], context)
-        if proposal.get("review_reason") == "subject" or proposal.get("subject") in {"other", "unclear"}:
-            for item in matches:
-                item.update(
-                    review_reason="subject",
-                    subject="unclear" if proposal["subject"] == "patient" else proposal["subject"],
-                )
-                item["model_subject"] = proposal["subject"]
-            if not matches and (
-                proposal.get("subject") == "unclear" and proposal.get("author") == "informant"
-                and proposal.get("review_reason") == "subject" and proposal.get("term_candidate")
-                and proposal.get("fact_type") in {"symptom", "event"} and not context
-            ):
-                # Сохраняем рассказ информанта для проверки принадлежности без автоматической привязки к пациенту.
-                candidates.append(proposal)
-            if proposal["subject"] == "other" or not matches:
-                continue
-        if not matches:
-            # Диагноз допускается только как уже найденная запись в источнике.
-            if proposal["fact_type"] == "diagnosis":
-                continue
-            candidates.append(proposal)
-        elif (
-            len(matches) == 1
-            and matches[0]["start"] == enrich
-            and proposal.get("subject") not in {"other", "unclear"}
-        ):
-            # Уточнение не подменяет исходное извлечение и не меняет его логический ключ.
-            item = matches[0]
-            addition = {
-                key: proposal[key]
-                for key in ("frequency", "dose", "date", "reason")
-                if proposal.get(key) and not item.get(key)
-            }
-            if addition:
-                if "date" in addition:
-                    addition["precision"] = proposal["precision"]
-                item["model_suggestion"] = {**item.get("model_suggestion", {}), **addition}
-                item["review_reason"] = item.get("review_reason") or "meaning"
-                item["evidence"] = [
-                    *(item.get("evidence") or [{"start": item["start"], "end": item["end"]}]),
-                    {"start": proposal["start"], "end": proposal["end"]},
-                ]
-        for item in matches:
+        matches = [item for item in mentions if item.get("author") == proposal.get("author")]
+        if mentions and not matches:
+            _author_conflict(mentions, proposal, context, doc)
+            continue
+        if not _merge_origin(matches, proposal, context):
             if (
-                item["fact_type"] == "event" and proposal.get("intent") in {"prescription", "mention"}
-                and proposal["intent"] != item.get("intent")
+                not matches and proposal.get("subject") == "unclear" and proposal.get("author") == "informant"
+                and proposal.get("term_candidate") and proposal["fact_type"] in {"symptom", "event"}
+                and not context
             ):
-                item.setdefault("review_reason", "meaning")
-                item.setdefault("quality_issue", "action")
-                item.setdefault("model_suggestion", {})["intent"] = proposal["intent"]
-            if issue := proposal.get("quality_issue"):
-                item.setdefault("quality_issue", issue)
-                item.setdefault("review_reason", "meaning")
-            if proposal.get("negation_scope") == "frequency" and item.get("model_suggestion"):
-                item["negation_scope"] = "frequency"
-            if proposal.get("uncertain") and not item.get("uncertain"):
-                item.setdefault("review_reason", "meaning")
+                candidates.append(proposal)
+            continue
+        if not matches and proposal["fact_type"] != "diagnosis":
+            candidates.append(proposal)
+        for item in matches:
+            _refine(item, proposal, enrich, unique=len(matches) == 1)
+    prevent_duplicate_edits(candidates)
 
 
-def merge_checked(session, doc, previous, candidates, items, report):
+def merge_checked(session, doc, previous, candidates, items, report, discovery, *, complete=False):
     mergeable = []
-    ids = collect_hints(session, doc, items, previous, focused=False, mergeable=mergeable)
+    suggestions = discovery.remaining([*candidates, *items])
+    ids = collect_hints(
+        session, doc, [*items, *suggestions], previous, focused=False, mergeable=mergeable, complete=complete,
+    )
     if ids:
         report["hints"] = report.get("hints", 0) + len(ids)
     proposals = []
@@ -157,4 +205,4 @@ def merge_checked(session, doc, previous, candidates, items, report):
             if context := item.get("_subject_evidence"):
                 add_span(value, context)
             candidates.append(value)
-    merge_proposals(candidates, proposals)
+    merge_proposals(candidates, proposals, doc=doc)

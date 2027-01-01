@@ -15,19 +15,24 @@ _DOSE_UNITS = {
     "мл": r"мл|ml",
     "МЕ": r"ме",
     "ЕД": r"ед",
-    "таб.": r"таблет\w*|таб\.?",
-    "капс.": r"капсул\w*",
-    "кап.": r"капл\w*",
+    "таб.": r"таблет\w*|табл?\.?",
+    "капс.": r"капсул\w*|капс\.?",
+    "кап.": r"капл\w*|кап\.?",
     "доз": r"доз\w*",
     "инг.": r"ингаляци\w*",
     "вдох.": r"вдох\w*",
 }
 _DOSE_RE = re.compile(
     rf"(?<![\w\d,./■])(?P<value>\d+(?:[.,]\d+)?/\d+(?:[.,]\d+)?|половин[ауеы]|{NUMBER})"
-    rf"(?P<range>\s*[-–—]\s*(?:{NUMBER}))?"
+    rf"(?P<range>(?:\s*[-–—]\s*(?:{NUMBER}))+)?"
     rf"\s*(?P<unit>{'|'.join(_DOSE_UNITS.values())})"
-    r"(?P<daily>\s*/\s*(?:сутки|сут|день|day)|\s+в\s+(?:сутки|день))?(?!\w|\s*/)"
+    r"(?P<daily>\s*/\s*(?:сутки|сут|день|day)|\s+в\s+(?:сутки|день)|\s+сут(?:ки|\.)(?=\s+\d+\s*р))?(?!\w|\s*/)"
 )
+_SEQUENCE = re.compile(r"[-–—].*[-–—]", re.DOTALL)
+_DURATION = re.compile(
+    rf"(?<![\w.,/])(?P<duration>{NUMBER})\s+(?P<unit>день|дн(?:я|ей)|сут(?:ки|ок)|недел(?:ю|и|ь))(?!\w|\s+назад)"
+)
+_INTERVAL = re.compile(rf"\s+в\s+{_DURATION.pattern}")
 _STRENGTH = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:мкг|мг|mg|mcg)\s*/\s*(?:доз\w*|вдох\w*|мл|ml)\b")
 _ORAL_FORM = re.compile("|".join(_DOSE_UNITS[key] for key in ("таб.", "капс.")))
 _MASS_UNIT = re.compile("|".join(_DOSE_UNITS[key] for key in ("мкг", "мг", "г")))
@@ -38,6 +43,11 @@ _ALIAS_END = re.compile(
 _DOSE_LINK = re.compile(
     r"[\s,():—–-]*(?:(?:начать|продолжить)\s+)?(?:(?:прием|принимать)\s+)?(?:по\s+)?"
 )
+_TRANSITION = r"(?:далее|затем|потом)"
+_REGIMEN_STEP = re.compile(rf"{_TRANSITION}\s*[-–—]?\s*(?:по\s+)?")
+_NEXT_STEP = re.compile(
+    r"\b(?:или|либо|затем|далее|потом)\s*[-–—]?\s*(?:по\s+)?(?=\d|утром\b|вечером\b|на ночь\b)"
+)
 _HALF_OF_PRESCRIPTION = re.compile(
     r"\b(?:половин[ауеы]|пол|1/2)\s+(?:от\s+)?(?:назначенн\w*|прописанн\w*|рекомендованн\w*)\s+доз\w*"
 )
@@ -46,6 +56,10 @@ _COMPACT_DOSE = re.compile(r"(?<![\w■,./])(?P<dose>\d+(?:[.,]\d+)?\s*т)\s*/\s
 
 
 def _format_dose(match: re.Match) -> str | None:
+    if _SEQUENCE.search(match["range"] or ""):
+        # У последовательности из трёх и более значений нет единой разовой
+        # дозы. Не выдаём последние два числа за диапазон.
+        return match[0]
     unit = next(name for name, pattern in _DOSE_UNITS.items() if re.fullmatch(pattern, match["unit"]))
     value = match["value"]
     if "/" in value:
@@ -66,11 +80,29 @@ def _format_dose(match: re.Match) -> str | None:
     return f"{amount} {unit}" + ("/сут" if match["daily"] else "")
 
 
+def exclude_dose_schedules(text: str, times: list[TimeMention], *, offset=0) -> list[TimeMention]:
+    """Короткая схема с явной единицей может совпасть с датой вида ДД-ММ-ГГ."""
+    if not times:
+        return times
+    schedules = set()
+    for dose in _DOSE_RE.finditer(text):
+        if not _SEQUENCE.search(dose["range"] or "") or dose["unit"] in {"г", "g"}:
+            continue
+        if re.search(r"(?:\b(?:от|с|по|до|на)\s+|■\s*[-–—]\s*)$", text[:dose.start()]):
+            continue
+        numbers = text[dose.start():dose.end("range")]
+        if re.fullmatch(r"\d{1,2}(?:-\d{1,2}){2}", numbers):
+            schedules.add((offset + dose.start(), offset + dose.end("range")))
+    return [t for t in times if (t.start, t.end) not in schedules]
+
+
 def _dose_options(text: str, start: int, end: int, times: list[TimeMention], *, offset=0) -> list[re.Match]:
     """И локальное правило, и проверка предложения исключают числа из дат."""
+    times = exclude_dose_schedules(text, times, offset=offset)
     return [
         match for match in _DOSE_RE.finditer(text, start, end)
         if not any(match.start() + offset < t.end and t.start < match.end() + offset for t in times)
+        and not re.search(r"■\s*[-–—]\s*$", text[:match.start()])
     ]
 
 
@@ -87,6 +119,11 @@ def _dose(clause: str, start: int, end: int, times: list[TimeMention], *, name_s
     options = _dose_options(clause, start, end, times)
     if not options:
         return {}
+    # У многоступенчатой схемы сохраняем массу одной формы, но не выбираем одну из доз.
+    if len(options) > 2 and _DOSE_LINK.fullmatch(clause, options[0].end(), options[1].start()):
+        form = _form_dose(options[0], options[1])
+        if form:
+            return {"strength": form["strength"], "review_reason": "meaning", "quality_issue": "dose"}
     match = next(
         (item for item in reversed(options) if re.search(r"\bдо\s*$", clause[start : item.start()])),
         options[0],
@@ -125,7 +162,19 @@ def _form_dose(strength: re.Match, count: re.Match) -> dict:
 
 def _schedule(fields: dict, portion: str, times: list[TimeMention], offset: int) -> None:
     """Сохранить заданные в тексте компоненты и этапы без расчёта общей дозы."""
-    if fields.get("strength") or fields.get("prior_dose") or fields.get("dose_fraction"):
+    if (dose := _DOSE_RE.fullmatch(fields.get("dose_text") or "")) and _SEQUENCE.search(dose["range"] or ""):
+        fields.update(review_reason="meaning", quality_issue="dose")
+    if fields.get("strength"):
+        # Концентрация, указанная в скобках, не делает первую ступень общей разовой дозой.
+        next_step = _NEXT_STEP.search(portion)
+        if next_step or fields.get("quality_issue") == "dose" and not fields.get("dose_text"):
+            fields.update(review_reason="meaning", quality_issue="dose")
+            fields.pop("frequency", None)
+            if next_step and portion[next_step.end()].isdigit():
+                fields.pop("dose", None)
+                fields.pop("dose_text", None)
+        return
+    if fields.get("prior_dose") or fields.get("dose_fraction"):
         return
     if compact := _COMPACT_DOSE.match(portion.lstrip()):
         # У одиночной буквы неоднозначная единица. Не подставляем массу и число приёмов.
@@ -147,6 +196,10 @@ def _schedule(fields: dict, portion: str, times: list[TimeMention], offset: int)
         after = portion[end:].lstrip()
         if when := _FREQUENCY.match(after):
             end = len(portion) - len(after) + when.end()
+        elif interval := _INTERVAL.match(portion, end):
+            end = interval.end()
+        if quantity := re.match(r"\s*№\s*\d+(?![\d■])", portion[end:]):
+            end += quantity.end()
         fields.pop("frequency", None)
     text = portion[start:end]
     fields.pop("dose", None)
@@ -160,6 +213,12 @@ def _preceding_dose(clause: str, beginning: int, name: int, *, first: bool) -> i
     for dose in _DOSE_RE.finditer(clause, beginning, name):
         if clause[dose.end():name].strip():
             continue
-        if first or re.search(r"(?:,|\bи)\s*(?:по\s+)?$", clause[beginning:dose.start()]):
+        prefix = clause[beginning:dose.start()]
+        if first or re.search(rf"(?:[,;]|\bи)\s*(?:{_TRANSITION}\s+)?(?:по\s+)?$", prefix):
+            return dose.start()
+        if any(
+            _FREQUENCY.fullmatch(prefix[mark.end():].strip())
+            for mark in re.finditer(r",(?!\d)|\bи\b", prefix)
+        ):
             return dose.start()
     return None

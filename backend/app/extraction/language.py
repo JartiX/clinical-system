@@ -135,6 +135,21 @@ def _patient_actor(text: str) -> bool:
     return False
 
 
+def has_speech_recipient(text: str) -> bool:
+    """Адресат перед глаголом речи не становится автором сообщения или его субъектом."""
+    first = _WORD.match(text)
+    if not first or "datv" not in person_cases(first[0]):
+        return False
+    # У омонимичной формы может быть и именительный множественного числа,
+    # но с глаголом в единственном числе согласовать его нельзя.
+    if any(p.tag.case == "nomn" and p.tag.number == "sing" for p in analyzer().parse(first[0])):
+        return False
+    return bool(
+        re.match(r"\s+[а-я]+\s*,\s*что\s+", text[first.end():])
+        and _dependent_noun(text, first)
+    )
+
+
 def _dependent_noun(text: str, word: re.Match) -> bool:
     """Отличать объект переживаний и зависимое существительное от действующего лица."""
     before = text[: word.start()]
@@ -142,6 +157,24 @@ def _dependent_noun(text: str, word: re.Match) -> bool:
     after = text[word.end():].lstrip()
     if _owner(before) or language()["personal_action"].match(after):
         return False
+    # В «рекомендовано обратиться к врачу» дательный управляется предлогом,
+    # тогда как в «врачу рекомендовано лечение» он обозначает получателя.
+    destination = re.search(r"\bк(?:о)?\s+((?:[а-я]+\s+){0,2})$", before)
+    if (
+        destination and any(p.tag.case == "datv" for p in forms)
+        and (forms[0].normal_form == "специалист" or _staff(word[0]))
+        and all(_main_form(modifier).POS == "ADJF" for modifier in destination[1].split())
+    ):
+        return True
+    # Услуга в перечне может быть названа без специальности врача.
+    # Владелец результата («анализы специалиста») требует отдельной проверки.
+    service = re.search(r"\b(?:консультаци\w*|осмотр\w*|прием\w*)\s+((?:[а-я]+\s+){0,2})$", before)
+    if (
+        service and any(p.tag.case == "gent" for p in forms)
+        and (forms[0].normal_form == "специалист" or _staff(word[0]))
+        and all(_main_form(modifier).POS == "ADJF" for modifier in service[1].split())
+    ):
+        return True
     # В составной должности второе слово уточняет специальность того же врача.
     if (head := re.search(r"\b([а-я]+)-$", before)) and _staff(head[1]):
         base = _main_form(head[1])
@@ -261,7 +294,7 @@ def subject_of(clause: str, author: str, *, study: bool = False) -> str:
 
 
 _STOP = re.compile(r"[!?;]+|\.(?!\d)|,\s*")
-_SHORT = re.compile(r"\b(?:табл?|мл|мм|рт|уд|реф|ч|з|ед|изм|ч\.\s?с|с\.\s?с)$")
+_SHORT = re.compile(r"\b(?:табл?|капс|tabl?|caps?|мл|мм|рт|уд|реф|ч|з|ед|изм|ч\.\s?с|с\.\s?с)$")
 _AFTER_YEAR = re.compile(r"\s+(?:сегодня|вчера|назнач\w*|нача\w*|принима\w*|пациент\w*)\b")
 _NEXT = re.compile(
     r"(?:а|но|зато|однако|затем|потом|через|спустя|(?:на\s+)?(?:повторн\w*\s+)?экг|"
@@ -284,6 +317,8 @@ def boundaries(text: str):
         elif mark[0] == ".":
             prefix = text[max(0, mark.start() - 12) : mark.start()]
             if _SHORT.search(prefix) or re.search(r"\b(?:общ|(?:не)?прям|непр)$", prefix):
+                continue
+            if re.search(r"\d\s*р$", prefix) and not text[mark.end():].strip():
                 continue
             if re.search(r"(?<![а-яa-z])т$", prefix) and re.match(r"\s*[а-яa-z]", text[mark.end():]):
                 continue
@@ -324,6 +359,25 @@ def third_party_reference(text: str) -> bool:
         and not _modifies_noun(word[0], text[word.end() : word.end() + 60].lstrip())
         for word in _WORD.finditer(text)
     )
+
+
+def possible_possessor(text: str) -> bool:
+    """Родительный падеж в пояснении может указывать владельца жалобы."""
+    for word in _WORD.finditer(text):
+        cases = person_cases(word[0])
+        if "gent" not in cases:
+            continue
+        # У «знакомые лица» определение согласуется с именительным множественного,
+        # хотя без контекста у существительного возможен и родительный единственного.
+        modifier = re.search(r"\b([а-я]+)\s+$", text[:word.start()])
+        if "nomn" in cases and modifier:
+            form = _main_form(modifier[1])
+            if form.POS == "ADJF" and form.case == "nomn" and any(
+                p.tag.case == "nomn" and p.tag.number == form.number for p in analyzer().parse(word[0])
+            ):
+                continue
+        return True
+    return False
 
 
 def needs_antecedent(text: str, author: str, previous_person: bool = False) -> bool:

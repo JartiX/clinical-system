@@ -4,12 +4,34 @@ import re
 from datetime import date
 
 from .dates import TimeMention
+from .event_intent import historical_event, masked_event_date
 from .language import has_predicate, temporal_boundary
 from .medication_actions import Action
-from .term_matching import Match, _distance
+from .term_matching import Match, _distance, _matches
 
 _RANGE_START = re.compile(r"\b(?:с|от|начиная\s+с)\s*$")
 _RANGE_END = re.compile(r"\s*(?:по|до|[-–—])\s*")
+
+
+def _event_times(clause: str, hit: Match, times: list[TimeMention]) -> list[TimeMention]:
+    """Не переносить дату другого сказуемого и год документа вместо скрытого года."""
+    result = []
+    for i, t in enumerate(times):
+        boundary = t.end
+        if i + 1 < len(times) and _RANGE_END.fullmatch(clause[t.end:times[i + 1].start]):
+            boundary = times[i + 1].end
+        if t.precision == "month" and re.match(r"\s*■", clause[boundary:]) and not re.search(
+            r"\d{4}", clause[t.start:boundary]
+        ):
+            continue
+        follows = t.start >= hit.end
+        gap = clause[hit.end:t.start] if follows else clause[t.end:hit.start]
+        if "," in gap:
+            adjacent = gap.rsplit(",", 1)[-1] if follows else gap.split(",", 1)[0]
+            if has_predicate(adjacent) or any(other.term.fact_type == "event" for other in _matches(gap)):
+                continue
+        result.append(t)
+    return result
 
 
 def _date_fields(
@@ -23,6 +45,13 @@ def _date_fields(
     if boundary := temporal_boundary(clause, hit.start):
         times = [mention for mention in times if mention.start >= boundary]
         ambiguous_context = True
+    if hit.term.fact_type == "event":
+        local = _event_times(clause, hit, times)
+        ambiguous_context |= (
+            len(local) != len(times) or historical_event(clause[:hit.start])
+            or masked_event_date(clause[:hit.start], clause[hit.end:])
+        )
+        times = local
     if hit.term.fact_type == "diagnosis":
         times = [
             t for t in times if not (t.start >= hit.end and (
@@ -34,7 +63,13 @@ def _date_fields(
     ranges = {
         i: times[i + 1]
         for i, mention in enumerate(times[:-1])
-        if _RANGE_START.search(clause[: mention.start])
+        if (
+            _RANGE_START.search(clause[: mention.start])
+            or hit.term.fact_type == "event"
+            and re.fullmatch(r"\s*[-–—]\s*", clause[mention.end:times[i + 1].start])
+            and not clause[hit.end:mention.start].strip(" :(")
+            and mention.start >= hit.end
+        )
         and _RANGE_END.fullmatch(clause[mention.end : times[i + 1].start])
     }
     range_ends = {end.start for end in ranges.values()}

@@ -25,9 +25,18 @@ class Fields(BaseModel):
     dose: str | None = Field(default=None, max_length=128)
     action: Literal["start", "change", "stop", "taking", "prescribed", "mention", "not_taking"] | None = None
     intent: Literal["prescription", "actual", "mention"] | None = None
+    intake_period: Literal["past", "current"] | None = None
     amount: float | None = None
     unit: str | None = Field(default=None, max_length=64)
     reason: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def check_intake_period(self):
+        if self.intake_period is not None and not (
+            self.fact_type == "medication" and self.intent == "actual" and self.action in {"taking", "not_taking"}
+        ):
+            raise ValueError("Период можно уточнить только для фактического приёма или его отсутствия")
+        return self
 
 
 class Review(BaseModel):
@@ -48,6 +57,8 @@ class Review(BaseModel):
 
 
 class Correction(Fields):
+    strength: str | None = Field(default=None, min_length=1, max_length=128)
+    duration_text: str | None = Field(default=None, min_length=1, max_length=128)
     comparator: Literal["<", ">", "≤", "≥"] | None = None
     frequency: str | None = Field(default=None, max_length=128)
     end_date: Day | None = None
@@ -82,7 +93,15 @@ def _medication_action(fixed: dict, changes: dict) -> None:
 
 def corrected_value(original: dict, changes: dict) -> dict:
     fields = {k: v for k, v in original.items() if k in Correction.model_fields}
-    fixed = Correction.model_validate(fields | changes).model_dump(mode="json")
+    merged = fields | changes
+    # Действие и характер записи могут измениться вместе. Период проверяем после их согласования.
+    period = merged.pop("intake_period", None)
+    if merged.get("fact_type") != "medication":
+        for key in ("strength", "duration_text"):
+            if changes.get(key) is not None:
+                raise ValueError("Дозировка формы и срок применимы только к препарату")
+            merged.pop(key, None)
+    fixed = Correction.model_validate(merged).model_dump(mode="json")
     if any(fixed[key] != original.get(key) for key in ("fact_type", "label", "code")):
         from ..extraction.term_matching import normalize_candidate
 
@@ -101,6 +120,14 @@ def corrected_value(original: dict, changes: dict) -> dict:
             fixed["intent"] = None
     else:
         _medication_action(fixed, changes)
+    if period is not None and ("intake_period" in changes or fixed["action"] in {"taking", "not_taking"}):
+        fixed["intake_period"] = Correction.model_validate({**fixed, "intake_period": period}).intake_period
+    drop_document_date = (
+        fixed["intake_period"] == "past" and original.get("date_origin") == "document"
+        and fixed["date"] == original.get("date")
+    )
+    if drop_document_date:
+        fixed.update(date=None, precision="unknown")
     if fixed["fact_type"] != "measurement":
         fixed.update(amount=None, unit=None, comparator=None)
     elif fixed["amount"] is None and not fixed["negated"] and not original.get("qualitative"):
@@ -117,17 +144,25 @@ def corrected_value(original: dict, changes: dict) -> dict:
     if fixed["end_date"] and fixed["date"] and fixed["date"] > fixed["end_date"]:
         raise ValueError("Дата позже окончания периода")
     changed = {key for key in changes if original.get(key) != fixed.get(key)}
+    if "duration_text" in changes and original.get("duration_days") and not original.get("duration_text"):
+        changed.add("duration_text")
     if not changed:
         raise ValueError("Измените хотя бы одно поле")
     result = original | fixed
-    if changed.intersection({"date", "precision"}):
-        result.update(date_origin="manual")
+    if drop_document_date or changed.intersection({"date", "precision"}):
+        result.update(date_origin="unknown" if drop_document_date else "manual")
         result.pop("date_approximate", None)
     if "end_date" in changed:
         result["end_precision"] = "day" if fixed["end_date"] else "unknown"
         result.pop("duration_days", None)
+    if "duration_text" in changed:
+        from ..extraction.prescription_duration import explicit_days
+
+        result.pop("duration_days", None)
+        if days := explicit_days(fixed["duration_text"]):
+            result["duration_days"] = days
     if "dose" in changed:
-        for name in ("dose_text", "prior_dose", "strength", "dose_fraction"):
+        for name in ("dose_text", "prior_dose", "dose_fraction"):
             result.pop(name, None)
     if fixed["fact_type"] != original["fact_type"]:
         for name in (
@@ -137,7 +172,6 @@ def corrected_value(original: dict, changes: dict) -> dict:
             "missing",
             "since",
             "prior_dose",
-            "strength",
             "dose_fraction",
         ):
             result.pop(name, None)

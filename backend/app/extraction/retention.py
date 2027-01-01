@@ -6,9 +6,11 @@ from sqlalchemy import select
 
 from ..facts.evidence import evidence, fact_key, nested_quotes, source_key
 from ..models import Fact
+from .intake_period import distinct_periods
+from .occurrences import citation_identity, review_identity
 
 
-def keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed):
+def keep_reviewed_proposals(session, patient, values, evidence_map, previous, reviewed, *, refreshed=()):
     """Локальный повтор не отменяет уточнение по исходной цитате.
 
     После уточнения у записи мог измениться код. Для сопоставления берём
@@ -35,10 +37,14 @@ def keep_reviewed_proposals(session, patient, values, evidence_map, previous, re
                 and f.fact_type == value["fact_type"] and f.value["author"] == value["author"]
                 and {source_key(src) for src in f.sources} == evidence_map[key].keys()
                 and f.negated == value.get("negated", False)
+                and not distinct_periods(f.value, value)
                 and (f.value.get("subject") or "patient") == (value.get("subject") or "patient")
                 and all(
                     f.value.get(k) is None or value.get(k) is None or f.value[k] == value[k]
-                    for k in ("date", "dose", "amount", "unit", "measurement_position", "term_position")
+                    for k in (
+                        "date", "dose", "amount", "unit", "measurement_position", "term_position",
+                        "strength", "duration_text", "duration_days",
+                    )
                 )
             )
         ]
@@ -49,7 +55,10 @@ def keep_reviewed_proposals(session, patient, values, evidence_map, previous, re
             key = keys[0]
             value = values.pop(key)
             reviewed = by_key[old].value.copy()
-            for name in ("model_subject", "model_suggestion"):
+            if all(src.fragment_id in refreshed for src in by_key[old].sources):
+                reviewed.pop("review_advice", None)
+                reviewed.pop("model_suggestion", None)
+            for name in ("model_subject", "model_suggestion", "review_advice"):
                 if name in value:
                     reviewed[name] = value[name]
             if value.get("quality_issue") and not reviewed.get("quality_issue"):
@@ -83,7 +92,12 @@ def bind_rule_revisions(values, evidence_map, previous):
         for src in sources:
             for old in index[item["fact_type"], item.get("code"), src.fragment_id]:
                 prior = previous[old]
-                if prior.value.get("author") != item["author"]:
+                if distinct_periods(prior.value, item):
+                    continue
+                if prior.value.get("author") != item["author"] and (
+                    prior.confirmation_status != "unconfirmed"
+                    or {source_key(s) for s in prior.sources} != {source_key(s) for s in sources}
+                ):
                     continue
                 if not any(nested_quotes(src, s) for s in prior.sources):
                     continue
@@ -97,7 +111,12 @@ def bind_rule_revisions(values, evidence_map, previous):
                     continue
                 if not all(any(nested_quotes(s, q) for q in sources) for s in prior.sources):
                     continue
-                if not all(any(nested_quotes(s, q) for q in prior.sources) for s in sources):
+                if not all(any(nested_quotes(s, q) for q in prior.sources) for s in sources) and not (
+                    item["fact_type"] == "medication" and item.get("intent") == "prescription"
+                    and prior.value.get("action") == "mention" and prior.confirmation_status == "unconfirmed"
+                    and len(prior.sources) == 1 and nested_quotes(prior.sources[0], src)
+                    and all(s is src or s.quote_end <= src.quote_start for s in sources)
+                ):
                     continue
                 possible.add(old)
         if len(possible) == 1:
@@ -116,26 +135,61 @@ def bind_rule_revisions(values, evidence_map, previous):
         evidence_map[old] = evidence_map.pop(key)
 
 
-def preserve_context(doc, candidates, previous, reviewed):
+def preserve_context(doc, candidates, previous, reviewed, *, complete=False):
+    # При первом разделении ранее общей записи старая правка могла
+    # относиться лишь к одной из её цитат. Новый ответ уточняет, к какой.
+    scoped = {
+        item.get("_repeat_key") or fact_key(item, doc.logical_key)
+        for item in candidates if item.get("model_suggestion") or item.get("review_advice")
+    }
+    preferred = set()
     for candidate in candidates:
-        prior = previous.get(candidate.get("_repeat_key") or fact_key(candidate, doc.logical_key))
-        if (
-            prior
-            and prior.is_current
-            and prior.value.get("review_reason")
-            and {source_key(s) for s in prior.sources}.intersection(
-                source_key(s) for s in evidence(doc, candidate)
-            )
-        ):
-            if prior.value["review_reason"] == "subject" and not candidate.get("model_subject"):
+        key = candidate.get("_repeat_key") or fact_key(candidate, doc.logical_key)
+        prior = previous.get(key)
+        if not prior or not prior.is_current:
+            continue
+        current_sources = evidence(doc, candidate)
+        prior_sources = {citation_identity(s): s for s in prior.sources}
+        if not any(citation_identity(s) in prior_sources for s in current_sources):
+            continue
+        # Сохраняем полную ранее проверенную цитату. Для иной фразы или
+        # другого места в документе даже одинаковый код не даёт такого права.
+        if prior.value.get("review_reason") or prior.confirmation_status != "unconfirmed":
+            expanded = [prior_sources.get(citation_identity(s), s) for s in current_sources]
+            if any(old.quote_end > new.quote_end for old, new in zip(expanded, current_sources, strict=True)):
+                candidate["evidence"] = [
+                    {"start": new.quote_start, "end": max(new.quote_end, old.quote_end)}
+                    for old, new in zip(expanded, current_sources, strict=True)
+                ]
+        if prior.confirmation_status != "unconfirmed":
+            # Не разделяем проверенные вместе цитаты задним числом.
+            candidate["_checked_together"] = True
+        if prior.value.get("review_reason"):
+            if (
+                not complete and candidate.get("quality_issue") == "incomplete"
+                and prior.value.get("quality_issue") in {"author", "subject", "meaning"}
+                and candidate.get("source_method", "rules") == "rules"
+                and {citation_identity(s) for s in current_sources} == prior_sources.keys()
+            ):
+                # Общее предупреждение при разнесении реплик не вытесняет уточнение той же цитаты.
+                candidate["quality_issue"] = prior.value["quality_issue"]
+            if (
+                prior.value["review_reason"] == "subject" and not candidate.get("model_subject")
+                and candidate.get("subject") != "other"
+            ):
                 candidate.update(review_reason="subject", subject=prior.value.get("subject", "unclear"))
             else:
                 candidate.setdefault("review_reason", prior.value["review_reason"])
             # При локальном перерасчёте и сбое маршрута не утрачиваем основания для проверки.
             retained = {
                 k: prior.value[k]
-                for k in ("model_suggestion", "model_subject", "negation_scope", "alias_candidate", "quality_issue")
+                for k in ("model_suggestion", "model_subject", "review_advice", "negation_scope", "alias_candidate", "quality_issue")
                 if k in prior.value and k not in candidate
+                and not (complete and k in {"review_advice", "model_suggestion"})
+                and not (key in scoped and len(prior.sources) > 1 and k in {"review_advice", "model_suggestion"})
+                and not (k == "review_advice" and candidate.get("model_suggestion"))
+                and not (k == "model_suggestion" and candidate.get("review_advice"))
+                and not (k == "quality_issue" and prior.value[k] == "subject" and candidate.get("model_subject") == "patient")
                 and not (k == "quality_issue" and prior.value[k] == "not_repeated")
                 and (k != "alias_candidate" or (
                     not candidate.get("code") and candidate.get("subject", "patient") == "patient"
@@ -162,3 +216,12 @@ def preserve_context(doc, candidates, previous, reviewed):
                 }:
                     candidate["evidence"] = assertion_spans
                     candidate.update(subject="patient", review_reason="meaning")
+        # При разделении прежняя цепочка остаётся у неизменённой трактовки,
+        # даже если новая рекомендация появилась у самой первой цитаты.
+        if candidate.get("_checked_together") or (
+            key in scoped and review_identity(prior.value) == review_identity(candidate)
+            and prior.value.get("subject_position", candidate["start"]) == candidate["start"]
+        ):
+            preferred.add(id(candidate))
+    if preferred:
+        candidates.sort(key=lambda item: id(item) not in preferred)

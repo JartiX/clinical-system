@@ -12,7 +12,9 @@ def _read(text, kind="progress_note"):
 
 
 def test_shared_use_after_unknown_names_keeps_its_own_amount_and_time():
-    (drug,) = _read("Принимаю неизвестин 5 мг утром, тестолин 7 мг днём, дулоксетин 30 мг вечером.")
+    first, second, drug = _read("Принимаю неизвестин 5 мг утром, тестолин 7 мг днём, дулоксетин 30 мг вечером.")
+    assert [r["dose"] for r in (first, second)] == ["5 мг", "7 мг"]
+    assert all(not r["code"] and r["review_reason"] == "meaning" for r in (first, second))
     assert (drug["action"], drug["intent"], drug["dose"], drug["frequency"]) == (
         "taking", "actual", "30 мг", "вечером",
     )
@@ -112,11 +114,16 @@ def test_breaks_inside_list_preserve_action_frequency_and_offsets(line_break):
         "Принимаю тестолин 7 мг 2", "раза в день; метформин 750 мг", "на ночь.",
         "Назначен", "приём сертралина 25 мг утром.",
     ))
-    actual, planned = _read(source)
+    unknown, actual, planned = _read(source)
+    assert unknown["dose"] == "7 мг" and unknown["frequency"] == "2 раза в день"
+    assert not unknown["code"] and unknown["review_reason"] == "meaning"
     assert (actual["action"], actual["dose"], actual["frequency"]) == ("taking", "750 мг", "на ночь")
     assert (planned["action"], planned["dose"], planned["frequency"]) == ("prescribed", "25 мг", "утром")
     evidence = [source[v["start"]:v["end"]] for v in actual["evidence"]]
-    assert evidence == ["Принимаю тестолин 7 мг 2" + line_break + "раза в день", "метформин 750 мг" + line_break + "на ночь"]
+    assert evidence == ["Принимаю", "метформин 750 мг" + line_break + "на ночь"]
+    assert [source[v["start"]:v["end"]] for v in unknown["evidence"]] == [
+        "Принимаю", "тестолин 7 мг 2" + line_break + "раза в день",
+    ]
     assert source[planned["start"]:planned["end"]] == "Назначен" + line_break + "приём сертралина 25 мг утром"
 
 

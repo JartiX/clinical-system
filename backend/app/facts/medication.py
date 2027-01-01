@@ -30,7 +30,9 @@ _TIME = (
     r"каждое\s+утро|каждый\s+вечер|в\s+(?:[01]?\d|2[0-3]):[0-5]\d)"
 )
 _TIMES = rf"{_TIME}(?:(?:\s*[,/]\s*|\s+(?:и\s+)?){_TIME}){{0,5}}"
-_WITH_TIME = rf"(?:\s*\(\s*(?:{_TIMES}|день)\s*\)|[ ,]+{_TIMES})?"
+_SLOT = rf"(?:{_TIME}|день)"
+_SLOTS = rf"{_SLOT}(?:\s*[,/]\s*{_SLOT}){{0,5}}"
+_WITH_TIME = rf"(?:\s*\(\s*(?:{_SLOTS}|{_TIMES})\s*\)|[ ,]+{_TIMES})?"
 _DAILY = re.compile(_DAILY_COUNT + _WITH_TIME, re.IGNORECASE)
 _AS_NEEDED = r"по\s+(?:потребности|необходимости|требованию)"
 # На этапе извлечения берём целиком диапазон или условие. Для сравнения
@@ -59,9 +61,23 @@ def daily_count(value: str | None, quotes=()) -> int | None:
 def frequency_key(value: str) -> int | str:
     # При сравнении курсов одинаковая кратность не отменяет разницу во времени.
     count = daily_count(value)
-    if count and (time := re.search(_TIMES, value, re.IGNORECASE)):
+    if count and (time := re.search(rf"(?<=\(){_SLOTS}|{_TIMES}", value, re.IGNORECASE)):
         return f"{count} {time[0].casefold()}"
     return count or value
+
+
+def historical_interval(item: dict) -> bool:
+    """Прошлый приём можно сопоставлять по календарю только при явных границах."""
+    return bool(
+        item.get("intake_period") == "past"
+        and item.get("date_origin") != "document"
+        and item.get("date")
+        and item.get("end_date")
+        and item.get("precision") == "day"
+        and item.get("end_precision", "day") == "day"
+        and not item.get("date_approximate")
+        and item["date"] <= item["end_date"]
+    )
 
 
 def medication_state(item: dict) -> bool | None:

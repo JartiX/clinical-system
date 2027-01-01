@@ -4,15 +4,18 @@ from ..facts.evidence import evidence, fact_key, source_key
 from ..facts.reconciliation import matching_decision
 from .catalog import term_key
 from .measurement_values import derive_bmi, derive_qtc
+from .occurrences import review_identity
 
 
 def collect(doc, candidates, values, evidence_map, report):
+    alternatives = {}
     for item in candidates:
         sources = evidence(doc, item)
         if not sources:
             report["rejected"] += 1
             continue
         repeat_key = item.pop("_repeat_key", None)
+        checked = item.pop("_checked_together", False)
         value = {
             k: v
             for k, v in item.items()
@@ -22,7 +25,26 @@ def collect(doc, candidates, values, evidence_map, report):
         value.setdefault("negated", False)
         value.setdefault("uncertain", False)
         value["known_at"] = doc.doc_date.isoformat() if doc.doc_date else None
+        if "event_position" in value:
+            # Общее предупреждение для разнесённых событий — только при отсутствии
+            # более точного замечания по той же цитате.
+            value.setdefault("quality_issue", "action")
+        if value.get("review_advice"):
+            value.pop("model_suggestion", None)
         key = repeat_key or fact_key(value, doc.logical_key)
+        if (
+            not checked and key in values and "term_position" not in value
+            and review_identity(values[key]) != review_identity(value)
+            and not any(
+                source_key(s) in evidence_map[key] and s.quote_start <= item["start"] < s.quote_end
+                for s in sources
+            )
+        ):
+            # При повторе той же правки другие цитаты остаются общим основанием.
+            # Порядок полей в ответе модели не входит в идентичность правки.
+            signature = key, review_identity(value)
+            value["subject_position"] = alternatives.setdefault(signature, item["start"])
+            key = fact_key(value, doc.logical_key)
         existing = values.setdefault(key, value)
         if (
             existing is not value and value["fact_type"] == "symptom" and doc.doc_type == "interview_transcript"
@@ -34,9 +56,17 @@ def collect(doc, candidates, values, evidence_map, report):
             existing.setdefault("subject", "patient")
         if value.get("review_reason"):
             existing.update(review_reason=value["review_reason"], subject=value.get("subject", "patient"))
-        for key_name in ("model_subject", "model_suggestion", "negation_scope", "alias_candidate", "quality_issue"):
+        for key_name in ("model_subject", "model_suggestion", "review_advice", "negation_scope", "alias_candidate", "quality_issue"):
             if key_name in value:
                 existing[key_name] = value[key_name]
+        if existing.get("review_advice"):
+            existing.pop("model_suggestion", None)
+        if proposal := existing.get("model_suggestion"):
+            changes = {field: new for field, new in proposal.items() if new != existing.get(field)}
+            if changes:
+                existing["model_suggestion"] = changes
+            else:
+                existing.pop("model_suggestion")
         for src in sources:
             evidence_map[key][source_key(src)] = src
 

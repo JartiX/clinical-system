@@ -9,10 +9,12 @@ from ..extraction.measurements import reference_status
 from ..ingest.questionnaires import can_confirm
 from ..instruments import scoring_key, standard_maxima
 from ..models import Fact
-from .medication import daily_count, medication_state
+from .medication import daily_count, historical_interval, medication_state
 
 
 def exact_day(fact: Fact):
+    if fact.value.get("intake_period") == "past" and fact.value.get("date_origin") == "document":
+        return None
     if fact.occurred_precision == "day" and not fact.value.get("date_approximate"):
         return fact.occurred_start
     return None
@@ -92,6 +94,15 @@ def _checked_fields(fact: Fact, index: dict[tuple[str, str], Term]) -> dict:
     }
     if fact.fact_type == "measurement" and not (term.calculation == "ecg" and fact.value.get("qualitative")):
         item.update(checked_measurement(fact, term))
+    if fact.fact_type == "medication" and fact.value.get("intake_period") is not None:
+        period = fact.value["intake_period"]
+        if (
+            period not in ("past", "current")
+            or fact.value.get("action") not in ("taking", "not_taking")
+            or fact.value.get("intent") != "actual"
+        ):
+            raise ValueError("Проверьте период фактического приёма")
+        item["intake_period"] = period
     if fact.fact_type == "medication" and medication_state(fact.value) is True:
         if count := daily_count(fact.value.get("frequency"), (source.quote for source in fact.sources)):
             item["times_per_day"] = count
@@ -132,4 +143,6 @@ def fact_records(facts: dict[str, Fact]) -> dict[str, dict]:
     for key, fact in facts.items():
         if when := exact_day(fact):
             records[key]["day"] = (when - first).days
+            if historical_interval(fact.value) and fact.occurred_end:
+                records[key]["end_day"] = (fact.occurred_end - first).days
     return records

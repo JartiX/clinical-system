@@ -73,6 +73,8 @@ def eligible(view: dict) -> set[str]:
                 "negated",
                 "uncertain",
                 "review_reason",
+                "review_advice",
+                "model_suggestion",
                 "missing",
                 "derived",
                 "date_approximate",

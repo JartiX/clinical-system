@@ -23,7 +23,10 @@ _OVERLAPPING = {
 
 
 def _gaps(item):
-    if not item.get("date") or item.get("precision") != "day" or item.get("date_approximate"):
+    if (
+        not item.get("date") or item.get("precision") != "day" or item.get("date_approximate")
+        or item.get("intake_period") == "past" and item.get("date_origin") == "document"
+    ):
         yield "date"
     if item.get("uncertain"):
         yield "uncertain"
@@ -45,7 +48,7 @@ def _observations(item):
         state = medication_state(item)
         if state is None:
             return
-        basis = item["intent"]
+        basis = item["intent"], item.get("intake_period") == "past"
         yield ("intake", basis), state
         if not state:
             return
@@ -130,6 +133,7 @@ def _selection(items, issues, changes, gaps):
         for key, row in allowed.items():
             if (
                 row["fact_type"] == "medication"
+                and row.get("intake_period") != "past"
                 and medication_state(row) is not None
                 and key not in gaps.get("date", ())
             ):
@@ -169,7 +173,7 @@ def _group(items, issues):
             gaps["date"].append(item["id"])
             continue
         for key, value in _observations(item):
-            if key[0] == "intake":
+            if key[0] == "intake" and item.get("intake_period") != "past":
                 intentions.add(item["intent"])
             series[key].append((value, item))
 

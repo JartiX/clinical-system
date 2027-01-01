@@ -9,7 +9,7 @@ from ..facts.schema import Fields
 from ..morphology import analyzer
 from .dates import find_time_mentions
 from .dosage import _DOSE_RE
-from .language import ASSERTION_BREAK, reported_author, speaker, subject_of
+from .language import ASSERTION_BREAK, boundaries, reported_author, speaker, subject_of
 from .language import language as _language
 from .medication_actions import _actions
 from .term_matching import _fold, _matches
@@ -112,6 +112,14 @@ def _check_reply(
         raise ValueError()
 
 
+def _several_statements(quote: str) -> bool:
+    """Лекарственная форма, дробь или единица в схеме не делит запись на две реплики."""
+    clause = _fold(quote).rstrip(".!; ")
+    if "\n" in clause:
+        return True
+    return any(mark[0][0] != "," for mark in boundaries(clause))
+
+
 def resolve_assertion(
     doc,
     start: int,
@@ -126,7 +134,7 @@ def resolve_assertion(
     if (
         assertion is None
         and "?" not in quote
-        and not (fields.fact_type == "medication" and ASSERTION_BREAK.search(_fold(quote).rstrip(".!; ")))
+        and not (fields.fact_type == "medication" and _several_statements(quote))
     ):
         return None
     if assertion is not None and (not isinstance(assertion, str) or not assertion.strip()):

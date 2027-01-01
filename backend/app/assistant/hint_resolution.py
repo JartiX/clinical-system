@@ -7,11 +7,14 @@ from ..extraction.catalog import term_key
 from ..extraction.language import CLINICAL_TYPES
 from ..extraction.subject_context import (
     patient_subject_supported,
+    recipient_statement,
     stale_subject_evidence,
 )
 from ..extraction.term_matching import _fold
-from ..facts.repository import fact_key
+from ..facts.evidence import fact_key
+from ..facts.schema import corrected_value
 from ..models import Document, Fact
+from . import term_hints
 from .plans import digest
 
 
@@ -74,8 +77,12 @@ def related(doc: Document, item: dict, existing):
 
 
 def identity(kind, fact_id, payload):
+    if kind == "term":
+        # У другого совпадения в том же документе не должно быть второй
+        # карточки или повторного запроса после решения о снятии.
+        return digest(kind, *term_hints.key(payload))
     # Версия всего словаря не входит в идентичность клинического предложения.
-    return digest(kind, fact_id, {k: v for k, v in payload.items() if k != "_catalog"})
+    return digest(kind, fact_id, {k: v for k, v in payload.items() if k not in {"_catalog", "_not_repeated"}})
 
 
 def catalog_state(value, catalog):
@@ -114,6 +121,11 @@ def subject_view(doc, proposal):
     if not unclear(item):
         return item
     opinion = item.get("model_subject")
+    if item.get("author") == "informant" and recipient_statement(doc, item):
+        # Утверждение уже есть в клиническом тексте. Авторство сверит врач
+        # на той же карточке, вместо второй задачи о принадлежности.
+        item.update(author="clinician", subject="patient", review_reason="meaning", quality_issue="author")
+        return item
     if (
         doc.doc_type in CLINICAL_TYPES and opinion in {None, "patient"}
         and stale_subject_evidence(doc.text, item["start"], item["end"], item)
@@ -142,6 +154,12 @@ def subject_identity(proposal):
 def resolve(hint, doc, catalog, previous):
     item = subject_view(doc, hint.proposal)
     state, term = catalog_state(item, catalog)
+    if hint.kind == "term":
+        if state == "alias":
+            item["alias_candidate"] = {**item["alias_candidate"], "label": term.label}
+        elif state in {"removed", "conflict"}:
+            item.pop("alias_candidate", None)
+        return item, state, [], None, digest(hint.id, doc.id, doc.version, item, state)
     if state == "alias":
         item["alias_candidate"] = {**item["alias_candidate"], "label": term.label}
     elif state in ("recognized", "renamed"):
@@ -165,10 +183,39 @@ def resolve(hint, doc, catalog, previous):
     if not matches and not hint.fact_id and item["fact_type"] != "diagnosis":
         action = "patient" if unclear(item) else "manual" if state else "add"
     revision = digest(hint.id, doc.id, doc.version, clinical_fields(item), action, state, sorted(str(f.id) for f in matches))
+    if item.get("_not_repeated"):
+        revision = digest(revision, "not_repeated")
     return item, state, matches, action, revision
 
 
+def _reviewed_proposal(item: dict, fact: Fact) -> dict:
+    """Сравниваем с решением врача, сохраняя новые расхождения и предупреждения."""
+    if item.get("review_advice"):
+        if fact.confirmation_status == "rejected":
+            return {**item, "review_advice": None, "model_suggestion": None, "quality_issue": None}
+        return item
+    change = item.get("model_suggestion")
+    if not change or fact.confirmation_status != "corrected":
+        return item
+    if any(fact.value.get(key) != value for key, value in change.items()):
+        return item
+    try:
+        proposed = corrected_value(item, change)
+    except ValueError:
+        return item
+    proposed.pop("model_suggestion", None)
+    addressed = {
+        "action": {"action", "intent"}, "author": {"author"}, "date": {"date"},
+        "dose": {"dose", "frequency"}, "denial": {"negated"}, "meaning": {"label", "uncertain"},
+        "incomplete": {"label", "dose", "frequency", "reason"},
+    }
+    if addressed.get(proposed.get("quality_issue"), set()).intersection(change):
+        proposed.pop("quality_issue")
+    return proposed
+
+
 def new_information(item: dict, fact: Fact) -> bool:
+    item = _reviewed_proposal(item, fact)
     if (item["fact_type"], item.get("code")) != (fact.fact_type, fact.code):
         return True
     if fact.value.get("subject", "patient") != item.get("subject", "unclear" if unclear(item) else "patient"):
@@ -185,6 +232,7 @@ def new_information(item: dict, fact: Fact) -> bool:
             "uncertain",
             "action",
             "intent",
+            "intake_period",
             "dose",
             "date",
             "frequency",
@@ -194,8 +242,10 @@ def new_information(item: dict, fact: Fact) -> bool:
             "alias_candidate",
             "author",
             "quality_issue",
+            "review_advice",
             "model_suggestion",
             "strength",
+            "duration_text",
             "prior_dose",
             "end_date",
             "comparator",
@@ -206,13 +256,14 @@ def new_information(item: dict, fact: Fact) -> bool:
 
 def covered(doc: Document, item: dict, fact: Fact) -> bool:
     """Полный разбор мог сохранить утверждение после постановки подсказки в очередь."""
+    item = _reviewed_proposal(item, fact)
     if new_information(item, fact) or term_key(item["label"]) != term_key(fact.value["label"]):
         return False
     if unclear(item) != unclear(fact.value):
         return False
     if any(
         item.get(field) is not None and item[field] != fact.value.get(field)
-        for field in ("term_position", "term_candidate", "term_literal", "date_approximate", "duration_days")
+        for field in ("term_position", "term_candidate", "term_literal", "date_approximate", "duration_days", "duration_text")
     ):
         return False
     # Совпадения ключа или пересечения цитат недостаточно: возможна другая

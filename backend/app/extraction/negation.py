@@ -23,6 +23,32 @@ def _denial_markers(pattern, text: str):
             yield marker
 
 
+def reaction_span(clause: str, hit: Match) -> tuple[int, int] | None:
+    """В скобках после указания непереносимости описывают её проявления."""
+    if hit.term.fact_type not in {"symptom", "event"}:
+        return None
+    left = clause.rfind("(", 0, hit.start)
+    if left < 0:
+        return None
+    right = clause.find(")", left + 1)
+    if right < hit.end or "(" in clause[left + 1:right] or "\n" in clause[left:right]:
+        return None
+    before = re.split(r"[.;!?\n]", clause[:left])[-1].strip()
+    # Отрицание самого рассказа о реакции относится ко всей группе.
+    if next(_denial_markers(_language()["negation_before"], before), None):
+        return None
+    words = re.findall(r"\b[а-я]+\b", before)
+    for i in range(len(words) - 1, -1, -1):
+        forms = analyzer().parse(words[i])
+        if forms[0].normal_form == "непереносимость":
+            return left + 1, right
+        if forms[0].tag.POS == "VERB":
+            if i and words[i - 1] == "не" and any(f.normal_form == "переносить" for f in forms):
+                return left + 1, right
+            break
+    return None
+
+
 def _negation(clause: str, hits: list[Match], index: int) -> tuple[bool, bool]:
     """Вернуть полярность и необходимость сверки области отрицания."""
     rules = _language()

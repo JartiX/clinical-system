@@ -6,17 +6,101 @@ from functools import lru_cache
 
 from .catalog import Term
 from .catalog import terms as _terms
-from .dates import NUMBER, TimeMention, parse_number
-from .measurements import bazett_results, normalized_unit, observation
+from .dates import TimeMention, parse_number
+from .measurements import (
+    _VALUE,
+    NON_BLOOD_MATERIAL,
+    _leading_unit,
+    apply_comparison,
+    bazett_results,
+    incomplete_reading,
+    invalid_observation,
+    mark_specimen,
+    normalized_unit,
+    observation,
+    specimen_name,
+)
 from .term_matching import Match, _matches
 
-_VALUE = re.compile(
-    rf"[\s:=(—–-]*(?:(?:состав(?:ил\w*|ляет)|повышен\w*|понижен\w*)\s+(?:до\s+)?)?"
-    rf"(?P<cmp>[<>≤≥])?\s*(?P<value>{NUMBER})(?![\w])"
+_NOT_PERFORMED = re.compile(
+    r"\bне\s+(?:измер\w*|сдава\w*|определял\w*|проводил\w*|проведен\w*|"
+    r"выполня\w*|исследовал\w*|выполнен\w*)\b"
 )
-_MEASUREMENT_MISSING = re.compile(
-    r"\bне\s+(?:измер\w*|сдава\w*|определ\w*|провод\w*)|нет\s+(?:данных|результат\w*)\b"
+_PENDING = re.compile(r"\b(?:ожида\w*|в\s+работе|не\s+(?:готов\w*|поступил\w*))\b")
+_UNAVAILABLE = re.compile(r"\b(?:нет\s+(?:данных|результат\w*)|не\s+(?:получен\w*|указан\w*)|неизвестен)\b")
+_RESULT_STATES = (("not_performed", _NOT_PERFORMED), ("pending", _PENDING), ("unavailable", _UNAVAILABLE))
+_ABSENT = re.compile(
+    r"(?:отсутству\w*|отрицательн\w*|не\s+(?:обнаруж\w*|выявл\w*|определя\w*))\b"
 )
+_INLINE_MATERIAL = re.compile(
+    rf"^\s*\(?(?:в\s+)?(?P<specimen>{NON_BLOOD_MATERIAL})\b\s*\)?"
+)
+_LAB_STATUS_LABEL = re.compile(r"^(?:результат\w*\s*[:=]?\s*)")
+_CLOSED_NEGATION = re.compile(r"\b(?:нет|не\s+(?:выявлен\w*|обнаружен\w*|выслушива\w*))\s*[,;]\s*$")
+_ELAPSED = r"(?:через|спустя)\s+\d+(?:[.,]\d+)?\s*(?:мин\w*|час\w*|сут\w*|дн\w*|недел\w*)"
+_RELATIVE_TIME = re.compile(
+    r"\b(?:(?P<history>при\s+рождени\w*|в\s+(?:раннем\s+)?детств\w*|"
+    r"в\s+возрасте\s+(?:\d+(?:[.,]\d+)?\s*)?(?:лет|год\w*|месяц\w*|недел\w*|дн\w*|сут\w*))|"
+    rf"(?:{_ELAPSED}\s+)?"
+    r"(?:до|после)\s+(?:прием\w*|введени\w*|нагрузк\w*|лечени\w*|"
+    r"вмешательств\w*|операци\w*|обследовани\w*|процедур\w*)(?:\s+(?:лекарств\w*|препарат\w*|лс))?|"
+    rf"{_ELAPSED}|в\s+покое|натощак|утром|вечером|днем|ночью)\b"
+)
+
+
+def missing_measurement(text: str) -> bool:
+    """Непроведённое исследование и ожидаемый результат не равны отрицательному результату."""
+    return any(pattern.search(text) for _, pattern in _RESULT_STATES)
+
+
+def _missing_fields(text: str) -> dict | None:
+    for status, pattern in _RESULT_STATES:
+        if pattern.match(text):
+            return {"negated": True, "missing": True, "result_status": status}
+    return None
+
+
+def reading_context(clause: str, hit: Match, limit: int) -> tuple[str | None, bool]:
+    """Привязать относительное время к ближайшему замеру, не меняя дату источника."""
+    previous_separator = max(clause.rfind(mark, 0, hit.start) for mark in ",;!?\n")
+    before = clause[previous_separator + 1:hit.start]
+    after = re.split(r",\s|;", clause[hit.end:limit], maxsplit=1)[0]
+    matches = list(_RELATIVE_TIME.finditer(before + " " + after))
+    if not matches and hit.term.calculation in {"height", "weight", "bmi"}:
+        # У остальных полей того же перечисления сохраняется возрастная привязка.
+        matches = [m for m in _RELATIVE_TIME.finditer(clause[:hit.start]) if m["history"]]
+    if len(matches) == 1:
+        return " ".join(matches[0][0].split()), bool(matches[0]["history"])
+    return None, False
+
+
+def repeat_context(clause: str, offset: int) -> re.Match | None:
+    """Вернуть указание времени непосредственно перед повтором без названия показателя."""
+    for relative in _RELATIVE_TIME.finditer(clause, 0, offset):
+        if not clause[relative.end():offset].strip(" :"):
+            return relative
+    return None
+
+
+def _laboratory_fields(hit: Match, clause: str, text: str, negated: bool) -> dict | None:
+    material = _INLINE_MATERIAL.match(text)
+    if material:
+        text = text[material.end():]
+    value_text = _LAB_STATUS_LABEL.sub("", text.lstrip(" :—–-|=("), count=1)
+    prefix = re.split(r"[,;]", clause[:hit.start])[-1].strip()
+    fields = _missing_fields(value_text)
+    if fields is None:
+        if _ABSENT.match(value_text) or any(m.end() == len(prefix) for m in _ABSENT.finditer(prefix)):
+            fields = {"negated": True, "qualitative": True, "result_status": "not_detected"}
+        else:
+            fields = observation(hit, clause, text)
+            if fields is None or negated and not fields.get("comparator"):
+                return None
+            if fields.get("comparator"):
+                fields["negated"] = False
+    if material:
+        mark_specimen(fields, hit.term.label, specimen_name(material["specimen"]))
+    return fields
 
 
 def _continued_unit(clause: str, following: str) -> int:
@@ -43,19 +127,41 @@ def _measurement_fields(
             offset = when.end
             break
     text = clause[offset:right]
-    if term.calculation in {"lab", "qt", "qtc", "heart_rate", "pulse", "systolic", "diastolic", "ecg"}:
-        if term.calculation != "ecg" and (negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-"))):
-            return {"negated": True, "missing": True} if term.calculation == "lab" else None
+    # Число нового показателя после завершённого отрицательного результата.
+    independent = negated and bool(_CLOSED_NEGATION.search(clause[:hit.start]))
+    negated = negated and not independent
+    value_text = text.lstrip(" :—–-|=(")
+    if relative := _RELATIVE_TIME.match(value_text):
+        relative_end = len(text) - len(value_text) + relative.end()
+        offset += relative_end
+        text = text[relative_end:]
+        value_text = text.lstrip(" :—–-|=(")
+    if term.calculation == "lab":
+        fields = _laboratory_fields(hit, clause, text, negated)
+        if independent and fields is not None:
+            fields.setdefault("negated", False)
+        return fields
+    if term.calculation in {"qt", "qtc", "heart_rate", "pulse", "systolic", "diastolic", "ecg"}:
         if term.calculation == "heart_rate":
             text = text.removeprefix(".")
-        return observation(hit, clause, text)
+        result = observation(hit, clause, text)
+        if negated and term.calculation != "ecg" and not (result and result.get("comparator")):
+            return None
+        if result and (result.get("comparator") or independent):
+            result["negated"] = False
+        return result
+    # В табличном экспорте единица может быть частью подписи перед числом.
+    # Смещение по-прежнему считаем от оригинала для проверки пересечения с датой.
+    leading = None
+    if term.calculation in {"height", "weight", "bmi", "respiratory_rate", "oxygen_saturation"} and term.unit_pattern:
+        leading, rest = _leading_unit(term, text)
+        offset += len(text) - len(rest)
+        text = rest
     value = _VALUE.match(text)
     if not value:
-        if negated or _MEASUREMENT_MISSING.match(text.lstrip(" :—-")):
-            return {"negated": True, "missing": True}
-        return None
+        return _missing_fields(value_text)
     position = offset + value.start("value")
-    if re.match(r"\s+\d|[.,]?■", text[value.end():]):
+    if incomplete_reading(text[value.end():]) or re.match(r"\s+\d", text[value.end():]):
         # Результат с разрывом посередине нельзя использовать и для расчёта ИМТ.
         return None
     if any(time.start <= position < time.end for time in times):
@@ -63,21 +169,30 @@ def _measurement_fields(
     amount = parse_number(value["value"])
     unit_match = term.unit_pattern.match(text, value.end()) if term.unit_pattern else None
     tail = text[unit_match.end() if unit_match else value.end() :]
-    if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d)", tail):
+    if re.match(r"\s*(?:/|[-–—]\s*\d|[.,]\d|(?:или|либо)\s+\d)", tail):
         return None
     # Не подставлять единицу по умолчанию вместо явно указанной неизвестной.
     if not unit_match and re.match(
         r"\s*(?!(?:и|при|от|на|в|за|с|по|был\w*|рост|вес|имт)\b)[а-яa-z%µμ]", tail
     ):
         return None
-    unit = None if term.unit_requires_match else term.unit
+    explicit_unit = term.unit_requires_match or term.calculation in {"respiratory_rate", "oxygen_saturation"}
+    unit = leading or (None if explicit_unit else term.unit)
     if unit_match:
         unit = normalized_unit(unit_match[0])
-        if unit.startswith(("балл", "из")) or term.calculation == "bmi":
+        if unit.startswith(("балл", "из")) or term.calculation in {"bmi", "respiratory_rate", "oxygen_saturation"}:
             unit = term.unit
-    if term.calculation == "height" and unit_match is None and 1 <= amount <= 3:
+        if leading and unit != leading:
+            return None
+    if term.calculation == "height" and not leading and unit_match is None and 1 <= amount <= 3:
         unit = "м"
-    return {"amount": amount, "unit": unit, **({"comparator": value["cmp"]} if value["cmp"] else {})}
+    fields = {"amount": amount, "unit": unit}
+    apply_comparison(fields, clause[:hit.start], value)
+    if negated and not fields.get("comparator") or invalid_observation(clause):
+        return None
+    if fields.get("comparator") or independent:
+        fields["negated"] = False
+    return fields
 
 
 def _bmi_values(entries: list[dict], calculations: dict[str, Term]) -> dict | None:
@@ -105,14 +220,14 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
     bmi = next(term for term in calculations.values() if term.calculation == "bmi")
     measurements = defaultdict(list)
     existing = {
-        fact.get("date")
+        (fact.get("date"), fact.get("measurement_context"))
         for fact in facts
         if fact.get("code") == bmi.code and "amount" in fact and not fact.get("negated")
     }
     for fact in facts:
         if (
             fact.get("code") not in calculations
-            or fact.get("date") in existing
+            or (fact.get("date"), fact.get("measurement_context")) in existing
             or fact.get("precision") not in {"day", "unknown"}
             or fact.get("negated")
             or fact.get("uncertain")
@@ -122,9 +237,9 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
             or "amount" not in fact
         ):
             continue
-        measurements[(fact.get("date"), fact.get("author"))].append(fact)
+        measurements[(fact.get("date"), fact.get("author"), fact.get("measurement_context"))].append(fact)
     derived = []
-    for (measured_on, _), entries in measurements.items():
+    for (measured_on, _, _), entries in measurements.items():
         if not measured_on and len({fact.get("fragment_id") for fact in entries}) > 1:
             continue
         value = _bmi_values(entries, calculations)
@@ -144,7 +259,7 @@ def derive_bmi(facts: list[dict]) -> list[dict]:
             {
                 **{
                     key: first[key]
-                    for key in ("fragment_id", "date", "precision", "date_origin", "author", "start")
+                    for key in ("fragment_id", "date", "precision", "date_origin", "author", "start", "measurement_context")
                     if key in first
                 },
                 "end": last_end,
@@ -174,6 +289,8 @@ def observation_codes() -> frozenset[str]:
             in {
                 "heart_rate",
                 "pulse",
+                "respiratory_rate",
+                "oxygen_saturation",
                 "systolic",
                 "diastolic",
                 "qt",

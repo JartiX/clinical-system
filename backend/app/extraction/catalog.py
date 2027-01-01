@@ -64,6 +64,12 @@ def term_key(value: str) -> str:
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
+def suggestion_key(kind: str, phrase: str, alias: dict | None = None):
+    """Различать новые термины и синонимы разных понятий, включая переименованные."""
+    target = (alias.get("code") or term_key(alias["label"])) if alias else None
+    return kind, term_key(phrase), target
+
+
 def _literal(phrase: str) -> str:
     return r"\s+".join(re.escape(word) for word in term_key(phrase).split())
 

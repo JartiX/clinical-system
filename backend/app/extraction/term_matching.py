@@ -108,7 +108,14 @@ def _matches(clause: str) -> list[Match]:
                 hit
                 for hit in matches
                 if hit.term.fact_type == "diagnosis"
-                and (hit.term.code == code or hit.term.code == code.split(".")[0])
+                and (
+                    hit.term.code == code or hit.term.code == code.split(".")[0]
+                    or (
+                        "." in (hit.term.code or "") and code.startswith(hit.term.code)
+                        and match.end() <= hit.start
+                        and not clause[match.end():hit.start].strip(" :–—-()")
+                    )
+                )
                 and max(hit.start - match.end(), match.start() - hit.end) <= 12
             ),
             None,
@@ -156,6 +163,16 @@ def _matches(clause: str) -> list[Match]:
             selected.append(hit)
     result: list[Match] = []
     for hit in sorted(selected, key=lambda hit: hit.start):
+        if (
+            result and hit.term.fact_type == "symptom" and hit.term.code
+            and result[-1].term.fact_type == hit.term.fact_type
+            and result[-1].term.code == hit.term.code
+            and clause[result[-1].end:hit.start].strip() == ":"
+            and not clause[:result[-1].start].strip()
+            and clause[result[-1].start:result[-1].end] == clause[hit.start:hit.end]
+        ):
+            # В форме «признак: признак отрицает» первое совпадение — заголовок.
+            result.pop()
         if hit.term.fact_type == "event":
             before, after = clause[:hit.start], clause[hit.end:]
             # В составной рубрике «сведения о … и …:» нет события. Смотрим
@@ -190,18 +207,20 @@ def _matches(clause: str) -> list[Match]:
             and not re.search(r"\d\s*уд\.?\s*$", clause[: hit.start])
         ):
             continue
-        # Название в скобках поясняет то же вещество. Отдельные дозы не склеиваем.
+        # Два соседних названия одного вещества через дробь или в скобках
+        # поясняют одну позицию. Перед вторым названием не должно быть дозы.
         if (
             result
             and hit.term.fact_type == "medication"
             and hit.term.code
-            and hit.term == result[-1].term
-            and re.fullmatch(r"\s*\(\s*", clause[result[-1].end : hit.start])
-            and _ALIAS_END.match(clause, hit.end)
+            and result[-1].term.fact_type == "medication"
+            and hit.term.code == result[-1].term.code
         ):
-            if _needs_review(hit, clause):
-                result[-1] = hit
-            continue
+            separator = clause[result[-1].end : hit.start].strip()
+            if separator == "/" or separator == "(" and _ALIAS_END.match(clause, hit.end):
+                if _needs_review(hit, clause):
+                    result[-1] = hit
+                continue
         result.append(hit)
     return result
 
@@ -218,7 +237,7 @@ def _adjacent_code_title(text: str, prior: dict, first: dict) -> bool:
         prior["fact_type"] == first["fact_type"] == "diagnosis"
         and "." in category and code != category and code.startswith(category)
         and prior["label"] == code and prior["end"] <= first["start"]
-        and not text[prior["end"]:first["start"]].strip(". \t")
+        and re.fullmatch(r"[. \t]*(?:\r?\n[ \t]*)?", text[prior["end"]:first["start"]]) is not None
         and text[prior["start"]:prior["end"]].rstrip().endswith(code)
         and not prior.get("review_reason") and not first.get("review_reason")
         and all(prior.get(k) == first.get(k) for k in ("author", "date", "negated", "uncertain", "precision"))

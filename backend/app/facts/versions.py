@@ -6,6 +6,8 @@ from datetime import UTC, date, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from ..assistant.hint_resolution import catalog_state
+from ..assistant.hint_versions import follow_versions
 from ..models import Fact, FactSource, IngestionRun, Patient
 from .schema import Review, corrected_value
 
@@ -87,8 +89,6 @@ def check_transition(fact: Fact, status: str) -> None:
 
 
 def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
-    from ..assistant.hints import catalog_state, follow_versions
-
     owner = session.scalar(select(Fact.patient_id).where(Fact.id == fact_id))
     if owner is None:
         raise LookupError("Факт не найден")
@@ -130,6 +130,7 @@ def review_fact(session: Session, fact_id: uuid.UUID, decision: Review) -> Fact:
     value.pop("model_subject", None)
     value.pop("quality_issue", None)
     value.pop("previous_quality_issue", None)
+    value.pop("review_not_repeated", None)
     value.pop("negation_scope", None)
     value.update(reviewer=decision.reviewer, review_note=decision.note)
     run = IngestionRun(
